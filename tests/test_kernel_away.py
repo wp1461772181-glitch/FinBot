@@ -10,7 +10,7 @@ from app import latest_known
 from app.agent_chat_models import AgentResearchQueue, PortfolioTransaction
 from app.database import Base, SessionLocal, engine
 from app.kernel import away
-from app.models import MarketPrice, SecFilingInventory
+from app.models import MarketPrice, MarketPriceRevision, SecFilingInventory
 
 OWNER = "a" * 64
 # He last wrote on Monday 11-23 at 10:00 New York time: the close known then is Friday 11-20's.  Now is Thursday 11-26 evening.
@@ -20,13 +20,14 @@ NOW = datetime(2026, 11, 27, 1, 0, tzinfo=UTC)
 
 @pytest.fixture
 def world(disposable_database, monkeypatch):
-    tables = [AgentResearchQueue.__table__, PortfolioTransaction.__table__, MarketPrice.__table__, SecFilingInventory.__table__]
+    tables = [AgentResearchQueue.__table__, PortfolioTransaction.__table__, MarketPrice.__table__, MarketPriceRevision.__table__,
+              SecFilingInventory.__table__]
     Base.metadata.create_all(engine, tables=tables)
     monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {})
 
     def wipe():
         with SessionLocal() as db:
-            for model in (AgentResearchQueue, PortfolioTransaction, MarketPrice, SecFilingInventory):
+            for model in (AgentResearchQueue, PortfolioTransaction, MarketPriceRevision, MarketPrice, SecFilingInventory):     # revisions point at bars
                 db.query(model).delete()
             db.commit()
     wipe()

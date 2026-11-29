@@ -205,16 +205,18 @@ def test_a_follow_up_waits_after_a_latest_known_block_and_its_wake_knows_no_aler
 def priced(table, monkeypatch):
     """The follow-ups table and the daily bars; no sentinel price unless a test gives one."""
     from app import latest_known
-    from app.models import MarketPrice
-    Base.metadata.create_all(engine, tables=[MarketPrice.__table__])
+    from app.models import MarketPrice, MarketPriceRevision
+    Base.metadata.create_all(engine, tables=[MarketPrice.__table__, MarketPriceRevision.__table__])
     monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {})
-    with SessionLocal() as db:
-        db.query(MarketPrice).delete()
-        db.commit()
+
+    def wipe():         # revisions first: other tests leave some, and they point at the bars
+        with SessionLocal() as db:
+            db.query(MarketPriceRevision).delete()
+            db.query(MarketPrice).delete()
+            db.commit()
+    wipe()
     yield MarketPrice
-    with SessionLocal() as db:
-        db.query(MarketPrice).delete()
-        db.commit()
+    wipe()
 
 
 def _close(model, symbol, day, close, fetched):
