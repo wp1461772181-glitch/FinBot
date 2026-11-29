@@ -166,6 +166,9 @@ def image_size(content: bytes, kind: str) -> tuple[int, int]:
                 if content[at] != 0xFF:
                     break
                 marker = content[at + 1]
+                if marker == 0xFF:          # fill bytes before a marker
+                    at += 1
+                    continue
                 if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
                     at += 2
                     continue

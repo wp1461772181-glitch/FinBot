@@ -205,3 +205,35 @@ def test_a_refusal_with_no_picture_in_the_messages_is_an_ordinary_failure(env, s
     run = SimpleNamespace(messages=[{"role": "user", "content": "问"}], model=SimpleNamespace(provider="x", model="y", label="x/y"), audit={})
     failure = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
     assert asyncio.run(images.refused(run, failure)) is False
+
+
+def test_a_jpeg_with_fill_bytes_before_a_marker_is_still_read():
+    content = jpeg(640, 480)
+    padded = content[:2] + b"\xff\xff\xff" + content[2:]
+    assert attachments.image_size(padded, "jpeg") == (640, 480)
+
+
+def test_a_helper_that_reads_a_picture_again_keeps_its_sources():
+    from app.kernel import helper
+    results = [{"role": "tool", "content": json.dumps({"ok": True, "data": [{"citation": "[3]"}]})},
+               {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]
+    assert helper._sources(results) == [3]
+
+
+def test_the_pictures_of_a_turn_stop_at_the_byte_limit(env, store, monkeypatch):
+    from app.kernel import images
+    monkeypatch.setattr(images, "BYTES_PER_TURN", 10)       # the one picture of the turn is over it
+    fake, result, made, _ = _picture_turn(env, store, [step(text="好")], sees=True, monkeypatch=monkeypatch)
+    assert not any(isinstance(m.get("content"), list) for m in fake.calls[0]["messages"]) and "images" not in result["audit"]
+
+
+def test_a_model_that_sees_but_whose_api_refuses_the_pictures_is_told_the_pictures_did_not_reach_it(env, store, monkeypatch):
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    too_big = ProviderFailure("provider_error", stage="decision", provider_status=413)
+    # A 413 reads as a plain provider error, which the call tries once more on its own; the pictures go only after that second refusal.
+    fake, result, made, _ = _picture_turn(env, store, [too_big, too_big, step(text="图片没能看到。")], sees=True, monkeypatch=monkeypatch)
+    assert len(fake.calls) == 3 and images.count(fake.calls[1]["messages"]) == 1
+    again = fake.calls[2]["messages"]
+    assert not any(isinstance(m.get("content"), list) for m in again)
+    assert any(m.get("role") == "system" and m["content"] == images.REJECTED for m in again) and result["answer"] == "图片没能看到。"

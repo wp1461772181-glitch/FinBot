@@ -102,6 +102,8 @@ def _sources(messages: list[dict]) -> list[int]:
     """The ``[n]`` numbers the rows in these tool results carry."""
     found = []
     for message in messages:
+        if not isinstance(message.get("content"), str):
+            continue          # a picture read again (``images.after_reads``) is a user-role message of parts, not a result
         try:
             body = json.loads(message.get("content") or "")
         except ValueError:
