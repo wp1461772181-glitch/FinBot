@@ -1090,6 +1090,42 @@ def _feedback_weeks(db, owner: str, now: datetime) -> list[dict]:
     return [{"week_start": week.isoformat(), **counts[week]} for week in sorted(counts, reverse=True)]
 
 
+TIER_DAYS = 14
+TIER_NAMES = ("low", "mid", "high", "max")
+
+
+def _tier_days(db, owner: str, now: datetime) -> list[dict]:
+    """档位分布 (humanlike plan, section 8 item 4): per Beijing day of the last ``TIER_DAYS``, newest first, zeros kept, how many of his
+    turns ended at each tier, how many began where, and how many went up.  From each answer's stored audit (only the three fields are
+    read); the ruler's conversations are left out.  ``start`` is counted from 11-29 on: older answers did not store it."""
+    today = now.astimezone(_BEIJING).date()
+    first = today - timedelta(days=TIER_DAYS - 1)
+    since = datetime.combine(first, datetime.min.time(), tzinfo=_BEIJING)
+    audit = AgentMessage.tool_calls["audit"]
+    rows = db.execute(select(AgentMessage.turn_id, AgentMessage.created_at, audit["tier"].as_string(), audit["start_tier"].as_string(),
+                             audit["escalated"].as_boolean())
+                      .join(AgentConversation, AgentConversation.id == AgentMessage.conversation_id)
+                      .where(AgentConversation.owner_hash == owner, or_(AgentConversation.origin.is_(None), AgentConversation.origin != "ruler"),
+                             AgentMessage.role == "assistant", AgentMessage.created_at >= since)).all()
+    days = {first + timedelta(days=i): {"turns": 0, "end": dict.fromkeys(TIER_NAMES, 0), "start": dict.fromkeys(TIER_NAMES, 0), "escalated": 0}
+            for i in range(TIER_DAYS)}
+    seen = set()
+    for turn, at, tier, start, escalated in rows:
+        if tier not in TIER_NAMES or turn in seen:
+            continue
+        seen.add(turn)
+        day = days.get((at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(_BEIJING).date())
+        if day is None:
+            continue
+        day["turns"] += 1
+        day["end"][tier] += 1
+        if start in TIER_NAMES:
+            day["start"][start] += 1
+        if escalated:
+            day["escalated"] += 1
+    return [{"day": day.isoformat(), **days[day]} for day in sorted(days, reverse=True)]
+
+
 def _bad_answers(db, owner: str) -> list[dict]:
     """The newest answers he marked 不好, with his reason, the question of their turn and the bot."""
     AF = answer_feedback.AnswerFeedback
@@ -1181,10 +1217,16 @@ def ruler_runs(root: Path | None = None) -> tuple[list[dict], list[str]]:
 def quality(x_chat_session: str | None = Header(default=None)):
     """质量: his 「好／不好」 by week and the answers he marked 不好 (``answer_feedback``), the weekly self-check's reports (``quality_review``,
     ``weekly`` null when unreadable; ``weekly_next`` when the next one is due), and every ruler run on the box with its pass rate, times and
-    failed cases (``FINBOT_RULER_OUT``).  Read-only."""
+    failed cases (``FINBOT_RULER_OUT``), and the tier distribution of the last two weeks (``tiers``, null when unreadable).  Read-only."""
     owner = _owner(x_chat_session)
     with SessionLocal() as db:
         weeks, bad = _feedback_weeks(db, owner, datetime.now(UTC)), _bad_answers(db, owner)
+        try:
+            tiers = _tier_days(db, owner, datetime.now(UTC))
+        except Exception:  # noqa: BLE001 - one part of the tab, not a reason to fail it
+            logger.warning("the tier distribution is unreadable for the quality tab", exc_info=True)
+            db.rollback()
+            tiers = None
     runs, errors = ruler_runs()
     try:
         weekly = quality_review.recent(owner)
@@ -1198,4 +1240,4 @@ def quality(x_chat_session: str | None = Header(default=None)):
         next_due = due.isoformat() if due else None
     except Exception:  # noqa: BLE001 - the date is a hint
         next_due = None
-    return {"feedback": weeks, "bad": bad, "ruler": runs, "ruler_errors": errors, "weekly": weekly, "weekly_next": next_due}
+    return {"feedback": weeks, "bad": bad, "ruler": runs, "ruler_errors": errors, "weekly": weekly, "weekly_next": next_due, "tiers": tiers}

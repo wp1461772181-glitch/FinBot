@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   ANSWER_FILTER_DEFAULTS, answerRow, answerNotes, answersQuery, answerStatus, costCell, deliveryRow, detailTimeline, dutyDelivery, dutyModeLine, helperLines, dutyRow, FEEDBACK_CHOICES, FEEDBACK_FAILED, feedbackBody, formatMs, formatTime, formatTokens, formatUsd, operationRow, pagedQuery,
-  RECONCILE_NOTE, reconcileBlock, answerFeedbackBlock, EARLY_RUN, qualityWeekRow, badAnswerRow, rulerRunRow, QUALITY_CATEGORIES, weeklyReportView, slowRuleText, usageGroupLabel, usageQuery, usageRange, usageRow, usageTotalsRow,
+  RECONCILE_NOTE, reconcileBlock, answerFeedbackBlock, EARLY_RUN, qualityWeekRow, tierDayRow, badAnswerRow, rulerRunRow, QUALITY_CATEGORIES, weeklyReportView, slowRuleText, usageGroupLabel, usageQuery, usageRange, usageRow, usageTotalsRow,
   MEMORY_BYS, MEMORY_CHANGES, MEMORY_FILTER_DEFAULTS, MEMORY_GONE, MEMORY_NOTE, MEMORY_TARGETS, memoryQuery, memoryRow,
 } from "../src/backstage-view.mjs";
 import { ANSWERS, DELIVERIES, DETAIL, DUTY, HELPERS, DETAIL_INCOMPLETE, DETAIL_OLD, OPERATIONS, usageAnswer } from "../tools/shots/fixtures/backstage.mjs";
@@ -562,4 +562,13 @@ test("5d-3c 每周自检: an empty week says no model was asked; a sorted one li
     assert.ok(chinese.includes(phrase), phrase);
     assert.ok(typeof english[phrase] === "string", phrase);
   }
+});
+
+
+test("档位分布: a day's turns by where they ended, with shares; where they began; an empty day says nothing", () => {
+  assert.deepEqual(tierDayRow({ day: "2026-11-29", turns: 4, end: { low: 1, mid: 2, high: 1, max: 0 }, start: { low: 0, mid: 3, high: 0, max: 0 }, escalated: 1 }),
+    { id: "2026-11-29", day: "11-29", turns: "4", low: "1（25%）", mid: "2（50%）", high: "1（25%）", max: "0（0%）", escalated: "1（25%）", start: "mid 3" });
+  assert.deepEqual(tierDayRow({ day: "2026-11-28", turns: 0, end: {}, start: {}, escalated: 0 }),
+    { id: "2026-11-28", day: "11-28", turns: "0", low: "—", mid: "—", high: "—", max: "—", escalated: "—", start: "—" });
+  assert.equal(tierDayRow({}).day, "—");
 });

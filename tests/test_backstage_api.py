@@ -8,6 +8,8 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select, text
 
 from app import channels, memory_events, model_usage, owner_views
@@ -1508,3 +1510,32 @@ def test_a_call_with_no_catalog_entry_gets_its_price_in_the_model_settings(clien
     assert newest.cost_usd == pytest.approx(0.02)
     assert client.put(path, headers=H, json={"model": "BAAI/bge-m3", "price_input": None, "price_output": None}).status_code == 200
     assert client.get(path, headers=H).json()["items"][0]["price_input"] is None
+
+
+def _audited(tier, start=None, escalated=False):
+    record = kernel_record()
+    record["audit"] = {**record["audit"], "tier": tier, "escalated": escalated, **({"start_tier": start} if start else {})}
+    return record
+
+
+def test_the_quality_tab_carries_the_tier_distribution_by_beijing_day(client):
+    """Section 8 item 4: per day, how many of his turns ended at each tier, began where, and went up; the ruler's turns are not his."""
+    from app.backstage_api import TIER_DAYS
+    cid = conversation(bot())
+    turn(cid, record=_audited("high", "mid", True))
+    turn(cid, record=_audited("mid", "mid"))
+    turn(cid, record=_audited("low"))                                  # from before the start tier was stored
+    turn(cid, record=_audited("max", "mid", True), at=NOW - timedelta(days=TIER_DAYS + 3))     # too old
+    with SessionLocal() as db:
+        ruler = AgentConversation(owner_hash=OWNER_HASH, origin="ruler")
+        db.add(ruler)
+        db.commit()
+        ruler_id = ruler.id
+    turn(ruler_id, record=_audited("max", "mid", True))
+    turn(conversation(owner="t" * 64), record=_audited("max", "mid", True))
+    tiers = get(client, "/backstage/quality").json()["tiers"]
+    assert len(tiers) == TIER_DAYS and tiers[0]["day"] == NOW.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    today = tiers[0]
+    assert (today["turns"], today["end"], today["start"], today["escalated"]) == (
+        3, {"low": 1, "mid": 1, "high": 1, "max": 0}, {"low": 0, "mid": 2, "high": 0, "max": 0}, 1)
+    assert all(day["turns"] == 0 for day in tiers[1:])

@@ -72,6 +72,8 @@ export type QualityWeekRow = { id: string; week: string; good: string; bad: stri
 export type BadAnswerRow = { id: string; time: string; bot: string; question: string; reason: string; said: string };
 export type RulerRunRow = { id: string; time: string; name: string; note: string; turns: string; pass_rate: string; p50: string; p90: string; failed: string; all_passed: boolean };
 export function qualityWeekRow(item: unknown, w?: Words): QualityWeekRow;
+export type TierDayRow = { id: string; day: string; turns: string; low: string; mid: string; high: string; max: string; escalated: string; start: string };
+export function tierDayRow(item: unknown, w?: Words): TierDayRow;
 export function badAnswerRow(item: unknown, timeZone?: string, w?: Words): BadAnswerRow;
 export function rulerRunRow(item: unknown, timeZone?: string, w?: Words): RulerRunRow;
 export const QUALITY_CATEGORIES: string[];

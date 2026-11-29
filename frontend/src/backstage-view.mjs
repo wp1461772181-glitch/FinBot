@@ -539,6 +539,21 @@ export function qualityWeekRow(item, w = ZH_WORDS) {
   return { id: start, week: month && day ? w.t("{date} 那周").replace("{date}", `${month}-${day}`) : DASH, good: String(Number(item?.good) || 0), bad: String(Number(item?.bad) || 0) };
 }
 
+const TIER_ORDER = ["low", "mid", "high", "max"];
+
+/** One day of the tier distribution (section 8 item 4): his turns, how many ended at each tier and went up, each with its share; where they began. */
+export function tierDayRow(item, w = ZH_WORDS) {
+  const day = text(item?.day);
+  const [, month, date] = day.split("-");
+  const turns = Number(item?.turns) || 0;
+  const share = (n) => (turns ? `${n}（${Math.round((n / turns) * 100)}%）` : DASH);
+  const end = isObject(item?.end) ? item.end : {}, start = isObject(item?.start) ? item.start : {};
+  const began = TIER_ORDER.filter(tier => Number(start[tier]) > 0).map(tier => `${tier} ${Number(start[tier])}`);
+  return { id: day, day: month && date ? `${month}-${date}` : DASH, turns: String(turns),
+    low: share(Number(end.low) || 0), mid: share(Number(end.mid) || 0), high: share(Number(end.high) || 0), max: share(Number(end.max) || 0),
+    escalated: share(Number(item?.escalated) || 0), start: began.length ? began.join(w.list) : DASH };
+}
+
 /** One answer he marked 不好: when, which bot, the question, his reason (and that he said it in a conversation). */
 export function badAnswerRow(item, timeZone, w = ZH_WORDS) {
   const reason = text(item?.reason);
