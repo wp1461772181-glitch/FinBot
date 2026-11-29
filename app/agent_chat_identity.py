@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import threading
@@ -18,6 +19,36 @@ router = APIRouter(prefix="/agent-chat", tags=["agent-chat-identity"])
 _attempts: dict[str, list[float]] = {}
 _attempts_lock = threading.Lock()
 _WINDOW, _MAX_ATTEMPTS = 900, 8
+_PRUNE_ABOVE = 2048  # distinct keys; past this, drop keys whose attempts are all outside the window
+
+def _parse_ip(raw: str):
+    raw = raw.strip()
+    if raw.startswith("["):  # "[v6]" or "[v6]:port"
+        raw = raw[1:].split("]", 1)[0]
+    elif raw.count(":") == 1:  # "v4:port"
+        raw = raw.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+
+def _limiter_key(request: Request) -> str:
+    """Who the login limiter counts.  Behind Tailscale serve/Funnel every request reaches us from
+    127.0.0.1, so a loopback peer that carries X-Forwarded-For is keyed by the forwarded address.
+    The right-most entry is used: it is the one the nearest proxy (ours) wrote, so a client-supplied
+    prefix cannot choose its own key (if the proxy overwrites the header there is only one entry).
+    A non-loopback peer is never given that trust.  If uvicorn's ProxyHeadersMiddleware already
+    rewrote client.host, the peer is the real address and is used as is."""
+    peer = request.client.host if request.client else "unknown"
+    peer_ip = _parse_ip(peer)
+    if peer_ip is None or not peer_ip.is_loopback:
+        return peer
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
+    if forwarded:
+        ip = _parse_ip(forwarded.rsplit(",", 1)[-1])
+        if ip is not None:
+            return str(ip)
+    return peer
 
 class LoginBody(BaseModel):
     code: str = Field(min_length=1, max_length=256)
@@ -28,6 +59,9 @@ def _decode(value: str) -> bytes:
 def _allowed(ip: str) -> bool:
     now = time.monotonic()
     with _attempts_lock:
+        if len(_attempts) > _PRUNE_ABOVE:
+            for key in [k for k, v in _attempts.items() if not any(now - at < _WINDOW for at in v)]:
+                del _attempts[key]
         times = [at for at in _attempts.get(ip, []) if now - at < _WINDOW]
         if len(times) >= _MAX_ATTEMPTS:
             _attempts[ip] = times
@@ -65,7 +99,7 @@ async def session_status(x_chat_session: str | None = Header(default=None)):
 
 @router.post("/personal-login")
 async def personal_login(body: LoginBody, request: Request):
-    if not _allowed(request.client.host if request.client else "unknown"):
+    if not _allowed(_limiter_key(request)):
         return JSONResponse(status_code=429, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     config = _load_config()
     if config is None:
