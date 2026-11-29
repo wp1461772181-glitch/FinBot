@@ -130,9 +130,9 @@ def _tool_schemas(context) -> list[dict]:
     # search_x costs the owner money per post and needs his token: it is offered only where the server has one, and a scheduled run
     # (nobody watching) does not spend it, as the old turn's scheduled runs did not.
     # open_page changes nothing: it opens a page of the web app for him, or hands back its link on a bridge (design 4.2); a scheduled run has no page.
-    # make_file (11-29): only where the file reaches him: the web page, and Telegram (the bridge sends it as a document after the answer);
-    # WeChat cannot send one yet (files plan step 5) and an unattended run has nobody to give it to.
-    on_page = getattr(context, "via", None) in (None, "web", "ruler", "telegram") and not unattended
+    # make_file (11-29): only where the file reaches him: the web page, Telegram and WeChat (the bridges send it after the answer);
+    # an unattended run has nobody to give it to.
+    on_page = getattr(context, "via", None) in (None, "web", "ruler", "telegram", "wechat") and not unattended
     names = [n for n in READ_TOOLS if (n != "search_x" or (x_search.configured() and not unattended)) and (n != "make_file" or on_page)] \
         + (["open_page"] if owner and not unattended else [])
     available = schemas(owner=owner, kernel=True, names=names)
