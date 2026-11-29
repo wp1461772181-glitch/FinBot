@@ -195,12 +195,12 @@ def test_a_follow_up_runs_at_once_after_a_latest_known_block_or_a_read_unless_he
     monkeypatch.setattr(permission_mode, "get", lambda owner: "default")
     run = SimpleNamespace(read_results=0, outside_in_prompt=True, permission_mode="default", context=SimpleNamespace(owner_hash="o"))
     prepared = act.Prepared(operation={"name": "follow_up", "arguments": {}}, display={}, tier=1)
-    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is True          # a 「系统最新掌握」 block was in the turn
+    assert _asyncio.run(act._runs_at_once(run, prepared)) is True          # a 「系统最新掌握」 block was in the turn
     run.read_results = 3
-    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is True          # and after reads
+    assert _asyncio.run(act._runs_at_once(run, prepared)) is True          # and after reads
     monkeypatch.setattr(permission_mode, "get", lambda owner: "ask")
     run.permission_mode = "ask"
-    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is False         # his 「每步都问」 still holds
+    assert _asyncio.run(act._runs_at_once(run, prepared)) is False         # his 「每步都问」 still holds
     monkeypatch.setattr(permission_mode, "get", lambda owner: "default")
     monkeypatch.setattr(wake.duty_log, "recent", lambda *a, **k: [])
     monkeypatch.setattr(wake.alert_feedback, "recent", lambda *a, **k: [])
