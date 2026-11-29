@@ -51,7 +51,7 @@ def test_the_owner_gets_an_answer_back_from_the_bot_the_message_was_for(monkeypa
     sent = _record_sends(monkeypatch)
     asked = []
 
-    async def ask_agent(client, credential, bot_id, text):
+    async def ask_agent(client, credential, bot_id, text, **_files):
         asked.append((bot_id, text))
         return "微软 FY2025 营收 2,817.24 亿美元 [1]", [], "c-1"
 
@@ -345,7 +345,7 @@ def test_the_compress_command_compacts_the_bots_line_and_is_not_sent_to_the_mode
     sent = _record_sends(monkeypatch)
     asked, posted = [], []
 
-    async def ask_agent(client, credential, bot_id, text):
+    async def ask_agent(client, credential, bot_id, text, **_files):
         asked.append(text)
         return "x", [], "c"
 

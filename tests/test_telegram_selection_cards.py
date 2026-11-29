@@ -108,7 +108,7 @@ def test_pressing_a_selection_button_sends_that_choice_to_its_card(monkeypatch):
     second = keyboard[1][0]["callback_data"]
 
     async def ask_agent(client, credential, bot_id, text, *, conversation_id=None, pending_request_id=None,
-                        display_message=None, on_event=None):
+                        display_message=None, on_event=None, **_files):
         asked.append({"bot_id": bot_id, "text": text, "conversation_id": conversation_id,
                       "pending_request_id": pending_request_id, "display_message": display_message})
         return "好的，按 Tesla 电动车业务来查。", [], conversation

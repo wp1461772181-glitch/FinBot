@@ -192,6 +192,11 @@ BACKEND_DOWN_TEXT = "后端暂时连不上，提醒不受影响。"
 BUSY_GIVEUP_TEXT = "这个对话正在别处回答中，请稍后再发一次。"
 # FP13-b: a busy conversation (the web page is answering) is waited for, up to this long (a turn's hard cap is 1200 s).
 BUSY_WAIT_SECONDS = 1260
+# Files (docs/finbot-files-plan-2026-11-29, step 3): what he sends is uploaded to the API as the web page does; what the bot makes is sent
+# back as a document after the answer.  The pieces of an album arrive as separate messages: they are gathered for ALBUM_WAIT seconds.
+FILE_ONLY_TEXT = "看一下我发的文件"          # the web page's words for a message that is only files
+ALBUM_WAIT = 1.5
+FILE_SEND_FAILED = "文件「{name}」没能发到 Telegram，可以在网页这段对话里下载。"
 BUSY_WAITING_TEXT = "这条对话线正在别处回答（比如网页），你的消息已排队，那边结束后自动开始。"
 
 _RUNNER: "TurnRunner | None" = None
@@ -274,16 +279,18 @@ class TurnRunner:
 
 
 async def _run_turn(client, credential: str, owner: str, chat_id: int, pending_cards: dict, tg,
-                    bot_id: str, bot_name: str, text: str, channel: dict | None = None, **press) -> None:
-    """Hand one turn to the runner (and tell the user when it has to wait); without a runner run it inline."""
+                    bot_id: str, bot_name: str, text: str, channel: dict | None = None, *, files: list | None = None,
+                    **press) -> None:
+    """Hand one turn to the runner (and tell the user when it has to wait); without a runner run it inline.  ``files``
+    are the Telegram files of the message (``_files_of``): the turn uploads them first, in its place in the line."""
     if _RUNNER is None:
         await _bot_turn(client, credential, owner, chat_id, pending_cards, tg, bot_id, bot_name, text,
-                        channel, **press)
+                        channel, files=files, **press)
         return
 
     async def job():
         await _bot_turn(client, credential, owner, chat_id, pending_cards, tg, bot_id, bot_name, text,
-                        channel, feedback=True, **press)
+                        channel, feedback=True, files=files, **press)
 
     async def queued():
         token = channel["token"] if channel else _bot_token_for_send(owner, tg)
@@ -295,7 +302,7 @@ async def _run_turn(client, credential: str, owner: str, chat_id: int, pending_c
         async def interject():
             try:
                 await _bot_turn(client, credential, owner, chat_id, pending_cards, tg, bot_id, bot_name, text,
-                                channel, interject=True)
+                                channel, interject=True, files=files)
             except ConversationBusy:
                 await _RUNNER.submit(bot_id, job, queued)
 
@@ -459,6 +466,10 @@ async def _handle_message(client, credential: str, owner: str, message: dict,
         return
     if not _from_owner(chat, message.get("from"), bound_chat, bound_user):
         return
+    if _held_for_album(message, lambda merged: _handle_message(client, credential, owner, merged, bound_chat, bound_user,
+                                                              pending_cards, tg)):
+        return
+    files = _files_of(message)
     await _acknowledge(owner, message)
     from app.agent_context_summary import parse_compact_command
     if bot_cmd and not parse_compact_command(text)[0]:
@@ -466,10 +477,10 @@ async def _handle_message(client, credential: str, owner: str, message: dict,
             await _handle_bind_command(client, chat, message.get("from"), owner, text[len(bot_cmd):].strip(), tg)
         return
 
-    if not text:
+    if not text and not files:
         return
     upper_text = text.strip().upper()
-    if upper_text.startswith(("CONFIRM ", "SKIP ", "LATER ")):
+    if not files and upper_text.startswith(("CONFIRM ", "SKIP ", "LATER ")):
         parts = text.strip().split(maxsplit=1)
         if len(parts) == 2:
             verb, code = parts[0].upper(), parts[1].strip().upper()
@@ -490,18 +501,18 @@ async def _handle_message(client, credential: str, owner: str, message: dict,
             await _send_text(client, bot_token, bound_chat, msg)
             return
     reply_to = (message.get("reply_to_message") or {}).get("message_id")
-    if await _ack_by_reply(bound_chat, reply_to):
+    if not files and await _ack_by_reply(bound_chat, reply_to):
         await _send_text(client, _bot_token_for_send(owner, tg), bound_chat, "已确认这条提醒。", markdown=False)
         return
     target = await asyncio.to_thread(tg.route, owner, text, reply_to if isinstance(reply_to, int) else None)
-    if not target["text"]:
+    if not target["text"] and not files:
         return
     compact, focus = parse_compact_command(target["text"])
-    if compact:
+    if compact and not files:
         await _compact_command(client, credential, owner, bound_chat, tg, target["bot_id"], target["bot_name"], focus)
         return
     await _run_turn(client, credential, owner, bound_chat, pending_cards, tg, target["bot_id"], target["bot_name"],
-                    target["text"])
+                    target["text"] or FILE_ONLY_TEXT, files=files or None)
 
 
 async def _compact_command(client, credential: str, owner: str, chat_id: int, tg, bot_id: str, bot_name: str,
@@ -525,7 +536,7 @@ async def _compact_command(client, credential: str, owner: str, chat_id: int, tg
 
 async def _bot_turn(client, credential: str, owner: str, bound_chat: int, pending_cards: dict, tg,
                     bot_id: str, bot_name: str, text: str, channel: dict | None = None, *,
-                    feedback: bool = False, interject: bool = False, **press):
+                    feedback: bool = False, interject: bool = False, files: list | None = None, **press):
     """One turn of a bot, sent back as its chat message(s); ``press`` carries a card press (its conversation,
     card id and the button's label).  ``channel`` is the bot's own Telegram bot (UX batch 2, P4): the answer goes
     out through it, without the name in front, since that chat is the bot's alone.  ``feedback`` adds the
@@ -555,18 +566,30 @@ async def _bot_turn(client, credential: str, owner: str, bound_chat: int, pendin
         if progress:
             await progress.on_event(kind, data)
 
+    made: list[dict] = []
     try:
+        attached: list[str] = []
+        if files:
+            attached, notes = await _upload_files(client, credential, bot_token, files)
+            if notes:
+                await _send_text(client, bot_token, bound_chat, "\n".join(notes), markdown=False)
+            if not attached and text == FILE_ONLY_TEXT:
+                # Only files, and none could be taken: nothing is left to ask.
+                if progress:
+                    await progress.finish("没有收到能读的文件。")
+                return
+        extra = {"attachments": attached, "made": made}
         try:
             if not press and len(text) > MESSAGE_MAX_CHARS:
                 await _send_text(client, bot_token, bound_chat, OVERLONG_NOTICE.format(
                     total=len(text), limit=MESSAGE_MAX_CHARS, dropped=len(text) - MESSAGE_MAX_CHARS), markdown=False)
             if interject:
                 # No waiting here: a 409 goes back to the caller, which queues the message the old way.
-                answer, cards, cid = await _ask_agent(client, credential, bot_id, text, on_event=on_event)
+                answer, cards, cid = await _ask_agent(client, credential, bot_id, text, on_event=on_event, **extra)
             else:
                 answer, cards, cid = await _ask_with_retry(client, credential, bot_id, text,
                                                            on_event=on_event if progress else None,
-                                                           on_busy=on_busy, **press)
+                                                           on_busy=on_busy, **extra, **press)
         except BackendUnavailable:
             await _send_text(client, bot_token, bound_chat, BACKEND_DOWN_TEXT, markdown=False)
             return
@@ -615,17 +638,24 @@ async def _bot_turn(client, credential: str, owner: str, bound_chat: int, pendin
             await asyncio.to_thread(tg.record_reply, owner, bot_id, chunk, sent, channel["row_id"])
         else:
             await asyncio.to_thread(tg.record_reply, owner, bot_id, chunk, sent)
+    for item in made:
+        await _send_made_file(client, credential, bot_token, bound_chat, item, owner, bot_id, tg, channel)
     if progress:
         await progress.finish()
 
 
-async def _ask_with_retry(client, credential: str, bot_id: str, text: str, *, on_event=None, on_busy=None, **press):
+async def _ask_with_retry(client, credential: str, bot_id: str, text: str, *, on_event=None, on_busy=None,
+                          attachments: list | None = None, made: list | None = None, **press):
     """``_ask_agent``, waiting out a 409 conversation_busy.  With FINBOT_FP13_TG_BUSY_QUEUE off, BUSY_RETRIES
     short retries (the old behaviour).  On (the default), the turn waits in line until BUSY_WAIT_SECONDS have
     passed since the first call; ``on_busy`` is awaited once, at the first busy answer.  ``on_busy`` is a
     keyword of its own, not part of ``press``, so it never reaches ``_ask_agent``.  The extra argument is only
     passed when there is a progress callback."""
     extra = {"on_event": on_event} if on_event else {}
+    if attachments:
+        extra["attachments"] = attachments
+    if made is not None:
+        extra["made"] = made
     if not flag("FINBOT_FP13_TG_BUSY_QUEUE", True):
         for attempt in range(BUSY_RETRIES + 1):
             try:
@@ -654,6 +684,164 @@ async def _ask_with_retry(client, credential: str, bot_id: str, text: str, *, on
             if time.monotonic() - started > BUSY_WAIT_SECONDS:
                 raise
             await asyncio.sleep(BUSY_RETRY_DELAY)
+
+
+# --- files (docs/finbot-files-plan-2026-11-29, step 3) ---------------------------------------------------------------
+
+_ALBUMS: dict[tuple, list[dict]] = {}
+_ALBUM_TASKS: set = set()
+
+
+def _files_of(message: dict) -> list[dict]:
+    """The files a message carries, as ``{"file_id", "name", "size"}``: its document, or its photo (the largest size within the
+    upload limit; Telegram sends each photo in several sizes).  A gathered album carries them all in ``_files``."""
+    from app.attachments import MAX_BYTES
+    if isinstance(message.get("_files"), list):
+        return message["_files"]
+    out = []
+    document = message.get("document")
+    if isinstance(document, dict) and document.get("file_id"):
+        out.append({"file_id": document["file_id"], "name": str(document.get("file_name") or "文件"),
+                    "size": document.get("file_size")})
+    photos = [p for p in message.get("photo") or [] if isinstance(p, dict) and p.get("file_id")]
+    if photos:
+        fits = [p for p in photos if (p.get("file_size") or 0) <= MAX_BYTES] or photos
+        best = max(fits, key=lambda p: ((p.get("width") or 0) * (p.get("height") or 0), p.get("file_size") or 0))
+        out.append({"file_id": best["file_id"], "name": f"photo-{message.get('message_id', '')}.jpg", "size": best.get("file_size")})
+    return out
+
+
+def _held_for_album(message: dict, handle) -> bool:
+    """True when ``message`` is a piece of an album: the pieces are gathered for ALBUM_WAIT seconds and then ``handle`` is awaited once
+    with one message (the first piece, the first caption of any piece, the files of all)."""
+    group = message.get("media_group_id")
+    if not group:
+        return False
+    key = ((message.get("chat") or {}).get("id"), group)
+    if key in _ALBUMS:
+        _ALBUMS[key].append(message)
+        return True
+    _ALBUMS[key] = [message]
+
+    async def later():
+        await asyncio.sleep(ALBUM_WAIT)
+        pieces = _ALBUMS.pop(key, [])
+        if not pieces:
+            return
+        merged = {k: v for k, v in pieces[0].items() if k not in ("media_group_id", "caption", "document", "photo")}
+        merged["caption"] = next((p.get("caption") for p in pieces if p.get("caption")), "")
+        merged["_files"] = [f for p in pieces for f in _files_of(p)]
+        try:
+            await handle(merged)
+        except Exception as exc:  # noqa: BLE001 - one album must not stop the bridge
+            print(f"Bridge error (album): {_redact(exc)}", file=sys.stderr)
+
+    task = asyncio.create_task(later())
+    _ALBUM_TASKS.add(task)
+    task.add_done_callback(_ALBUM_TASKS.discard)
+    return True
+
+
+async def _download_telegram_file(client, bot_token: str, file_id: str) -> bytes:
+    """The bytes of one Telegram file (getFile, then the file URL).  Raises on any failure; the token never reaches the message."""
+    import httpx
+    from app.attachments import MAX_BYTES
+    found = await client.get(f"{TELEGRAM_API}/bot{bot_token}/getFile", params={"file_id": file_id},
+                             timeout=httpx.Timeout(30, connect=CONNECT_TIMEOUT))
+    path = (found.json().get("result") or {}).get("file_path") if found.status_code == 200 else None
+    if not path:
+        raise RuntimeError(f"getFile {found.status_code}")
+    content = b""
+    async with client.stream("GET", f"{TELEGRAM_API}/file/bot{bot_token}/{path}",
+                             timeout=httpx.Timeout(120, connect=CONNECT_TIMEOUT)) as response:
+        response.raise_for_status()
+        async for chunk in response.aiter_bytes():
+            content += chunk
+            if len(content) > MAX_BYTES:
+                break          # the API refuses it with its own sentence; no need to fetch the rest
+    return content
+
+
+async def _upload_files(client, credential: str, bot_token: str, files: list[dict]) -> tuple[list[str], list[str]]:
+    """Upload his files to the API as the web page does.  Returns (the ids taken, a sentence for each file that was not)."""
+    import httpx
+    from app import attachments
+    ids, notes = [], []
+    if len(files) > attachments.MAX_PER_MESSAGE:
+        notes.append(f"{attachments.MESSAGES['too_many']}后面 {len(files) - attachments.MAX_PER_MESSAGE} 个没有收。")
+        files = files[: attachments.MAX_PER_MESSAGE]
+    for item in files:
+        # A message handed to a running turn and then put in line comes here twice: what was taken or refused the first time stays so.
+        if item.get("attachment_id"):
+            ids.append(item["attachment_id"])
+            continue
+        if item.get("refused"):
+            continue
+        name = item.get("name") or "文件"
+        if (item.get("size") or 0) > attachments.MAX_BYTES:
+            notes.append(f"{name}：{attachments.MESSAGES['too_large']}")
+            item["refused"] = True
+            continue
+        try:
+            content = await _download_telegram_file(client, bot_token, item["file_id"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"Telegram file download failed: {_redact(exc)}", file=sys.stderr)
+            notes.append(f"{name}：没能从 Telegram 取到这个文件，请再发一次。")
+            continue
+        try:
+            response = await client.post(f"{LOCAL_API}/agent-chat/attachments", files={"file": (name, content)},
+                                         headers={"X-Chat-Session": credential},
+                                         timeout=httpx.Timeout(120, connect=CONNECT_TIMEOUT))
+        except httpx.HTTPError as exc:
+            print(f"Attachment upload failed: {_redact(exc)}", file=sys.stderr)
+            notes.append(f"{name}：后端暂时连不上，文件没有收到。")
+            continue
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if response.status_code == 201 and isinstance(body, dict) and body.get("id"):
+            item["attachment_id"] = str(body["id"])
+            ids.append(item["attachment_id"])
+            continue
+        detail = body.get("detail") if isinstance(body, dict) else None
+        message = detail.get("message") if isinstance(detail, dict) else None
+        notes.append(f"{name}：{message or '上传失败，请再发一次。'}")
+        item["refused"] = True
+    return ids, notes
+
+
+async def _send_made_file(client, credential: str, bot_token: str, chat_id: int, item: dict, owner: str, bot_id: str, tg,
+                          channel: dict | None = None) -> int | None:
+    """Send a file the turn made as a Telegram document (its bytes from the API, as the web page downloads it)."""
+    import httpx
+    name = str(item.get("filename") or "文件")
+    sent = None
+    if bot_token:
+        try:
+            got = await client.get(f"{LOCAL_API}/agent-chat/attachments/{item['id']}", headers={"X-Chat-Session": credential},
+                                   timeout=httpx.Timeout(60, connect=CONNECT_TIMEOUT))
+            if got.status_code == 200:
+                response = await client.post(f"{TELEGRAM_API}/bot{bot_token}/sendDocument", data={"chat_id": str(chat_id)},
+                                             files={"document": (name, got.content, item.get("media_type") or "application/octet-stream")},
+                                             timeout=httpx.Timeout(120, connect=CONNECT_TIMEOUT))
+                if response.status_code < 400:
+                    sent = _message_id(response)
+                else:
+                    print(f"Telegram sendDocument failed: {response.status_code} {_redact(response.text[:200])}", file=sys.stderr)
+            else:
+                print(f"Made file fetch failed: {got.status_code}", file=sys.stderr)
+        except httpx.HTTPError as exc:
+            print(f"Telegram sendDocument failed: {_redact(exc)}", file=sys.stderr)
+    if sent is None:
+        await _send_text(client, bot_token, chat_id, FILE_SEND_FAILED.format(name=name), markdown=False)
+        return None
+    # A reply to the document goes back to the bot that made it.
+    if channel:
+        await asyncio.to_thread(tg.record_reply, owner, bot_id, f"[文件] {name}", sent, channel["row_id"])
+    else:
+        await asyncio.to_thread(tg.record_reply, owner, bot_id, f"[文件] {name}", sent)
+    return sent
 
 
 async def _handle_bind_command(client, chat: dict, sender: dict | None, owner: str, code: str, tg):
@@ -685,11 +873,13 @@ def _bot_token_for_send(owner: str, tg) -> str:
 
 
 async def _ask_agent(client, credential: str, bot_id: str, text: str, *, conversation_id: str | None = None,
-                     pending_request_id: str | None = None, display_message: str | None = None, on_event=None):
+                     pending_request_id: str | None = None, display_message: str | None = None, on_event=None,
+                     attachments: list | None = None, made: list | None = None):
     """One turn of the bot (its line, its model from the server catalog).  Returns the answer as chat text,
     any cards, and the conversation id the turn ran in.  A card press sends the button's value with the
     card id, as the web page does.  ``on_event(kind, data)`` is awaited for each stream event as it arrives.
-    Raises BackendUnavailable when the API cannot be reached (5 s) and ConversationBusy on a 409."""
+    Raises BackendUnavailable when the API cannot be reached (5 s) and ConversationBusy on a 409.  ``attachments`` are the ids
+    of the files sent with the message; the files the turn made are appended to ``made``."""
     import codecs
 
     import httpx
@@ -698,6 +888,8 @@ async def _ask_agent(client, credential: str, bot_id: str, text: str, *, convers
     body = {"bot_id": bot_id, "message": text[:MESSAGE_MAX_CHARS], "via": "telegram"}
     if conversation_id:
         body["conversation_id"] = conversation_id
+    if attachments:
+        body["attachments"] = list(attachments)
     if pending_request_id:
         body["pending_request_id"] = pending_request_id
         if display_message:
@@ -732,7 +924,21 @@ async def _ask_agent(client, credential: str, bot_id: str, text: str, *, convers
         raise BackendUnavailable() from exc
     except Exception as exc:
         raw += "\n\n" + "event: delta\ndata: " + json.dumps({"text": f"\n\n（Agent 回答出错：{_redact(exc)}）"}, ensure_ascii=False) + "\n\n"
-    return format_turn(sse_events(raw))
+    events = sse_events(raw)
+    if made is not None:
+        made.extend(made_files(events))
+    return format_turn(events)
+
+
+def made_files(events: list[tuple[str, dict]]) -> list[dict]:
+    """The files a turn made (its ``file`` events), each once."""
+    out, seen = [], set()
+    for kind, data in events:
+        item = data.get("file") if kind == "file" else None
+        if isinstance(item, dict) and item.get("id") and item["id"] not in seen:
+            seen.add(item["id"])
+            out.append(item)
+    return out
 
 
 def format_turn(events: list[tuple[str, dict]]):
@@ -1247,17 +1453,20 @@ async def _handle_own_message(client, credential: str, owner: str, message: dict
         return
     if channel["chat_id"] is None or not _from_owner(chat, message.get("from"), channel["chat_id"], channel["user_id"]):
         return
+    if _held_for_album(message, lambda merged: _handle_own_message(client, credential, owner, merged, channel, pending, tg)):
+        return
+    files = _files_of(message)
     await _acknowledge(owner, message)
     from app.agent_context_summary import parse_compact_command
     compact, focus = parse_compact_command(text)
-    if compact:
+    if compact and not files:
         await _compact_command(client, credential, owner, channel["chat_id"], tg, channel["bot_id"], channel["bot_name"],
                                focus, channel=channel)
         return
-    if command or not text:
+    if command and not files or not text and not files:
         return
     await _run_turn(client, credential, owner, channel["chat_id"], pending, tg, channel["bot_id"], channel["bot_name"],
-                    text, channel=channel)
+                    text or FILE_ONLY_TEXT, channel=channel, files=files or None)
 
 
 async def _handle_own_bind(client, chat: dict, sender: dict | None, channel: dict, code: str):

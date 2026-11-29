@@ -99,7 +99,7 @@ def _watch_turns(monkeypatch):
         def record_reply(self, owner, bot_id, text, telegram_message_id):
             calls.append(("reply", bot_id))
 
-    async def ask_agent(client, credential, bot_id, text):
+    async def ask_agent(client, credential, bot_id, text, **_files):
         calls.append(("ask", text))
         return "ok", [], "c-1"
 
