@@ -23,7 +23,7 @@ from datetime import date
 from .. import agent_model_roles as roles
 from .. import model_usage
 from ..agent_workflow import tools
-from . import act, ask, decide, notify, progress, skills, tiers
+from . import act, ask, decide, lazy, notify, progress, skills, tiers
 from . import inbox as inboxes
 
 DELEGATE = "delegate"
@@ -128,9 +128,9 @@ def _owner_spoke(parent) -> bool:
 def helper_schemas(schemas: list[dict], wanted) -> list[dict]:
     """The helper's tool list from the parent's: no kernel tools, only ``wanted`` when given, and without the ``say`` / ``item`` fields (they are for talking to the user)."""
     kept = []
-    for schema in schemas:
+    for schema in lazy.narrow(schemas, wanted):      # the entry tool of the lazy reads lists only the ones wanted
         name = schema["function"]["name"]
-        if name in OWN_TOOLS or (wanted is not None and name not in wanted):
+        if name in OWN_TOOLS or (wanted is not None and name not in wanted and name != lazy.USE_TOOL):
             continue
         shown = copy.deepcopy(schema)
         properties = shown["function"].get("parameters", {}).get("properties", {})
@@ -150,7 +150,7 @@ def check(parent, args) -> tuple[str, list | None] | dict:
     if wanted is not None and any(not isinstance(name, str) for name in wanted):
         return tools.error("invalid_arguments")
     allowed = [s for s in parent.schemas if s["function"]["name"] not in OWN_TOOLS and s["function"]["name"] in parent.tool_names]
-    if wanted is not None and any(name not in {s["function"]["name"] for s in allowed} for name in wanted):
+    if wanted is not None and any(name not in {s["function"]["name"] for s in allowed} | lazy.names_in(allowed) for name in wanted):
         return {**tools.error("tool_not_in_bot_scope"), "hint": "tools 只能从你自己被提供的读取类工具里选，写入、提问、delegate 不行。"}
     return brief.strip(), helper_schemas(allowed, wanted)
 
@@ -227,7 +227,7 @@ async def _work(loop, child, parent, deadline: float, state: dict, sources: list
                 state["complete"] = bool(text)
                 return text or _built_report(sources)
             child.messages.append(message)
-            sentence = progress.plain_sentence([(c.get("function") or {}).get("name") or "" for c in calls])      # the kernel's phrase: never the helper's own words
+            sentence = progress.plain_sentence([lazy.effective_name(c.get("function") or {}) for c in calls])      # the kernel's phrase: never the helper's own words
             if sentence:
                 await child.emit({"event": "narration", "text": sentence, "system": True})
             try:
@@ -240,7 +240,7 @@ async def _work(loop, child, parent, deadline: float, state: dict, sources: list
             break
         child.messages.extend(results)
         note(results)
-        used.extend(name for name in ((c.get("function") or {}).get("name") for c in calls) if name and name not in used)
+        used.extend(name for name in (lazy.effective_name(c.get("function") or {}) for c in calls) if name and name not in used)
     else:
         reason = "steps"
     if reason == "owner":

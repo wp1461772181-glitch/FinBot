@@ -22,7 +22,7 @@ from ..agent_tool_catalog import definitions, validate
 from ..agent_workflow import tools
 from ..agent_workflow.evidence import number_rows
 from .. import source_authority
-from . import act, ask, decide, helper, notify, progress, skills, tiers
+from . import act, ask, decide, helper, lazy, notify, progress, skills, tiers
 from . import inbox as inboxes
 
 MAX_PARALLEL = 4
@@ -362,6 +362,8 @@ def _settle_serial(run, item: _Call) -> None:
         item.result = ask.settle(run, item.args)
     elif item.name == decide.DECIDE:
         item.result = decide.settle(run, item.args)
+    elif item.name == lazy.USE_TOOL:
+        item.result = lazy.describe(run, item.args["tool"])
     else:
         item.result = _calculate(run, item.name, item.args)
 
@@ -441,6 +443,7 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
     from ..agent_chat_stream import bounded_tool_result
     items = []
     numbers = []
+    behind = lazy.names_in(getattr(run, "schemas", None))      # the lazy reads this run may use: what its ``more_tools`` entry lists
     for call in calls:
         name = (call.get("function") or {}).get("name") or ""
         args = _parse_arguments(call.get("function") or {})
@@ -448,15 +451,28 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
             _, number, args = progress.take_progress(args)     # the sentence was shown by the loop; the tool never sees say or item
             if number:
                 numbers.append(number)
-        items.append(_Call(call["id"], name, args))
-        mark_timeline(run, "tool", call_id=call["id"], name=name)
+        refused, wrapped = None, False
+        if name == lazy.USE_TOOL and args is not None and name in run.tool_names:
+            # A call through the entry tool is the tool it names: from here on (numbering, citations, audit, timeline) it is that call.
+            asked = lazy.unwrap(args)
+            if isinstance(asked, dict):
+                refused = asked
+            elif asked[0] not in behind:
+                refused = lazy.NOT_LISTED
+            elif not asked[2]:
+                name, args, wrapped = asked[0], asked[1], True
+        items.append(_Call(call["id"], name, args, result=refused))
+        mark_timeline(run, "tool", call_id=call["id"], name=name, **({"via": lazy.USE_TOOL} if wrapped else {}))
         await run.emit({"event": "tool_start", "call_id": call["id"], "name": name, "arguments": args or {}})
         run.audit["tool_calls"] += 1
     own, asks, reads, serial, handles, delegates = [], [], [], [], [], []
+    allowed = run.tool_names | behind
     for item in items:
+        if item.result is not None:
+            continue                  # refused when it was read (a ``more_tools`` call that names nothing it lists)
         if item.args is None:
             item.result = tools.error("invalid_arguments")
-        elif getattr(run, "is_helper", False) and item.name not in run.tool_names:
+        elif getattr(run, "is_helper", False) and item.name not in allowed:
             item.result = tools.error("tool_not_in_bot_scope")      # a helper has only the reads it was given: never ``act``, ``ask``, ``delegate``…
         elif item.name == helper.DELEGATE:
             refused = helper.check(run, item.args) if item.name in run.tool_names else tools.error("tool_not_in_bot_scope")
@@ -478,6 +494,11 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
                 handles.append(item)  # the owner's messages sent while the turn works: settled first (a stop cancels the rest of the step)
             else:
                 item.result = tools.error("tool_not_in_bot_scope")
+        elif item.name == lazy.USE_TOOL:
+            if item.name in run.tool_names:
+                own.append(item)      # a lookup of a lazy read's argument format: the kernel's own, reads nothing, makes no citation
+            else:
+                item.result = tools.error("tool_not_in_bot_scope")
         elif item.name in (tiers.ESCALATE, progress.PLAN):
             own.append(item)          # the kernel's own tools: never go through tools.invoke, make no citation
         elif item.name == ask.ASK:
@@ -497,7 +518,7 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
                 serial.append(item)   # the kernel's own, read from the owner's saved skills; offered to an owner who has any
             else:
                 item.result = tools.error("tool_not_in_bot_scope")
-        elif item.name not in run.tool_names or item.name not in definitions():
+        elif item.name not in allowed or item.name not in definitions():
             item.result = tools.error("tool_not_in_bot_scope")
         elif item.name in (*_CALCULATIONS, MAKE_FILE):
             checked = _valid_arguments(item.name, item.args)

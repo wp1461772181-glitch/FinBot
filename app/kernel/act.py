@@ -155,6 +155,17 @@ def cost_note(name: str, args: dict) -> str:
 
 
 _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
+# The operations written out in full in the description (one line with its summary, and for tier 1 its arguments); every other one is
+# only a name under its tier's heading, and a call with just its ``operation`` returns the summary and argument format (``describe``).
+# 11-29 (step 1 of "tools: load when used"): of the 49 operations 5 were used in 14 days (fetch_sec 18, record_trade 5, remember 2,
+# set_available_funds 2 in the new kernel's audit, plus initialize_prices before it).  Kept in full: those five, and the ones the system
+# prompt or another tool's text sends the model to (remember, follow_up, report_missed, record_trade), plus the tier-1 ones whose
+# argument guess is costly (a wrong guess after a read goes onto a card, which WeChat cannot press): forget, cancel_follow_up,
+# record_view, rate_answer, rate_alert.  Twelve.
+COMMON = ("remember", "forget", "follow_up", "cancel_follow_up", "record_view", "rate_answer", "rate_alert", "report_missed",
+          "fetch_sec", "initialize_prices", "record_trade", "set_available_funds")
+_REST_NOTES = {1: "同样直接生效；第一次用先只带 operation 看参数格式，再提出", 2: "同样放进确认卡；不确定参数先只带 operation 看格式",
+               3: "不确定参数先只带 operation 看格式"}
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
           "哪些当场执行、哪些放进确认卡，由他选的权限档位决定，结果里会写明：status 是 done 就是已经做了，awaiting_confirmation 就是等他点卡。"
           "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，等他确认。想少出卡，得他自己在设置里把权限改成「完全放行」"
@@ -194,7 +205,16 @@ def _schema(name: str) -> dict:
     return definitions()[name].args_schema.model_json_schema()
 
 
-_DIRECTORY = "\n\n".join(f"{heading}：\n" + "\n".join(_line(name, names is TIER1) for name in names) for heading, names in _HEADINGS)
+def _section(heading: str, names: tuple, tier: int) -> str:
+    full = [name for name in names if name in COMMON]
+    rest = [name for name in names if name not in COMMON]
+    lines = [_line(name, names is TIER1) for name in full]
+    if rest:
+        lines.append(("另有（" + _REST_NOTES[tier] + "）：" if full else f"（{_REST_NOTES[tier]}）：") + "、".join(rest))
+    return f"{heading}：\n" + "\n".join(lines)
+
+
+_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1))
 
 ACT_SCHEMA: dict = {
     "type": "function",
@@ -918,7 +938,7 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
             try:
                 await asyncio.to_thread(_usable_model, args["catalog_model"])
             except model_catalog.CatalogError as failure:
-                return _failure(str(failure), hint="用 list_models 看有哪些模型可用，换一个名字重新提出。")
+                return _failure(str(failure), hint="用 list_models（通过 more_tools 调用）看有哪些模型可用，换一个名字重新提出。")
         elif name in {"fetch_sec", "refresh_sec"}:
             try:
                 operation = await asyncio.to_thread(sec_sources.prepare_filing, name, args, financial_only=False)

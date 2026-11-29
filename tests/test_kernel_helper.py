@@ -36,15 +36,17 @@ GOLDEN = {
     # 11-29 unblock: calculate computes with an unverified input (and takes one with no origin); query_sec_filings reads on by offset or chapter.
     # 11-29 files, step 1: read_attachment joins the owner's reads; step 2: make_file.
     # 11-29 P0: act loses go_ahead (his words in a chat never lift a turn to the full mode; the mode is his setting).
-    "owner": ("82bb6da487dac4fd9e75426bd09c7c6435b1aa4e3463844421309554c0379388",
-               "cee0b22d138ed97f0680e52d29f17ce303dcc12811b603f90260c31635561264"),
+    # 11-29 tools: load when used (step 1): twelve rarely used reads move behind the one entry tool more_tools, act's directory writes twelve
+    # operations in full and names the rest, the system text gains the more_tools line.
+    "owner": ("801b157694a597c27c91e43d9b98232da12415f3a538e6a4dd10f572bcabf4d3",
+               "2cd0ca81f5ed42f10c92f2df929ab4f7882077a2ad5fdbd630963589463826b3"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.
     # 11-28 活人感 step 3: act gains follow_up and cancel_follow_up; the system text says when to keep a promise.
     # 11-28 活人感 step 2: remember takes style and recent (act and the catalog), the memory lines say so.
     # 11-28 活人感: the system text opens with who it is and how it reads what he says (``prompt.IDENTITY``), and a line about endings.
     # 6a: a guest's system prompt gains the line about what only the owner can do (``prompt.GUEST_NOTE``); the owner's is unchanged.
-    "guest": ("a6a970a1032f73f69d988206584ea2828dfd2f3a3b58f7d34601ed740bd929c6", "a15ccb7e98dfc8453d2d75a80536e18083d2ef85761ab8f419d98c2997ffdade"),
+    "guest": ("8da55eeb10283660a8b1d4eb509c3de805b2015c8e643af25d23055112a0e77a", "a6b9743dbc625795454bf9ffd612f639d45ab842190a103532648eae4b4a12c4"),
 }
 
 
