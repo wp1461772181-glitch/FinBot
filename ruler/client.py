@@ -36,12 +36,36 @@ def owner_credential() -> str:
     return config[3]
 
 
+def upload(base: str, credential: str, path, *, timeout: float = 120) -> dict:
+    """Upload one file as the page does (multipart ``file``); returns the server's description of it.  Raises RuntimeError with the
+    server's words when it refuses the file."""
+    import mimetypes
+    import uuid as _uuid
+    from pathlib import Path as _Path
+    path = _Path(path)
+    boundary = "ruler-" + _uuid.uuid4().hex
+    kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
+            f"Content-Type: {kind}\r\n\r\n").encode("utf-8")
+    body = head + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(f"{base.rstrip('/')}/agent-chat/attachments", data=body, method="POST",
+                                     headers={"X-Chat-Session": credential, "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"上传 {path.name} 被拒：http_{exc.code} {_http_detail(exc)}") from None
+
+
 def ask(base: str, credential: str, text: str, *, catalog_model: str = "",
-        conversation_id: str | None = None, timeout: float = 1300, clock=time.monotonic) -> TurnOutcome:
+        conversation_id: str | None = None, timeout: float = 1300, clock=time.monotonic, attachments: list[str] | None = None) -> TurnOutcome:
     """Send one question and time the streamed answer. Failures come back as a status, never as an exception."""
     body = {"message": text, "catalog_model": catalog_model, "via": "ruler"}      # its conversations are marked: not his words for the memory review
     if conversation_id:
         body["conversation_id"] = conversation_id
+    if attachments:
+        body["attachments"] = list(attachments)
     start = clock()
     turn = _Turn(clock, start)
     # No environment proxy: the harness talks to one known backend, and a proxy must not divert the request.

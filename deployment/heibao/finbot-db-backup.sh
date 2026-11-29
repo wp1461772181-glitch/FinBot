@@ -9,6 +9,8 @@ PG_CONTAINER="${PG_CONTAINER:-finbot-postgres}"
 PGVECTOR_CONTAINER="${PGVECTOR_CONTAINER:-finbot-pgvector}"
 BACKUP_DIR="${BACKUP_DIR:-/opt/finbot/backups/db}"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
+# The files of conversations (app.attachments, 11-29): kept outside the source tree; backed up as one tar.gz a day.
+ATTACHMENTS_DIR="${ATTACHMENTS_DIR:-/opt/finbot/files/attachments}"
 BACKUP_MIN_BYTES="${BACKUP_MIN_BYTES:-1048576}"   # 1 MB
 BACKUP_MIN_FREE_MB="${BACKUP_MIN_FREE_MB:-2048}"  # 2 GB
 
@@ -106,10 +108,10 @@ backup_one() {
 # 只清理 BACKUP_DIR 内、本脚本自己命名模式的文件；
 # 文件名含 UTC 时间戳，按名字排序即按时间排序，保留最近 BACKUP_KEEP 份
 prune() {
-  local prefix="$1" f i total remove
+  local prefix="$1" suffix="${2:-dump}" f i total remove
   local files=()
   shopt -s nullglob
-  for f in "$BACKUP_DIR/${prefix}"-*.dump; do
+  for f in "$BACKUP_DIR/${prefix}"-*."$suffix"; do
     files+=("$f")
   done
   shopt -u nullglob
@@ -130,6 +132,31 @@ if [ -n "${PGVECTOR_DB_USER:-}" ] && [ -n "${PGVECTOR_DB_NAME:-}" ]; then
   prune pgvector
 else
   log "向量库未配置，已跳过（需要 PGVECTOR_DB_USER 与 PGVECTOR_DB_NAME）"
+fi
+
+# The conversation files: one archive of the whole directory, checked by listing it back.  No directory yet (nothing uploaded): skipped.
+if [ -d "$ATTACHMENTS_DIR" ]; then
+  final="$BACKUP_DIR/files-${STAMP}.tar.gz"
+  PARTIAL="$final.partial"
+  # A file being written meanwhile (``<id>.part``) is left out; GNU tar's exit 1 is "a file changed while it was read": an upload
+  # landed during the archive, which still holds every file that was there when it began.  2 and above are real failures.
+  rc=0
+  tar --exclude='*.part' -czf "$PARTIAL" -C "$(dirname -- "$ATTACHMENTS_DIR")" "$(basename -- "$ATTACHMENTS_DIR")" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    FAIL_MSG="附件目录打包失败（tar 退出码 $rc）"; exit 1
+  fi
+  if ! tar -tzf "$PARTIAL" > /dev/null; then
+    FAIL_MSG="附件备份校验失败"; exit 1
+  fi
+  chmod -- 600 "$PARTIAL"
+  mv -- "$PARTIAL" "$final"
+  PARTIAL=""
+  size="$(wc -c < "$final" | tr -d '[:space:]')"
+  log "完成 $(basename "$final")，${size} 字节，校验通过"
+  OK_FILES+=("$(basename "$final") $size")
+  prune files tar.gz
+else
+  log "附件目录 $ATTACHMENTS_DIR 还不存在，已跳过"
 fi
 
 STATUS_TMP="$BACKUP_DIR/last-success.txt.tmp"

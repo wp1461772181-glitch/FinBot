@@ -10,6 +10,7 @@ import { isActiveClarification } from "../../chat-clarification.mjs";
 import { isTaskPostHead } from "../../task-posts.mjs";
 import { doneLineState, type TurnEnd } from "../../signature.mjs";
 import { roundSources, turnKey } from "../../panel-model.mjs";
+import { SentChips } from "./AttachmentChips";
 import type { AgentChatMessage } from "../../api/conversations";
 import { deleteAnswerFeedback, putAnswerFeedback } from "../../api/conversations";
 import { FAILED_TEXT, REASON_MAX, REASON_PLACEHOLDER, THUMBS, asksReason, feedbackBody, forgetLocal, nextVerdict, readLocal, serverVerdict, toggleLocal, uploadBody, uploadFor, type AnswerVerdict } from "../../answer-feedback.mjs";
@@ -64,6 +65,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
     const copiedHere = copy.copied === i;
     return <article {...common} onClick={() => setTapped(x => !x)} className="group/msg flex min-w-0 flex-col items-end gap-1 rounded-md" data-tapped={tapped || undefined}>
       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-lg bg-brand-soft px-4 py-2.5 text-chat text-ink max-md:max-w-[92%]" data-testid="user-bubble">{m.content}</div>
+      <SentChips items={m.attachments} />
       {mark && <p data-testid="delivery-note" data-kind={mark.kind} role="status" className="text-caption text-muted-foreground">{mark.kind === "queued" ? queuedText(mark.ahead ?? 0, locale) : t(DELIVERY_TEXT[mark.kind])}</p>}
       <button type="button" data-testid="copy-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
         aria-label={copiedHere ? t("已复制") : copy.failed === i ? t("复制失败") : t("复制问题")} title={t("复制问题")} onClick={(event) => { event.stopPropagation(); void copy.copyText(m.content, i); }}>

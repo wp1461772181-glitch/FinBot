@@ -159,6 +159,8 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     ("POST", "/agent-chat/internal/sentinel/events"): _no("机器接口，只收回环地址加密令，不是用户操作"),
     ("PUT", "/agent-chat/local-model-profiles"): _no("只在本机开发模式开启，公开模式下直接 404"),
     ("DELETE", "/agent-chat/follow-ups/{follow_up_id}"): _op("cancel_follow_up"),
+    ("POST", "/agent-chat/attachments"): _no("上传文件是 owner 在页面上选的，助手拿不到他电脑上的文件"),
+    ("DELETE", "/agent-chat/attachments/{attachment_id}"): _no("撤下还没发出去的附件，只是页面上的操作"),
     ("PUT", "/agent-chat/permission-mode"): _no("放行档位是安全设置，只由 owner 在设置页上改，助手不能替他放宽"),
 }
 

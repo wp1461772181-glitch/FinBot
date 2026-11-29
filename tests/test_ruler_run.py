@@ -269,3 +269,17 @@ def test_ask_refuses_the_production_port_without_the_flag(tmp_path, monkeypatch,
 def test_server_process_is_none_for_a_port_nobody_listens_on():
     assert ruler_run.server_process("http://127.0.0.1:1") is None
     assert ruler_run.server_process("http://127.0.0.1:notaport") is None
+
+
+def test_ask_uploads_files_first_and_sends_them_with_the_first_question_only(tmp_path, monkeypatch, capsys):
+    from ruler import client
+    _stub_ask_command(monkeypatch, tmp_path, server=(4321, str(tmp_path)))
+    sent = []
+    monkeypatch.setattr(ruler_run, "ask", lambda base, cred, text, **kw: sent.append((text, kw.get("attachments"))) or outcome(cid="conv-1"))
+    (tmp_path / "r.pdf").write_bytes(b"%PDF-1.4 x")
+    monkeypatch.setattr(client, "upload", lambda base, cred, path: {"id": "file-1", "filename": "r.pdf", "handle": "#file1", "kind_label": "PDF", "chars": 9})
+    assert ruler_run.main(["ask", "--attach", str(tmp_path / "r.pdf"), "看一下", "第二页呢"]) == 0
+    assert sent == [("看一下", ["file-1"]), ("第二页呢", None)] and "上传：r.pdf → #file1" in capsys.readouterr().out
+    monkeypatch.setattr(client, "upload", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("上传 x.png 被拒：http_415")))
+    assert ruler_run.main(["ask", "--attach", str(tmp_path / "r.pdf"), "看一下"]) != 0
+    assert "http_415" in capsys.readouterr().err

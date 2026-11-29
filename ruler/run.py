@@ -278,9 +278,18 @@ def _command_ask(args) -> int:
 
     conversation_id = None
     all_normal = True
+    files = []
+    for path in getattr(args, "attach", None) or []:          # uploaded first, sent with the first question
+        from .client import upload
+        try:
+            item = upload(args.base, credential, path)
+        except (RuntimeError, OSError) as exc:
+            return _fail(str(exc))
+        files.append(item["id"])
+        print(f"上传：{item['filename']} → {item.get('handle')}（{item.get('kind_label')}，{item.get('chars', 0)} 字）")
     for index, text in enumerate(args.texts, 1):
-        outcome = ask_through(args.base, credential, text,
-                              catalog_model=args.model, conversation_id=conversation_id)
+        outcome = ask_through(args.base, credential, text, catalog_model=args.model, conversation_id=conversation_id,
+                              **({"attachments": files} if files and index == 1 else {}))
         conversation_id = outcome.conversation_id or conversation_id
         all_normal = all_normal and outcome.status in _NORMAL_STATUSES
         detail = f"状态 {outcome.status}"
@@ -408,6 +417,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ask_cmd.add_argument("--server-dir", default="", help="被测服务应当所在的目录；默认是当前目录")
     ask_cmd.add_argument("--allow-production", action="store_true")
     ask_cmd.add_argument("--audit", action="store_true", help="每轮答完后，从库里读出这一轮每次模型调用的档位和耗时")
+    ask_cmd.add_argument("--attach", action="append", default=[], metavar="FILE", help="先上传这个文件，随第一句一起发（可重复）")
     return parser
 
 

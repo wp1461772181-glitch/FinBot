@@ -184,6 +184,14 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
                                'key_set':bool(catalog._key_for(item)),'is_default':item['name']==default} for item in listed],
                     'roles':{role:({'model':chosen[role],'in_catalog':chosen[role] in names} if chosen.get(role) else {'model':None,'note':notes[role]}) for role in roles.ROLES}}
         return result([await asyncio.to_thread(overview)],'model catalog')
+    if name=='read_attachment':
+        # A file he sent in this conversation, a page at a time; material (it is numbered like a page the model read), never his request.
+        from .. import attachments
+        if not is_owner:return error('owner_login_required')
+        row=await asyncio.to_thread(attachments.resolve,context.owner_hash,context.conversation_id,args['attachment'])
+        if row is None:return {**error('attachment_not_found'),'hint':'这段对话里没有这个文件：用「此刻」里列出的 #编号或文件名。'}
+        read=attachments.page(row,offset=args.get('offset'),page_number=args.get('page'),sheet=args.get('sheet'))
+        return result([read],'attachment')
     if name=='read_turn':
         # One earlier turn of THIS conversation, as said; a guest reads its own conversation's only.  Memory, not evidence.
         from .. import agent_recall as recall

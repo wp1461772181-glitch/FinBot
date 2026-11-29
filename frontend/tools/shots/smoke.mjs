@@ -109,6 +109,48 @@ async function sendMessageStreams(ctx) {
   } finally { await view.close(); }
 }
 
+/** Files (plan 2026-11-29, step 1): picked, uploaded at once, shown above the input; one refused says so; the message goes out with the ids. */
+async function chatAttachments(ctx) {
+  const view = await openChat(ctx, "chat-attachments");
+  try {
+    const { page } = view;
+    const uploads = [], withdrawn = [];
+    const ready = { id: "11111111-2222-4333-8444-555555555555", handle: "#11111111", filename: "GPRE 10-K.pdf", kind: "pdf", kind_label: "PDF",
+      media_type: "application/pdf", size: 812000, chars: 386541, origin: "upload", pages: 120 };
+    await page.route(/\/agent-chat\/attachments(?:\/[^/]+)?$/, async (route) => {
+      const request = route.request();
+      if (request.method() === "DELETE") { withdrawn.push(new URL(request.url()).pathname.split("/").pop()); return route.fulfill({ status: 200, contentType: "application/json", body: "{\"withdrawn\":true}" }); }
+      const body = request.postDataBuffer()?.toString("latin1") ?? "";
+      uploads.push(body.includes("filename=\"chart.png\"") ? "chart.png" : body.includes("filename=\"extra.txt\"") ? "extra.txt" : "GPRE 10-K.pdf");
+      if (body.includes("filename=\"chart.png\"")) return route.fulfill({ status: 415, contentType: "application/json", body: JSON.stringify({ detail: { code: "image_not_yet", message: "图片还看不了（这项能力还在做）" } }) });
+      const item = body.includes("filename=\"extra.txt\"") ? { ...ready, id: "99999999-2222-4333-8444-555555555555", handle: "#99999999", filename: "extra.txt", kind: "text", kind_label: "文本", size: 12 } : ready;
+      return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(item) });
+    });
+    const bodies = watchPosts(page, STREAM_PATH);
+    const input = page.locator("[data-testid=attach-input]");
+    assert((await page.locator("[data-testid=attach]").count()) === 1, "no attach button");
+    await input.setInputFiles([{ name: "GPRE 10-K.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 x") },
+                               { name: "chart.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) },
+                               { name: "extra.txt", mimeType: "text/plain", buffer: Buffer.from("extra") }]);
+    await page.locator("[data-testid=pending-file][data-state=ready]").nth(1).waitFor({ timeout: 10000 });
+    await page.locator("[data-testid=pending-file][data-state=failed]").waitFor({ timeout: 10000 });
+    assert((await page.locator("[data-testid=pending-file]").count()) === 3, "three chips were not shown");
+    await page.locator("[data-testid=pending-file]", { hasText: "extra.txt" }).locator("[data-testid=pending-file-remove]").click();
+    await page.waitForTimeout(200);
+    assert(withdrawn.includes("99999999-2222-4333-8444-555555555555"), `removing a ready file did not withdraw it (${JSON.stringify(withdrawn)})`);
+    assert(await page.locator("[data-testid=send]").isEnabled(), "send stays disabled with a ready file and no words");
+    await page.locator("[data-testid=send]").click();
+    await page.locator("[data-testid=message][data-role=user] [data-testid=message-file]", { hasText: "GPRE 10-K.pdf" }).waitFor({ timeout: 10000 });
+    await page.locator("[data-testid=message][data-role=assistant]", { hasText: FAKE_ANSWER }).waitFor({ timeout: 10000 });
+    assert(bodies.length === 1, `expected one stream request, saw ${bodies.length}`);
+    assert(JSON.stringify(bodies[0].attachments) === JSON.stringify([ready.id]), `the message went out with ${JSON.stringify(bodies[0].attachments)}`);
+    assert(bodies[0].message === "看一下我发的文件", `the words of a files-only message were ${JSON.stringify(bodies[0].message)}`);
+    assert((await page.locator("[data-testid=pending-file]").count()) === 0, "the chips stayed after sending");
+    assert(JSON.stringify(uploads.sort()) === JSON.stringify(["GPRE 10-K.pdf", "chart.png", "extra.txt"]), `uploads: ${JSON.stringify(uploads)}`);
+    return "three files: two uploaded, the picture refused with the server's sentence; one taken off (withdrawn); sent with the remaining id; the chip on the message";
+  } finally { await view.close(); }
+}
+
 async function switchBotAndBack(ctx) {
   const view = await openChat(ctx, "switch-bot");
   try {
@@ -11911,6 +11953,7 @@ async function siteNoOldMarkup(ctx) {
 const CHECKS = [
   ["every page opens and reaches its ready condition", everyPageOpens],
   ["chat-send: send a message: user line, streamed answer, composer reusable", sendMessageStreams],
+  ["chat-attachments: files picked, uploaded, one refused, one taken off; the message goes out with the ids", chatAttachments],
   ["chat-cancel: cancel before the stream ends: 已停止 shown, the generated text kept, composer usable", chatCancel],
   ["chat-interject: the box stays open while an answer is written; 已收到 / 已并入 / its own answer / the stop button stops one answer / a refused message returns to the box", chatInterject],
   ["chat-background-line: the stream of the bot left behind finishes in the background; the row marks it; the whole answer on return", chatBackgroundLine],

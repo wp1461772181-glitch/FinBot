@@ -290,8 +290,16 @@ async def owned_message_page(conversation_id: str, credential: str, *, before_se
                   .where(AgentConversationSummary.conversation_id==uuid.UUID(conversation_id))
                   .order_by(AgentConversationSummary.seq.asc()))).all()
     selected,has_more,next_before=_select_message_page(_eligible_turn_groups(rows),before_sequence,limit_turns)
+    # The files sent with each turn's message (11-29): shown on his message as it was sent.
+    try:
+        from . import attachments
+        import asyncio as _asyncio
+        files=await _asyncio.to_thread(attachments.of_turns,owner_hash(credential),{str(m.turn_id) for group in selected for m in group if m.role=="user"})
+    except Exception:
+        files={}
     return {"messages":[{**({"id":str(m.id)} if getattr(m,"id",None) else {}),"role":m.role,"content":m.content,"tool_calls":m.tool_calls,"tool_call_id":m.tool_call_id,
-                         "status":m.status,"turn_id":str(m.turn_id)} for group in selected for m in group],
+                         "status":m.status,"turn_id":str(m.turn_id),**({"attachments":files[str(m.turn_id)]} if m.role=="user" and files.get(str(m.turn_id)) else {})}
+                for group in selected for m in group],
             "has_more":has_more,"next_before":next_before,
             "compactions":compaction_notices(rows,versions)}
 
