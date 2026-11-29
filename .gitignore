@@ -41,3 +41,5 @@ config/models.yaml
 # Claude Code: per-session worktrees and personal overrides stay local; settings.json and hooks/ are shared.
 .claude/worktrees/
 .claude/settings.local.json
+# Hand-off briefs and their run logs written at the repository root: never part of the public repository.
+/.local-*

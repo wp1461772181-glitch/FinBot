@@ -1,9 +1,10 @@
 [Unit]
-Description=FinBot local tunnel to Supabase (127.0.0.1:15432)
+Description=FinBot local tunnel to the database (127.0.0.1:15432)
 After=network-online.target
 [Service]
 EnvironmentFile=/etc/finbot/proxy.env
-Environment=TUNNEL_TARGET=db.doftncswxfxbakyjlnfv.supabase.co:5432 TUNNEL_PORT=15432
+# TUNNEL_TARGET and TUNNEL_PORT: written by install.sh, not kept in the (public) repository.
+EnvironmentFile=/etc/finbot/tunnel-db.env
 ExecStart=/usr/bin/python3 /home/hatch/workspace/projects/FinBot/deployment/muse/tunnel.py
 Restart=always
 RestartSec=3

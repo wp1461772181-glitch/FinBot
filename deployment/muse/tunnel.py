@@ -4,11 +4,12 @@
 The Muse VM blocks raw outbound TCP; only a CONNECT tunnel through the egress
 proxy (HTTPS_PROXY) reaches the outside. Credentials come only from the
 environment and are never logged. Two instances run side by side:
-  db : TUNNEL_TARGET=db.doftncswxfxbakyjlnfv.supabase.co:5432 TUNNEL_PORT=15432   (DATABASE_URL points here)
-  mac: TUNNEL_TARGET=100.107.1.39:8765 TUNNEL_PORT=18765 TUNNEL_PROXY_PORT=3130   (RAG_REMOTE_URL points here;
+  db : the database host, TUNNEL_PORT=15432   (DATABASE_URL points here)
+  mac: the Mac retrieval service on the tailnet, TUNNEL_PORT=18765 TUNNEL_PROXY_PORT=3130   (RAG_REMOTE_URL points here;
        tailnet destinations go through the proxy's tailnet tunnel port 3130)
+The targets are not in this (public) repository: install.sh writes them to /etc/finbot/tunnel-db.env and /etc/finbot/tunnel-mac.env.
 
-env: HTTPS_PROXY (required), TUNNEL_TARGET, TUNNEL_PORT (default 15432),
+env: HTTPS_PROXY (required), TUNNEL_TARGET (required, host:port), TUNNEL_PORT (default 15432),
 TUNNEL_PROXY_PORT (default: port from HTTPS_PROXY).
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ import sys
 import urllib.parse
 
 log = logging.getLogger("tunnel")
-TARGET = os.getenv("TUNNEL_TARGET", "db.doftncswxfxbakyjlnfv.supabase.co:5432")
+TARGET = os.getenv("TUNNEL_TARGET", "")
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = int(os.getenv("TUNNEL_PORT", "15432"))
 
@@ -82,6 +83,8 @@ async def handle(client_r, client_w):
 
 async def main() -> None:
     proxy_settings()  # fail fast if misconfigured
+    if ":" not in TARGET:
+        raise SystemExit("TUNNEL_TARGET is not set (host:port; install.sh writes it to /etc/finbot/tunnel-*.env)")
     server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
     log.info("listening on %s:%s -> %s via proxy", LISTEN_HOST, LISTEN_PORT, TARGET)
     stop = asyncio.Event()
