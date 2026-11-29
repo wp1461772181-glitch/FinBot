@@ -242,3 +242,13 @@ def test_a_model_that_sees_but_whose_api_refuses_the_pictures_is_told_the_pictur
 def test_a_picture_citation_is_marked_as_a_picture(env, store, monkeypatch):
     fake, result, made, _ = _picture_turn(env, store, [step(text="营收 1,234,567 [1]")], sees=True, monkeypatch=monkeypatch)
     assert result["citations"][0]["image"] is True
+
+
+def test_the_scene_says_a_picture_sent_now_is_already_attached(store):
+    conversation, turn = uuid.uuid4(), uuid.uuid4()
+    made = attachments.store(OWNER, "a.png", png())
+    text = attachments.store(OWNER, "b.txt", "营收 1".encode())
+    attachments.bind(OWNER, [made["id"], text["id"]], conversation, turn)
+    lines = attachments.scene_lines(OWNER, conversation, turn)
+    assert "a.png（图片，" in lines and "已附在他的话后面，直接看，不用再读" in lines.split("a.png")[1].split("\n")[0]
+    assert "不用再读" not in lines.split("b.txt")[1]
