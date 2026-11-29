@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from typing import Any, Protocol
 from sqlalchemy.orm import Session
 
 from .database import SessionLocal
+from .forecast_freeze import automatic_revisions_enabled
 from .evidence_revision import EvidenceRevisionError, create_evidence_revision
 from .event_provider import EventProviderError, configured_deepseek_model, create_deepseek_provider_from_env
 from .evidence_revision_models import EvidenceRevision
@@ -32,6 +34,8 @@ from .sec_filings import (
 
 
 AUTOMATIC_REVISION_WINDOW = timedelta(hours=72)
+log = logging.getLogger(__name__)
+FROZEN_REVISION_NOTE = "automatic revisions are frozen (FORECAST_AUTOMATIC_REVISIONS)"
 
 
 class RevisionCallback(Protocol):
@@ -101,6 +105,11 @@ def run_once(
     run_time = _as_utc(observed_at or datetime.now(UTC), "observed_at")
     active_provider = provider or SecEdgarProvider()
     callback = revision_callback or _default_revision_callback
+    # Forecasting is frozen: the built-in paid callback only runs when the flag is on.  An explicitly passed
+    # callback (tests, tools) is the caller's choice and always runs.  Filings are still fetched and recorded.
+    frozen = revision_callback is None and not automatic_revisions_enabled()
+    if frozen:
+        log.info("official monitor: automatic revisions are frozen (FORECAST_AUTOMATIC_REVISIONS); filings are recorded, no revision is created")
     if symbols is None:
         from .forecast_v2_models import ForecastJobV2, ForecastVersionV2
         from .models import UploadedEvidence
@@ -190,6 +199,16 @@ def run_once(
                         content_status=fetched.content_status,
                         revision_status="not_eligible",
                         error=eligibility_error,
+                    )
+                )
+                continue
+            if frozen:
+                monitored.append(
+                    MonitoredFiling(
+                        accession_number=fetched.accession_number,
+                        content_status=fetched.content_status,
+                        revision_status="not_attempted",
+                        error=FROZEN_REVISION_NOTE,
                     )
                 )
                 continue

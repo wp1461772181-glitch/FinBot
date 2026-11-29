@@ -131,7 +131,7 @@ COST_NOTES = {
     "start_historical_replay": "会调用付费模型做一次历史回放。",
     "fetch_sec": _SEC_DOWNLOAD,
     "refresh_sec": _SEC_DOWNLOAD,
-    "scan_official": "会扫描 SEC 官方目录，可能触发已有的自动研究任务。",
+    "scan_official": "会扫描 SEC 官方目录；只有开着预测自动修订（默认关）时，才可能触发已有的自动研究任务。",
     "initialize_prices": "会从行情源拉取历史日线并写入库。",
     "import": _IMPORT,
     "import_sources": _IMPORT,

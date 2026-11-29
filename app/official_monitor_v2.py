@@ -23,6 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .forecast_evaluation_v2 import run_evaluation_batch
+from .forecast_freeze import automatic_revisions_enabled
 from .forecast_jobs import DEFAULT_STOCKS, enqueue_job
 from .symbols import normalize_market_symbol
 from .forecast_v2_models import ForecastJobV2, ForecastVersionV2, OfficialMonitorRunV2, not_hidden_control
@@ -74,16 +75,6 @@ class OfficialMonitorV2Result:
 
 
 log = logging.getLogger(__name__)
-
-
-def automatic_revisions_enabled() -> bool:
-    """Whether a new official filing may queue an ``automatic_revision`` forecast job.
-
-    Forecasting is frozen (owner, 2026-11-29): the default is off, so the background ``forecast`` model role
-    is not spent on its own.  Set ``FORECAST_AUTOMATIC_REVISIONS=on`` to turn it back on.  Jobs the owner
-    starts himself are unaffected, and jobs already queued stay as they are.
-    """
-    return os.getenv("FORECAST_AUTOMATIC_REVISIONS", "off").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def scan_only(
@@ -214,6 +205,8 @@ def _scan_locked(
     prior_watermarks = _prior_watermarks(db=db, before_run_id=run.id)
     watermarks = dict(prior_watermarks)
     queueing = automatic_revisions_enabled()
+    # With the flag off the whole _queue_eligible_sources step is skipped, including its content fetch.  That
+    # fetch only happens for filings eligible for an open forecast root (72 h), so it served revisions only.
     if not queueing:
         log.info("official monitor: automatic forecast revisions are off (FORECAST_AUTOMATIC_REVISIONS); filings are recorded, no revision job is queued")
     results: list[SymbolMonitorV2Result] = []

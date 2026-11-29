@@ -571,8 +571,16 @@ def test_freeze_no_automatic_revision_by_default(disposable_database, monkeypatc
             result = scan_only(db=db, provider=_Provider({"AAPL": [filing]}), observed_at=NOW, received_at_factory=lambda: NOW)
         after = len(_automatic_jobs(db, root))
     assert result.status == "succeeded"
-    assert next(item for item in result.symbols if item.symbol == "AAPL").queued_count == 0
+    aapl = next(item for item in result.symbols if item.symbol == "AAPL")
+    assert aapl.queued_count == 0
+    assert aapl.discovered_count == 1
+    assert aapl.watermark_after is not None
     assert after == before
+    with SessionLocal() as db:
+        # The filing is still recorded and the watermark still advances; only the revision job is skipped.
+        assert db.query(SecFilingInventory).filter(SecFilingInventory.accession_number == filing.accession_number).count() == 1
+        stored = db.get(OfficialMonitorRunV2, result.run_id)
+        assert stored is not None and "AAPL" in stored.last_success_watermark
     assert len([r for r in caplog.records if "automatic forecast revisions are off" in r.getMessage()]) == 1
 
 
