@@ -16,7 +16,7 @@ const WHAT: Record<PermissionMode, string> = {
 /**
  * 权限 (11-28, owner: 「把选择权交到用户身上」): 每步都问 / 默认 / 完全放行, saved at once (``PUT /agent-chat/permission-mode``).  The two lines below
  * hold in every mode: after it has read a page, news or a filing in a turn, a write such material could ask for waits for your press; keys, logins
- * and trades are never its to do.  In a chat, 「这次不用确认，直接做」 lets one turn run without cards.
+ * and trades are never its to do.  Saying 「不用确认」 in a chat changes nothing (11-29: the spoken go-ahead is gone); the mode here decides.
  */
 export function PermissionCard() {
   const { t } = useLocale();
@@ -49,7 +49,7 @@ export function PermissionCard() {
     <ul data-testid="permission-always" className="m-0 grid list-disc gap-1 pl-5 text-small text-muted-foreground">
       <li>{t("不论哪一档：删除永远先问你；它在这一轮查过网页、新闻或申报之后，要改你数据的操作也放进确认卡，免得被资料里的话支使。")}</li>
       <li>{t("下单交易、填密钥和登录凭证，它永远不做。")}</li>
-      <li>{t("对话里说「这次不用确认，直接做」，只对那一轮生效。")}</li>
+      <li>{t("对话里说「不用确认」不改变这里的选择：该确认的照样出卡片。想少确认，把上面改成「完全放行」。")}</li>
     </ul>
   </SettingsCard>;
 }

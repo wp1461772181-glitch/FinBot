@@ -35,7 +35,8 @@ GOLDEN = {
     # 11-28: act says how the permission mode decides, and its go_ahead; act: saving a page is tier 3 again; the system text: fetching official material (saving a page is a write to confirm), the card blocks one step, a task is done through; before that: escalate max, report_missed, open_page; the system text gains the report_missed and key lines.
     # 11-29 unblock: calculate computes with an unverified input (and takes one with no origin); query_sec_filings reads on by offset or chapter.
     # 11-29 files, step 1: read_attachment joins the owner's reads; step 2: make_file.
-    "owner": ("735bf5b6719d2aaf35117a73a1108e179f2ff92141689970302a9c6a51f78d5f",
+    # 11-29 P0: act loses go_ahead (his words in a chat never lift a turn to the full mode; the mode is his setting).
+    "owner": ("82bb6da487dac4fd9e75426bd09c7c6435b1aa4e3463844421309554c0379388",
                "cee0b22d138ed97f0680e52d29f17ce303dcc12811b603f90260c31635561264"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.

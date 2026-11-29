@@ -1,4 +1,4 @@
-"""The permission modes (11-28, owner: 「把选择权交到用户身上」): 每步都问 / 默认 / 完全放行, his 「这次直接做」 for one turn, and what
+"""The permission modes (11-28, owner: 「把选择权交到用户身上」): 每步都问 / 默认 / 完全放行 (his words in a chat lift nothing: 11-29), and what
 stays in every mode (after outside material a write waits; a card that asks him to pick always waits).  ``app.permission_mode``,
 ``kernel.act._runs_at_once``, the route ``/agent-chat/permission-mode``."""
 import asyncio
@@ -65,23 +65,23 @@ def test_fetching_public_material_runs_after_a_read_but_not_when_every_step_is_a
         assert (len(fake_consent.costly) - before == 1) is runs, chosen
 
 
-def test_his_go_ahead_this_turn_runs_it_and_a_made_up_one_does_not(env, fake_consent, mode):
-    mode("default")
-    said = "帮我做一份 AAPL 的预测，不用确认，直接做"
-    script(env, [step(calls=[act_call("c1", "forecast", {"symbol": "AAPL"}, go_ahead="不用确认，直接做")]), step(text="好")])
-    run(said, context=ctx())
-    assert len(fake_consent.costly) == 1
-    fake = script(env, [step(calls=[act_call("c1", "forecast", {"symbol": "AAPL"}, go_ahead="不用确认，直接做")]), step(text="好")])
-    run("帮我做一份 AAPL 的预测", context=ctx())                  # not his words this turn: a card
-    assert len(fake_consent.costly) == 1 and statuses(fake) == ["awaiting_confirmation"]
-
-
-def test_his_go_ahead_does_not_reach_past_outside_material(env, fake_consent, mode):
-    mode("default")
-    fake = script(env, [step(calls=[call("c1", "query_financials", {"symbol": "AAPL"})]),
-                        step(calls=[act_call("c2", "forecast", {"symbol": "AAPL"}, go_ahead="直接做")]), step(text="好")])
-    run("直接做 AAPL 的预测", context=ctx())
-    assert fake_consent.costly == [] and statuses(fake)[-1] == "awaiting_confirmation"
+def test_his_words_in_the_chat_never_lift_a_turn_to_the_full_mode(env, fake_consent, mode):
+    """11-29: the ``go_ahead`` argument is gone.  The code could only check that the quote was a piece of his message (two characters or
+    more), not that he had said to skip the card, so the model filling in 「帮我」 ran a forecast or recorded a trade at once.  Whatever he
+    says, and whatever the model sends along, the mode he chose decides."""
+    for chosen, tier_one in (("default", True), ("ask", False)):
+        mode(chosen)
+        costly, executed = len(fake_consent.costly), len(fake_consent.executed)
+        said = "帮我做一份 AAPL 的预测，再把 NVDA 加进研究队列，不用确认，直接做"
+        fake = script(env, [step(calls=[act_call("c1", "forecast", {"symbol": "AAPL"}, go_ahead="不用确认，直接做"),
+                                        act_call("c2", "add_to_research_queue", {"symbol": "NVDA"}, go_ahead="帮我")]), step(text="好")])
+        run(said, context=ctx())
+        assert len(fake_consent.costly) == costly and statuses(fake)[0] == "awaiting_confirmation", chosen       # the forecast waits on a card
+        assert (len(fake_consent.executed) - executed == 1) is tier_one, chosen                                   # tier 1 as the mode says
+    assert "go_ahead" not in act.ACT_SCHEMA["function"]["parameters"]["properties"]
+    described = act.ACT_SCHEMA["function"]["description"]
+    assert "完全放行" in described and "go_ahead" not in described and "删除" in described and "照样出卡" in described      # no promise the full mode cannot keep
+    assert not hasattr(act, "_said_go_ahead")
 
 
 def test_the_mode_is_read_once_a_turn(env, fake_consent, monkeypatch):
@@ -125,16 +125,6 @@ def test_the_store_defaults_to_the_middle(disposable_database):
         permission_mode.set_mode("o" * 64, "everything")
 
 
-def test_a_go_ahead_from_an_earlier_turn_does_not_count(env, fake_consent, mode):
-    """11-28 review: 「直接做」 holds for the turn he said it in; an earlier message in the history is not this turn's word."""
-    mode("default")
-    history = [{"role": "system", "content": "endpoint"}, {"role": "user", "content": "不用确认，直接做"}, {"role": "assistant", "content": "好"},
-               {"role": "user", "content": "帮我做一份 AAPL 的预测"}]
-    fake = script(env, [step(calls=[act_call("c1", "forecast", {"symbol": "AAPL"}, go_ahead="不用确认，直接做")]), step(text="好")])
-    run("帮我做一份 AAPL 的预测", context=ctx(), messages=history)
-    assert fake_consent.costly == [] and statuses(fake) == ["awaiting_confirmation"]
-
-
 def test_saving_a_page_waits_after_the_search_in_every_mode(env, fake_consent, mode, monkeypatch):
     """A page could steer what goes into his 资料库: after the search it waits, unlike the official fetches."""
     from tests.test_kernel_loop import PAGE, web_env
@@ -176,11 +166,11 @@ def test_a_guest_turn_is_not_told_to_fetch(env, monkeypatch):
 ROUTINE = "11111111-2222-3333-4444-555555555555"
 
 
-def test_a_deletion_waits_in_the_full_mode_and_after_his_go_ahead(env, fake_consent, mode):
-    for chosen, said, go in (("full", "删掉那个例行任务", None), ("default", "删掉那个例行任务，直接做", "直接做"), ("ask", "删掉，直接做", "直接做")):
+def test_a_deletion_waits_in_every_mode_whatever_he_said(env, fake_consent, mode):
+    for chosen, said in (("full", "删掉那个例行任务"), ("default", "删掉那个例行任务，直接做"), ("ask", "删掉，直接做")):
         mode(chosen)
         before = len(fake_consent.executed)
-        fake = script(env, [step(calls=[act_call("c1", "delete_routine", {"routine_id": ROUTINE}, **({"go_ahead": go} if go else {}))]), step(text="请核对卡片")])
+        fake = script(env, [step(calls=[act_call("c1", "delete_routine", {"routine_id": ROUTINE})]), step(text="请核对卡片")])
         run(said, context=ctx())
         assert len(fake_consent.executed) == before and statuses(fake) == ["awaiting_confirmation"], chosen
 
@@ -230,15 +220,6 @@ def test_the_full_mode_does_not_reach_a_scheduled_run_or_a_guest(env, fake_conse
     fake = script(env, [step(text="好")])
     run(context=guest_context())
     assert "act" not in fake.calls[0]["tools"]
-
-
-def test_his_go_ahead_counts_in_the_ask_mode_and_in_a_message_sent_mid_turn(env, fake_consent, mode):
-    mode("ask")
-    script(env, [step(calls=[act_call("c1", "add_to_research_queue", {"symbol": "NVDA"}, go_ahead="直接加，不用确认")]), step(text="好")])
-    run("把 NVDA 加进研究队列，直接加，不用确认", context=ctx())
-    assert len(fake_consent.executed) == 1
-    holder = type("R", (), {"question": "做一份 AAPL 预测", "typed_this_turn": "\n不用确认，直接做"})()
-    assert act._said_go_ahead(holder, "不用确认，直接做") and not act._said_go_ahead(holder, "全部删掉")
 
 
 def test_a_mode_that_cannot_be_read_asks_every_step(monkeypatch):
