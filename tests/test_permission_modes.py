@@ -230,3 +230,30 @@ def test_a_mode_that_cannot_be_read_asks_every_step(monkeypatch):
             return False
     monkeypatch.setattr(permission_mode, "SessionLocal", lambda: Broken())
     assert permission_mode.get("owner") == "ask" and permission_mode.get(None) == "default"
+
+
+# The scene tells the model which mode is on (11-29: with 完全放行 chosen it answered as in 默认).
+@pytest.mark.parametrize("chosen", ["ask", "default", "full"])
+def test_the_scene_names_the_mode_he_chose_and_act_does_not_read_it_again(monkeypatch, chosen):
+    from types import SimpleNamespace
+    from tests.test_kernel_loop import make_context
+    reads = []
+    monkeypatch.setenv("FINBOT_KERNEL_SCENE", "on")
+    monkeypatch.setattr(loop, "_since_last", lambda *a: None)
+    monkeypatch.setattr(permission_mode, "get", lambda owner: reads.append(owner) or chosen)
+    fake_run = SimpleNamespace(turn_id="t", context=make_context(owner_hash="o", conversation_id="c"))
+    scene = asyncio.run(loop._scene(fake_run, fake_run.context, True))
+    assert f"「{permission_mode.LABELS[chosen]}」" in scene and "设置页" in scene and scene.endswith(loop.prompt.READ_FIRST)
+    assert fake_run.permission_mode == chosen and asyncio.run(act._mode(fake_run)) == chosen and reads == ["o"]
+
+
+def test_a_mode_that_cannot_be_read_is_said_as_asking_every_step_and_a_guest_gets_no_line(monkeypatch):
+    from types import SimpleNamespace
+    from tests.test_kernel_loop import make_context
+    monkeypatch.setenv("FINBOT_KERNEL_SCENE", "on")
+    monkeypatch.setattr(loop, "_since_last", lambda *a: None)
+    monkeypatch.setattr(permission_mode, "SessionLocal", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    fake_run = SimpleNamespace(turn_id="t", context=make_context(owner_hash="o", conversation_id="c"))
+    assert "「每步都问」" in asyncio.run(loop._scene(fake_run, fake_run.context, True))
+    guest_run = SimpleNamespace(turn_id="t", context=make_context(owner_hash="o", conversation_id="c"))
+    assert "权限档位" not in asyncio.run(loop._scene(guest_run, guest_run.context, False)) and not hasattr(guest_run, "permission_mode")

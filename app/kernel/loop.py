@@ -681,6 +681,16 @@ async def _scene(run, context, owner: bool) -> str | None:
         return None
     parts = []
     if owner:
+        mode = getattr(run, "permission_mode", None)
+        if mode is None:
+            from .. import permission_mode
+            mode = await asyncio.to_thread(permission_mode.get, getattr(context, "owner_hash", None))
+            try:
+                run.permission_mode = mode          # act.py's ``_mode`` reads it from here: once a turn
+            except AttributeError:
+                pass
+        if line := prompt.permission_line(mode):
+            parts.append(line)
         try:
             since = await asyncio.to_thread(_since_last, getattr(context, "owner_hash", ""), getattr(context, "conversation_id", ""), run.turn_id)
             if since:

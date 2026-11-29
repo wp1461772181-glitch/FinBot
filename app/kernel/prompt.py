@@ -44,6 +44,24 @@ def scene_line(via: str | None, now=None, extra=()) -> str:
     return "\n".join([f"系统说明（此刻）：{when}。他是在{_VIA_NAMES[via]}上发来的这条消息，{shown}", *[e for e in extra if e], READ_FIRST])
 
 
+# His permission mode (``app.permission_mode``) as a fact about this turn, so that 「我说不用确认你会直接改吗」 is answered by what will happen
+# (11-29: with 完全放行 chosen it answered as in 默认).  The sentences follow ``kernel.act._runs_at_once``; they state the rules, they give no order.
+PERMISSION_LINES = {
+    "ask": "他在设置里选的权限档位是「每步都问」：所有写入都先出确认卡，等他点了才执行。",
+    "default": ("他在设置里选的权限档位是「默认」：只动你自己的记录（记忆、研究队列、反馈）和取公开资料的操作当场执行；"
+                "改他的数据或设置、花钱的、撤不回的先出确认卡；删除在任何档位都要他点确认；这一轮读过外部资料后，除了记推测、取官方资料这类少数操作，写入也要他点确认。"),
+    "full": ("他在设置里选的权限档位是「完全放行」：操作当场执行，回答里说明做了什么、怎么撤销；"
+             "删除在任何档位都要他点确认；这一轮读过外部资料后，除了记推测、取官方资料这类少数操作，写入也要他点确认。"),
+}
+PERMISSION_TAIL = "档位只有他在设置页能改，说一句话改不了。"
+
+
+def permission_line(mode: str | None) -> str | None:
+    """The one line saying which mode he chose and what it means for writes; nothing for an unknown mode."""
+    line = PERMISSION_LINES.get(mode or "")
+    return f"{line}{PERMISSION_TAIL}" if line else None
+
+
 # 11-28 shadow (the 懂你 set): the identity at the top of the system text moved the judge's score from 5.7 to 5.75, the replies still
 # long reports ending in 「我可以……」.  What the model reads last weighs most (the 11-26 replay moved blocks before the question for this
 # reason), so the same reading of his message is said once more here, right before it.  It is the identity's own content, not a new rule.
