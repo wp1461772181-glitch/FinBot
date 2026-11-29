@@ -121,6 +121,7 @@ TOOL_PHRASES = {
     "recall_conversations": "翻之前的对话", "read_past_conversation": "翻之前的对话", "read_history_citation": "翻之前的对话",
     "read_turn": "翻看之前那一轮",
     "read_attachment": "读你发来的文件",
+    "make_file": "做文件",
     "query_latest_forecast": "看已存的预测", "query_materials": "翻已存材料", "query_material_analysis": "看已存的 AI 分析",
     "search_material_analysis": "看已存的 AI 分析", "read_workspace": "读工作区记录", "query_research_queue": "看研究队列",
     "query_research_faq": "翻问答库", "query_system_status": "看任务状态", "query_holdings_overview": "看持仓总览",

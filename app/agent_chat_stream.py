@@ -846,6 +846,8 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
      yield frame(kind,{key:value for key,value in event.items() if key!="event"})
     elif kind=="client_action":
      yield frame("client_action",{key:value for key,value in event.items() if key!="event"})
+    elif kind=="file":
+     yield frame("file",{"file":event.get("file")})      # a file it made: shown under the answer at once (the history has it too)
     elif kind=="delta":
      text_out+=event["text"]
      yield frame("delta",{"text":event["text"]})

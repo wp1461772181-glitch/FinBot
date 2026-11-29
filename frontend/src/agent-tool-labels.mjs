@@ -83,6 +83,7 @@ export const TOOL_LABELS = {
   read_past_conversation: "读取往日对话",
   read_turn: "翻看之前那一轮",
   read_attachment: "读你发来的文件",
+  make_file: "做文件",
   notify_telegram: "发 Telegram 通知",
   use_skill: "使用技能",
   save_skill: "保存技能",

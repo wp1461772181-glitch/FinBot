@@ -151,6 +151,34 @@ async function chatAttachments(ctx) {
   } finally { await view.close(); }
 }
 
+/** Files it makes (plan 2026-11-29, step 2): a `file` event puts a card under the answer at once; a press saves it with his credential. */
+async function chatMadeFile(ctx) {
+  const view = await openChat(ctx, "chat-made-file");
+  try {
+    const { page } = view;
+    const fetched = [];
+    await page.route(/\/agent-chat\/attachments\/[^/]+$/, (route) => { fetched.push({ method: route.request().method(), session: route.request().headers()["x-chat-session"] ?? "" });
+      return route.fulfill({ status: 200, contentType: "text/markdown", headers: { "Content-Disposition": "attachment; filename=\"x.md\"" }, body: "# GPRE\n" }); });
+    const hand = await handFed(page);
+    await page.locator("#agent-draft").fill(`${HAND_MARKER} 把这个存成文件`);
+    await page.locator("[data-testid=send]").click();
+    await hand.opened(0);
+    await hand.push(0, "conversation", { ...turnEvent("f1"), conversation_id: CONVERSATION.finbot, bot_id: BOT.finbot });
+    await hand.push(0, "file", { file: { id: "77777777-2222-4333-8444-555555555555", handle: "#77777777", filename: "GPRE 研究笔记.md", kind: "markdown", kind_label: "Markdown",
+      media_type: "text/markdown", size: 2048, chars: 1800, origin: "output" } });
+    await hand.push(0, "delta", { text: "文件做好了，里面是业务和财务两部分。" });
+    const card = page.locator("[data-testid=message][data-role=assistant] [data-testid=answer-file]", { hasText: "GPRE 研究笔记.md" });
+    await card.waitFor({ timeout: 10000 });
+    const downloading = page.waitForEvent("download", { timeout: 10000 });
+    await card.click();
+    const download = await downloading;
+    assert(download.suggestedFilename() === "GPRE 研究笔记.md", `the download is named ${download.suggestedFilename()}`);
+    assert(fetched.length === 1 && fetched[0].method === "GET" && fetched[0].session, `the file was fetched ${JSON.stringify(fetched)}`);
+    await hand.close(0);
+    return "a file event puts its card under the answer while it streams; a press fetches it with his credential and saves it under its name";
+  } finally { await view.close(); }
+}
+
 async function switchBotAndBack(ctx) {
   const view = await openChat(ctx, "switch-bot");
   try {
@@ -11954,6 +11982,7 @@ const CHECKS = [
   ["every page opens and reaches its ready condition", everyPageOpens],
   ["chat-send: send a message: user line, streamed answer, composer reusable", sendMessageStreams],
   ["chat-attachments: files picked, uploaded, one refused, one taken off; the message goes out with the ids", chatAttachments],
+  ["chat-made-file: a file it made shows under the answer and saves with his credential", chatMadeFile],
   ["chat-cancel: cancel before the stream ends: 已停止 shown, the generated text kept, composer usable", chatCancel],
   ["chat-interject: the box stays open while an answer is written; 已收到 / 已并入 / its own answer / the stop button stops one answer / a refused message returns to the box", chatInterject],
   ["chat-background-line: the stream of the bot left behind finishes in the background; the row marks it; the whole answer on return", chatBackgroundLine],

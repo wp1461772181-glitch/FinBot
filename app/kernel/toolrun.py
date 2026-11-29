@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from ..agent_chat_identity import owner_credential_matches
 from ..agent_progress import mark_progress, progress_watchdog
 from ..agent_tool_catalog import definitions, validate
 from ..agent_workflow import tools
@@ -46,6 +47,7 @@ _SOURCE_TYPES = {"web_research": "web", "search_configured_news": "configured_ne
 # registered, and an ``act`` call may rest on what this step's reads found.
 DEEP_SENTENCE = "这是深度研究，我转到后台慢慢做（最多约 10 分钟），你可以先去忙别的，做完我会告诉你。"
 _CALCULATIONS = ("calculate", "calculate_formula")
+MAKE_FILE = "make_file"      # run after the reads (a file cites what this step read); it reads nothing, so it is not outside material
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +193,33 @@ def number_attached(run, text: str, rows: list[dict]) -> str:
 UNVERIFIED_TITLE = "计算（有输入未核对）"      # the reader sees it on the citation: computed with a number the system did not find in its source
 
 
+async def _settle_make_file(run, item) -> None:
+    """``make_file``: the file is built and kept off the event loop, then shown under the answer (a ``file`` event; the history has it too)."""
+    from .. import attachment_output, attachments
+    context = run.context
+    if not owner_credential_matches(getattr(context, "identity_credential", "")):
+        item.result = tools.error("owner_login_required")
+        return
+    if not getattr(context, "conversation_id", None) or not getattr(run, "turn_id", None):
+        item.result = {**tools.error("no_conversation"), "hint": attachment_output.HINTS["no_conversation"]}
+        return
+    try:
+        made = await asyncio.to_thread(attachment_output.make, context.owner_hash, context.conversation_id, run.turn_id, item.args, run.citations)
+    except attachment_output.OutputError as exc:
+        item.result = {**tools.error(str(exc)), "hint": attachment_output.HINTS.get(str(exc), str(exc))}
+        return
+    except attachments.AttachmentError as exc:
+        item.result = {**tools.error(str(exc)), "hint": exc.message}
+        return
+    except Exception:
+        logger.exception("kernel make_file failed")
+        item.result = tools.error("tool_failed")
+        return
+    await run.emit({"event": "file", "file": made})
+    item.result = {"ok": True, "data": [{"id": made["id"], "handle": made["handle"], "filename": made["filename"], "kind": made["kind"], "size": made["size"],
+                                         "note": "文件已经做好，会显示在你的回答下面，他点一下就能下载。回答里用一句话说明文件里有什么；不要贴下载链接。"}]}
+
+
 def _calculate(run, name: str, args: dict) -> dict:
     """``calculate`` / ``calculate_formula`` run in-process; a result is registered as a ``calculation`` citation."""
     try:
@@ -226,7 +255,7 @@ def _calculate(run, name: str, args: dict) -> dict:
 def _valid_arguments(name: str, args: dict) -> dict | None:
     """Only the in-process calculations are validated here; ``tools.invoke`` validates the others itself.  A failure is returned (the
     validation error, for ``tools.argument_error``), not raised."""
-    if name not in _CALCULATIONS:
+    if name not in (*_CALCULATIONS, MAKE_FILE):
         return args
     try:
         return validate(name, args)
@@ -463,7 +492,7 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
                 item.result = tools.error("tool_not_in_bot_scope")
         elif item.name not in run.tool_names or item.name not in definitions():
             item.result = tools.error("tool_not_in_bot_scope")
-        elif item.name in _CALCULATIONS:
+        elif item.name in (*_CALCULATIONS, MAKE_FILE):
             checked = _valid_arguments(item.name, item.args)
             if isinstance(checked, Exception):
                 item.result = tools.argument_error(item.name, checked)
@@ -524,6 +553,8 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
             await _settle_notify(run, item)
         elif item.name == skills.USE_SKILL:
             await _settle_skill(run, item)
+        elif item.name == MAKE_FILE:
+            await _settle_make_file(run, item)
         else:
             _guard(_settle_serial, run, item)
             gained += 1

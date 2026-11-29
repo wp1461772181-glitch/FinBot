@@ -2831,5 +2831,7 @@
   "上传失败，请重试。": "Upload failed, please try again.",
   "添加文件": "Add files",
   "添加文件（txt、md、csv、pdf、docx、xlsx）": "Add files (txt, md, csv, pdf, docx, xlsx)",
-  "读你发来的文件": "Reading the file you sent"
+  "读你发来的文件": "Reading the file you sent",
+  "它做的文件": "Files it made",
+  "做文件": "Making a file"
 }

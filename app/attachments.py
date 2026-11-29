@@ -185,6 +185,31 @@ def store(owner_hash: str, filename: str, content: bytes) -> dict:
         raise
 
 
+def store_output(owner_hash: str, conversation_id, turn_id, filename: str, kind: str, content: bytes, text: str, info: dict) -> dict:
+    """Keep a file it made for him (``attachment_output``), bound at once to this conversation and turn."""
+    try:
+        conversation, turn = uuid.UUID(str(conversation_id)), uuid.UUID(str(turn_id))
+    except (ValueError, TypeError) as exc:
+        raise error("not_found") from exc
+    identity = uuid.uuid4()
+    path = _path(identity)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".part")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
+    try:
+        with SessionLocal() as db:
+            row = Attachment(id=identity, owner_hash=owner_hash, conversation_id=conversation, turn_id=turn, origin="output", filename=clean_name(filename),
+                             kind=kind, media_type=MEDIA_TYPES[kind], size=len(content), sha256=hashlib.sha256(content).hexdigest(), text=text,
+                             info={**(info or {}), "chars": len(text)})
+            db.add(row)
+            db.commit()
+            return as_dict(row)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def _uuids(ids) -> list[uuid.UUID]:
     out = []
     for value in ids or ():

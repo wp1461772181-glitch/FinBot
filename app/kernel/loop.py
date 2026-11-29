@@ -34,7 +34,7 @@ READ_TOOLS: tuple[str, ...] = ("query_financials", "query_stock_prices", "query_
     "query_portfolio", "recall_conversations", "read_past_conversation", "read_history_citation", "read_turn",
     "query_latest_forecast", "query_materials", "query_research_faq", "query_material_analysis", "search_material_analysis",
     "query_alerts", "query_holdings_overview", "read_workspace", "query_system_status", "query_research_queue", "list_routines", "list_models", "list_work", "list_watch_rules",
-    "read_attachment")
+    "read_attachment", "make_file")
 logger = logging.getLogger(__name__)
 MAX_STEPS = 12
 DEEP_MAX_STEPS = 40   # a deep-research turn (tier max): the owner asked for it and is not waiting on the page
