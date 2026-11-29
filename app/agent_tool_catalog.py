@@ -577,7 +577,7 @@ _EVIDENCE_CLASS: dict[str, str] = {
     'recall_conversations': 'memory',
     'read_past_conversation': 'memory',
     'read_turn': 'memory',
-    'read_attachment': 'subject_row',
+    'read_attachment': 'public_page',     # what a file says is material he brought, like a page: not the system's own record
     'calculate': 'derived',
     'calculate_formula': 'derived',
 }

@@ -97,9 +97,10 @@ def test_each_kind_of_document_is_kept_with_its_text(store):
     assert (store / xlsx["id"]).is_file() and not any(p.name.endswith(".xlsx") for p in store.iterdir())     # stored by id, not by his name
     with SessionLocal() as db:
         rows = {str(r.id): r for r in db.query(attachments.Attachment)}
-    assert "Debt | 477.7" in rows[docx["id"]].text and "Nine plants" in rows[docx["id"]].text
-    assert "营收 | 495990 | 508487" in rows[xlsx["id"]].text and "日期 | 2026-09-30" in rows[xlsx["id"]].text and "## 工作表「资产负债」\n现金 | 159987.5" in rows[xlsx["id"]].text
-    assert "[第 2 页]\nNet income 85440" in rows[pdf["id"]].text
+        texts = {key: row.text for key, row in rows.items()}          # the text is loaded only when asked for
+    assert "Debt | 477.7" in texts[docx["id"]] and "Nine plants" in texts[docx["id"]]
+    assert "营收 | 495990 | 508487" in texts[xlsx["id"]] and "日期 | 2026-09-30" in texts[xlsx["id"]] and "## 工作表「资产负债」\n现金 | 159987.5" in texts[xlsx["id"]]
+    assert "[第 2 页]\nNet income 85440" in texts[pdf["id"]]
 
 
 @pytest.mark.parametrize("content,name,code", [
@@ -275,3 +276,64 @@ def test_the_turn_s_scene_lists_the_files_before_the_reading_of_his_message(stor
     assert item["handle"] in scene and "← 随这条消息发来" in scene and scene.endswith(prompt.READ_FIRST)
     guest = asyncio.run(loop._scene(SimpleNamespace(turn_id=str(turn)), make_context(owner_hash=OWNER, conversation_id=str(conversation)), False))
     assert item["handle"] not in guest
+
+
+def test_a_broken_spreadsheet_or_a_utf16_part_is_unreadable_not_a_server_error(store):
+    good = _xlsx()
+    source = zipfile.ZipFile(io.BytesIO(good))
+    broken = io.BytesIO()
+    with zipfile.ZipFile(broken, "w") as target:
+        for info in source.infolist():
+            data = source.read(info)
+            target.writestr(info.filename, data[: len(data) // 2] if info.filename == "xl/worksheets/sheet1.xml" else data)
+    with pytest.raises(attachments.AttachmentError, match="unreadable"):
+        attachments.store(OWNER, "broken.xlsx", broken.getvalue())
+    hidden = io.BytesIO()
+    with zipfile.ZipFile(hidden, "w") as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "xl/styles.xml":          # any XML part: openpyxl reads them all
+                data = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "aaaa">]><sst/>'.encode("utf-16")
+            target.writestr(info.filename, data)
+    with pytest.raises(attachments.AttachmentError, match="unreadable"):
+        attachments.store(OWNER, "hidden.xlsx", hidden.getvalue())
+
+
+def test_a_file_that_takes_too_long_is_given_up_and_said_so(store, monkeypatch):
+    from app import attachment_text
+    monkeypatch.setitem(attachment_text.LIMITS, "seconds", 0.01)
+    with pytest.raises(attachments.AttachmentError) as caught:
+        attachments.store(OWNER, "report.pdf", _pdf(["Revenue 495990"]))
+    assert str(caught.value) == "too_slow" and "一分钟" in caught.value.message
+
+
+def test_text_with_a_nul_is_kept_without_it(store):
+    item = attachments.store(OWNER, "a.txt", b"line one\nline two" + b"\x00" * 0 + "营收".encode())
+    assert item["chars"] == len("line one\nline two营收")
+
+
+def test_files_never_sent_go_after_a_day_and_sent_ones_stay(store):
+    from datetime import UTC, datetime, timedelta
+    sent = attachments.store(OWNER, "sent.txt", b"kept")
+    attachments.bind(OWNER, [sent["id"]], uuid.uuid4(), uuid.uuid4())
+    stale = attachments.store(OWNER, "stale.txt", b"gone")
+    fresh = attachments.store(OWNER, "fresh.txt", b"waiting")
+    with SessionLocal() as db:
+        db.get(attachments.Attachment, uuid.UUID(stale["id"])).created_at = datetime.now(UTC) - timedelta(hours=30)
+        db.get(attachments.Attachment, uuid.UUID(sent["id"])).created_at = datetime.now(UTC) - timedelta(hours=30)
+        db.commit()
+    assert attachments.purge_unbound() == 1
+    assert attachments.get(OWNER, stale["id"]) is None and not (store / stale["id"]).exists()
+    assert attachments.get(OWNER, fresh["id"]) is not None and attachments.get(OWNER, sent["id"]) is not None
+
+
+def test_a_retry_keeps_a_file_with_the_message_it_came_with_and_names_win_over_handles(store):
+    conversation, first, again = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    item = attachments.store(OWNER, "dead.txt", b"x")
+    attachments.bind(OWNER, [item["id"]], conversation, first)
+    attachments.bind(OWNER, [item["id"]], conversation, again)
+    assert attachments.of_turns(OWNER, [first])[str(first)][0]["id"] == item["id"] and not attachments.of_turns(OWNER, [again])
+    assert attachments.resolve(OWNER, conversation, "dead.txt").filename == "dead.txt"
+    assert attachments.resolve(OWNER, conversation, item["handle"]).filename == "dead.txt"
+    assert attachments.resolve(OWNER, conversation, "de") is None             # too short to be a handle, and no such name
+    assert attachments.clean_name("a b c.txt") == "abc.txt"

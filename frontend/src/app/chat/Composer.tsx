@@ -66,6 +66,10 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const fileKey = useRef(0);
+  const dropped = useRef(new Set<string>());      // removed while still uploading: withdrawn when the upload ends
+  // Files belong to the message being written on this line: another bot's line starts without them (those uploaded are taken back).
+  const lineId = bot?.id ?? null;
+  useEffect(() => () => { setFiles(current => { current.forEach(f => { if (f.item) void withdrawAttachment(f.item.id); else dropped.current.add(f.key); }); return []; }); }, [lineId]);
   const readyFiles = files.filter(f => f.state === "ready" && f.item).map(f => f.item!);
   const uploading = files.some(f => f.state === "uploading");
   function addFiles(list: FileList | File[] | null) {
@@ -78,7 +82,10 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
       const refused = tooMany ? t("一条消息最多带 5 个文件。") : tooBig ? t("文件太大了：单个最多 10 MB。") : "";
       setFiles(current => [...current, { key, name: file.name, size: file.size, state: refused ? "failed" : "uploading", ...(refused ? { error: refused } : {}) }]);
       if (refused) { notify.error(refused, { id: "composer:file" }); return; }
-      uploadAttachment(file).then(item => setFiles(current => current.map(f => f.key === key ? { ...f, state: "ready", item } : f)))
+      uploadAttachment(file).then(item => {
+          if (dropped.current.delete(key)) { void withdrawAttachment(item.id); return; }
+          setFiles(current => current.map(f => f.key === key ? { ...f, state: "ready", item } : f));
+        })
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : t("上传失败，请重试。");
           setFiles(current => current.map(f => f.key === key ? { ...f, state: "failed", error: message } : f));
@@ -89,6 +96,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   function removeFile(key: string) {
     const file = files.find(f => f.key === key);
     if (file?.item) void withdrawAttachment(file.item.id);
+    else if (file?.state === "uploading") dropped.current.add(key);
     setFiles(current => current.filter(f => f.key !== key));
   }
   function onDrop(event: DragEvent<HTMLFormElement>) {
@@ -138,7 +146,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     {c.sendNote && <p data-testid="send-note" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.sendNote}</p>}
     {c.status && c.state !== "sending" && c.state !== "error" && <p data-testid="chat-status" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.status}</p>}
     <form ref={form} data-testid="composer" data-dragging={dragging || undefined}
-      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } const sent = readyFiles; void c.send(event, sent); if (sent.length || files.length) setFiles([]); }}
+      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } void c.send(event, readyFiles, () => setFiles([])); }}
       onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)} onDrop={onDrop}
       className="data-[dragging]:border-action data-[dragging]:bg-accent/40 relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
       <label htmlFor="agent-draft" className="sr-only">{t("输入消息")}</label>

@@ -26,7 +26,7 @@ import type { Attachment } from "../../api/attachments";
 type State = "idle" | "testing" | "ready" | "sending" | "restoring" | "error";
 
 type FileHandle = { name: string; getFile: () => Promise<File>; createWritable: () => Promise<{ write: (value: string) => Promise<void>; close: () => Promise<void> }> };
-type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent, files?: Attachment[]) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string };
+type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent, files?: Attachment[], onAccepted?: () => void) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string };
 const Context = createContext<ChatSession | null>(null);
 
 export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
@@ -133,12 +133,12 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     return upsertAnswer(items, userKey, { ...found, status: "cancelled", live: false, paused: false, queued_ahead: undefined, tool_trace: found.tool_trace?.map(x => x.status === "running" ? { ...x, status: "cancelled" } : x), trace: found.trace ? cancelRunning(found.trace, "cancelled") : found.trace });
   };
   function translate(s: string) { return t(s); }
-  async function send(e: FormEvent, files?: Attachment[]) {
+  async function send(e: FormEvent, files?: Attachment[], onAccepted?: () => void) {
     e.preventDefault();
     const command=parseCompactCommand(draft.trim());
     if (command.compact && !files?.length) { saveDraft(lineRef.current,""); await compactNow(command.focus); return; }
     // Files with no words: the message still says something (the server keeps his words as the turn's question).
-    await sendContent(draft.trim() || (files?.length ? t("看一下我发的文件") : ""), undefined, undefined, undefined, files);
+    await sendContent(draft.trim() || (files?.length ? t("看一下我发的文件") : ""), undefined, undefined, undefined, files, onAccepted);
   }
   async function choose(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
@@ -165,7 +165,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const reply=manualClarification(card,value);
     await sendContent(reply.message,reply.pendingRequestId);
   }
-  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[]) {
+  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[],onAccepted?:()=>void) {
     const line = lineRef.current, current = lines.current.get(line);
     // 3c: a plain message sent while a turn of this line is answering is an interjection: it goes out at once as a request of its own, and the server
     // says what became of it (taken into the running answer, its own answer, or it stopped the answer).  A card's answer or a retry is not one.
@@ -177,6 +177,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     let context: AgentChatMessage[]; const history = base ?? (interject ? lines.current.get(line).messages : latestMessages.current); try { context = chatContext(history, { role: "user", content }); } catch (error) { setStatus(t(error instanceof Error ? error.message : "消息过长，请缩短后重试。")); return; }
     const lc = lines.current.get(line).lifecycle, n = ++keySeq.current, userKey = `u${n}`, answerKey = `a${n}`;
     const next = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey, attachments: files });
+    onAccepted?.();      // the message is going out: the composer lets go of its files (a refusal above keeps them)
     if (!interject) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
     saveDraft(line, ""); const before = latestMessages.current; apply(line, { messages: next, draft: "", state: "sending", ...(interject ? {} : { status: "" }) });
     const turnBot = botRef.current, tested = turnBot ? { bot_id: turnBot.id } : { catalog_model: "" }, controller = new AbortController(), id = interject ? 0 : lc.begin(controller);

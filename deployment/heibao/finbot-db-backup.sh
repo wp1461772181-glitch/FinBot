@@ -138,8 +138,12 @@ fi
 if [ -d "$ATTACHMENTS_DIR" ]; then
   final="$BACKUP_DIR/files-${STAMP}.tar.gz"
   PARTIAL="$final.partial"
-  if ! tar -czf "$PARTIAL" -C "$(dirname -- "$ATTACHMENTS_DIR")" "$(basename -- "$ATTACHMENTS_DIR")"; then
-    FAIL_MSG="附件目录打包失败"; exit 1
+  # A file being written meanwhile (``<id>.part``) is left out; GNU tar's exit 1 is "a file changed while it was read": an upload
+  # landed during the archive, which still holds every file that was there when it began.  2 and above are real failures.
+  rc=0
+  tar --exclude='*.part' -czf "$PARTIAL" -C "$(dirname -- "$ATTACHMENTS_DIR")" "$(basename -- "$ATTACHMENTS_DIR")" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    FAIL_MSG="附件目录打包失败（tar 退出码 $rc）"; exit 1
   fi
   if ! tar -tzf "$PARTIAL" > /dev/null; then
     FAIL_MSG="附件备份校验失败"; exit 1

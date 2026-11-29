@@ -219,6 +219,15 @@ def run_follow_ups() -> None:
         follow_ups.run_due(owner)
 
 
+ATTACHMENT_PURGE_SECONDS = 3600
+
+
+def run_attachment_purge() -> None:
+    """Files uploaded and never sent (app.attachments.purge_unbound), after a day."""
+    from . import attachments
+    attachments.purge_unbound()
+
+
 def run_knowledge_index() -> None:
     """The knowledge index's write side on the box (app.knowledge.box_index): new sources synced, chunked, embedded and written to
     pgvector.  Off with FINBOT_KNOWLEDGE_INDEX=off; does nothing where its tokenizer and the two login files are not (a checkout, CI)."""
@@ -265,6 +274,7 @@ LOOPS = (
     ("earnings-prep", PREP_SECONDS, run_earnings_prep),
     ("knowledge-index", KNOWLEDGE_INDEX_SECONDS, run_knowledge_index),
     ("follow-ups", FOLLOW_UP_SECONDS, run_follow_ups),
+    ("attachment-purge", ATTACHMENT_PURGE_SECONDS, run_attachment_purge),
 )
 
 

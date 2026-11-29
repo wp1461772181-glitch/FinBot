@@ -47,7 +47,7 @@ async def download_endpoint(attachment_id: str, x_chat_session: str | None = Hea
     content = await asyncio.to_thread(attachments.content_of, row) if row is not None else None
     if content is None:
         raise HTTPException(404, "attachment_not_found")
-    ascii_name = "".join(c if c.isascii() and c.isprintable() and c not in '"\;' else "_" for c in row.filename)
+    ascii_name = "".join(c if c.isascii() and c.isprintable() and c not in {'"', chr(92), ";"} else "_" for c in row.filename)
     disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(row.filename)}"
     return Response(content, media_type=row.media_type, headers={"Content-Disposition": disposition, "X-Content-Type-Options": "nosniff",
                                                                  "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"})

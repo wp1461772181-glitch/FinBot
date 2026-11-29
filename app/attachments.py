@@ -11,14 +11,12 @@ the name; a zip-based file is checked for its size before it is opened.  Images 
 from __future__ import annotations
 
 import hashlib
-import io
 import logging
 import os
 import re
 import unicodedata
 import uuid
-import zipfile
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import JSON, BigInteger, DateTime, String, Text, Uuid, select
@@ -61,6 +59,7 @@ MESSAGES = {
     "unreadable": "这个文件打不开，可能已损坏或被加密。",
     "too_many": f"一条消息最多带 {MAX_PER_MESSAGE} 个文件。",
     "not_found": "找不到这个文件（可能已经撤下了）。",
+    "too_slow": "这个文件太复杂，读了一分钟还没读完，已经放弃。可以换成导出的 PDF 或文本再发。",
 }
 
 
@@ -80,7 +79,8 @@ class Attachment(Base):
     media_type: Mapped[str] = mapped_column(String(120), nullable=False)
     size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Only a read needs the text (up to 2 million characters): every listing leaves it in the database (``undefer`` where it is read).
+    text: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     info: Mapped[dict | None] = mapped_column(JSON, nullable=True)        # pages / sheets with their offsets, whether the text was cut, a note
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))
 
@@ -103,36 +103,13 @@ def handle(identity) -> str:
 def clean_name(name: str | None) -> str:
     """His file name as it may be shown: no path, no control characters, at most ``NAME_MAX`` characters."""
     base = re.split(r"[\\/]", str(name or ""))[-1]
-    base = "".join(c for c in unicodedata.normalize("NFC", base) if unicodedata.category(c)[0] != "C").strip().strip(".")
+    # No control or format characters, and no line or paragraph separators (U+2028/2029 would break the scene's lines).
+    base = "".join(c for c in unicodedata.normalize("NFC", base) if unicodedata.category(c)[0] != "C" and unicodedata.category(c) not in ("Zl", "Zp"))
+    base = base.strip().strip(".")
     if len(base) > NAME_MAX:
         stem, dot, suffix = base.rpartition(".")
         base = (stem[: NAME_MAX - len(suffix) - 2] + "…." + suffix) if dot and len(suffix) <= 8 else base[:NAME_MAX]
     return base or "文件"
-
-
-def _zip_kind(content: bytes) -> str:
-    try:
-        archive = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile as exc:
-        raise error("unreadable") from exc
-    infos = archive.infolist()
-    if len(infos) > ZIP_MAX_MEMBERS or sum(i.file_size for i in infos) > ZIP_MAX_UNPACKED:
-        raise error("unreadable")
-    # Office parts never declare a DOCTYPE or an entity: one that does is an expansion attack (billion laughs) or an external entity.
-    for info in infos:
-        if info.filename.endswith((".xml", ".rels", ".vml")):
-            with archive.open(info) as member:
-                tail = b""
-                while chunk := member.read(1 << 16):
-                    if b"<!DOCTYPE" in tail + chunk or b"<!ENTITY" in tail + chunk:
-                        raise error("unreadable")
-                    tail = chunk[-16:]
-    names = {i.filename for i in infos}
-    if "word/document.xml" in names:
-        return "docx"
-    if "xl/workbook.xml" in names:
-        return "xlsx"
-    raise error("unsupported")
 
 
 def sniff(content: bytes, filename: str) -> str:
@@ -143,7 +120,7 @@ def sniff(content: bytes, filename: str) -> str:
     if head.startswith(b"%PDF-"):
         return "pdf"
     if head.startswith(b"PK\x03\x04"):
-        return _zip_kind(content)
+        return "zip"          # docx or xlsx: told apart, and checked, in the child (``attachment_text``)
     if head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff") or (head[:4] == b"RIFF" and head[8:12] == b"WEBP") or head[:6] in (b"GIF87a", b"GIF89a"):
         raise error("image_not_yet")
     if b"\x00" in content[:8192]:
@@ -152,127 +129,19 @@ def sniff(content: bytes, filename: str) -> str:
     return {"md": "markdown", "markdown": "markdown", "csv": "csv"}.get(suffix, "text")
 
 
-# --- its text --------------------------------------------------------------------------------------------------------------
+# --- its text ------------------------------------------------------------------------------------------------------------
 
-def _decode(content: bytes) -> str:
-    for encoding in ("utf-8-sig", "gb18030"):
-        try:
-            return content.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return content.decode("utf-8", "replace")
-
-
-def _pdf(content: bytes) -> tuple[str, dict]:
-    from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
+def extract(content: bytes, kind: str) -> tuple[str, str, dict]:
+    """(kind, text, info) of a file, taken out in a child process with a time and a memory limit (``attachment_text.run``).
+    Raises AttachmentError."""
+    from . import attachment_text
     try:
-        reader = PdfReader(io.BytesIO(content))
-        if reader.is_encrypted:
-            raise error("unreadable")
-        parts, pages, length = [], [], 0
-        for number, page in enumerate(reader.pages, 1):
-            head = f"[第 {number} 页]\n"
-            body = (page.extract_text() or "").strip()
-            pages.append(length)
-            parts.append(head + body + "\n\n")
-            length += len(head) + len(body) + 2
-            if length > MAX_TEXT_CHARS:
-                break
-    except (PdfReadError, ValueError, KeyError, TypeError) as exc:
-        if isinstance(exc, AttachmentError):
-            raise
-        raise error("unreadable") from exc
-    text = "".join(parts)
-    info = {"pages": pages, "page_count": len(reader.pages)}
-    if not re.sub(r"\[第 \d+ 页\]\s*", "", text).strip():
-        info["note"] = "这份 PDF 没有能抽出的文字（可能是扫描件或图片），系统现在读不了里面的内容。"
-    return text, info
-
-
-_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-
-
-def _docx(content: bytes) -> tuple[str, dict]:
-    from xml.etree import ElementTree
-    try:
-        root = ElementTree.fromstring(zipfile.ZipFile(io.BytesIO(content)).read("word/document.xml"))
-    except (KeyError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
-        raise error("unreadable") from exc
-    lines = []
-    body = root.find(f"{_W}body")
-    for block in (body if body is not None else []):
-        if block.tag == f"{_W}p":
-            lines.append("".join(t.text or "" for t in block.iter(f"{_W}t")))
-        elif block.tag == f"{_W}tbl":
-            for row in block.iter(f"{_W}tr"):
-                cells = ["".join(t.text or "" for t in cell.iter(f"{_W}t")).strip() for cell in row.iter(f"{_W}tc")]
-                lines.append(" | ".join(cells))
-            lines.append("")
-    return "\n".join(lines).strip() + "\n", {}
-
-
-def _cell(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        return value.date().isoformat() if (value.hour, value.minute, value.second) == (0, 0, 0) else value.isoformat(sep=" ", timespec="minutes")
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, float):
-        return repr(value) if not value.is_integer() else str(int(value))
-    return " ".join(str(value).split())
-
-
-def _xlsx(content: bytes) -> tuple[str, dict]:
-    import openpyxl
-    try:
-        book = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    except Exception as exc:  # noqa: BLE001 - openpyxl raises many kinds for a broken file
-        raise error("unreadable") from exc
-    parts, sheets, length, cut = [], [], 0, False
-    try:
-        for sheet in book.worksheets:
-            head = f"## 工作表「{sheet.title}」\n"
-            rows = []
-            for index, row in enumerate(sheet.iter_rows(values_only=True)):
-                if index >= SHEET_MAX_ROWS:
-                    cut = True
-                    break
-                cells = [_cell(v) for v in row]
-                while cells and not cells[-1]:
-                    cells.pop()
-                if cells:
-                    rows.append(" | ".join(cells))
-            block = head + "\n".join(rows) + "\n\n"
-            sheets.append({"name": sheet.title, "offset": length, "rows": len(rows)})
-            parts.append(block)
-            length += len(block)
-            if length > MAX_TEXT_CHARS:
-                break
-    finally:
-        book.close()
-    info = {"sheets": sheets}
-    if cut:
-        info["note"] = f"有的工作表超过 {SHEET_MAX_ROWS} 行，只读了前 {SHEET_MAX_ROWS} 行。"
-    return "".join(parts), info
-
-
-def extract(content: bytes, kind: str) -> tuple[str, dict]:
-    """The text of a file and what is known of its shape (pages, sheets), cut at ``MAX_TEXT_CHARS``.  Raises AttachmentError."""
-    if kind == "pdf":
-        text, info = _pdf(content)
-    elif kind == "docx":
-        text, info = _docx(content)
-    elif kind == "xlsx":
-        text, info = _xlsx(content)
-    else:
-        text, info = _decode(content).replace("\r\n", "\n"), {}
-    if len(text) > MAX_TEXT_CHARS:
-        text = text[:MAX_TEXT_CHARS]
-        info["cut"] = True
-        info["note"] = (info.get("note", "") + f"文件太长，只保留了前 {MAX_TEXT_CHARS:,} 个字。").strip()
-    return text, info
+        return attachment_text.run(content, kind, {"zip_unpacked": ZIP_MAX_UNPACKED, "zip_members": ZIP_MAX_MEMBERS, "text_chars": MAX_TEXT_CHARS,
+                                                   "sheet_rows": SHEET_MAX_ROWS})
+    except attachment_text.TooSlow:
+        raise error("too_slow") from None
+    except attachment_text.Refused as exc:
+        raise error(str(exc) if str(exc) in MESSAGES else "unreadable") from None
 
 
 # --- keeping it ------------------------------------------------------------------------------------------------------------
@@ -280,7 +149,7 @@ def extract(content: bytes, kind: str) -> tuple[str, dict]:
 def as_dict(row: Attachment) -> dict:
     info = row.info if isinstance(row.info, dict) else {}
     out = {"id": str(row.id), "handle": handle(row.id), "filename": row.filename, "kind": row.kind, "kind_label": KINDS.get(row.kind, row.kind),
-           "media_type": row.media_type, "size": row.size, "chars": len(row.text or ""), "origin": row.origin,
+           "media_type": row.media_type, "size": row.size, "chars": int(info.get("chars") or 0), "origin": row.origin,
            "conversation_id": str(row.conversation_id) if row.conversation_id else None, "turn_id": str(row.turn_id) if row.turn_id else None,
            "created_at": row.created_at.isoformat() if row.created_at else None}
     if info.get("page_count"):
@@ -297,8 +166,7 @@ def store(owner_hash: str, filename: str, content: bytes) -> dict:
     if len(content) > MAX_BYTES:
         raise error("too_large")
     name = clean_name(filename)
-    kind = sniff(content, name)
-    text, info = extract(content, kind)
+    kind, text, info = extract(content, sniff(content, name))
     identity = uuid.uuid4()
     path = _path(identity)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -350,19 +218,22 @@ def bind(owner_hash: str, ids, conversation_id, turn_id) -> list[dict]:
     with SessionLocal() as db:
         rows = list(db.scalars(select(Attachment).where(Attachment.id.in_(wanted), Attachment.owner_hash == owner_hash)))
         for row in rows:
-            if row.conversation_id in (None, conversation):
+            # A file already in this conversation (a retry sends the same ids) keeps the message it came with.
+            if row.conversation_id is None:
                 row.conversation_id, row.turn_id = conversation, turn
         db.commit()
         return [as_dict(r) for r in rows if r.conversation_id == conversation]
 
 
 def get(owner_hash: str, identity) -> Attachment | None:
+    """One of his files, with its text loaded."""
+    from sqlalchemy.orm import undefer
     try:
         key = uuid.UUID(str(identity))
     except ValueError:
         return None
     with SessionLocal() as db:
-        row = db.get(Attachment, key)
+        row = db.get(Attachment, key, options=[undefer(Attachment.text)])
         if row is None or row.owner_hash != owner_hash:
             return None
         db.expunge(row)
@@ -390,6 +261,23 @@ def withdraw(owner_hash: str, identity) -> bool:
         db.commit()
     _path(key).unlink(missing_ok=True)
     return True
+
+
+UNBOUND_HOURS = 24
+
+
+def purge_unbound(now: datetime | None = None) -> int:
+    """Files uploaded and never sent (the page was closed, a chip removed while uploading) go after ``UNBOUND_HOURS``."""
+    from datetime import timedelta
+    cutoff = (now or datetime.now(UTC)) - timedelta(hours=UNBOUND_HOURS)
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(Attachment).where(Attachment.conversation_id.is_(None), Attachment.created_at < cutoff)))
+        for row in rows:
+            db.delete(row)
+        db.commit()
+    for row in rows:
+        _path(row.id).unlink(missing_ok=True)
+    return len(rows)
 
 
 def of_conversation(owner_hash: str, conversation_id) -> list[dict]:
@@ -421,16 +309,20 @@ def of_turns(owner_hash: str, turn_ids) -> dict[str, list[dict]]:
 
 
 def resolve(owner_hash: str, conversation_id, reference: str) -> Attachment | None:
-    """A file of this conversation by its handle (``#ab12cd34``), its id, or its file name."""
+    """A file of this conversation by its file name, its handle (``#ab12cd34``) or its id; with its text loaded."""
+    from sqlalchemy.orm import undefer
     reference = str(reference or "").strip()
     try:
         conversation = uuid.UUID(str(conversation_id))
     except (ValueError, TypeError):
         return None
     with SessionLocal() as db:
-        rows = list(db.scalars(select(Attachment).where(Attachment.owner_hash == owner_hash, Attachment.conversation_id == conversation)))
+        rows = list(db.scalars(select(Attachment).options(undefer(Attachment.text))
+                               .where(Attachment.owner_hash == owner_hash, Attachment.conversation_id == conversation)))
         key = reference.lstrip("#").replace("-", "").casefold()
-        match = [r for r in rows if key and str(r.id).replace("-", "").startswith(key)] or [r for r in rows if r.filename == reference]
+        by_name = [r for r in rows if r.filename == reference]
+        by_id = [r for r in rows if re.fullmatch(r"[0-9a-f]{8,32}", key) and str(r.id).replace("-", "").startswith(key)]
+        match = by_name if len(by_name) == 1 else by_id
         if len(match) != 1:
             return None
         db.expunge(match[0])
