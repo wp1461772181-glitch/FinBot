@@ -401,7 +401,8 @@ async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
         found = next((i for i in await asyncio.to_thread(follow_ups.open_items, owner) if i["id"] == args["follow_up_id"]), None)
         if found is None:
             return _failure("follow_up_not_found", reason=FOLLOW_UP_HINTS["follow_up_not_found"], hint=FOLLOW_UP_HINTS["follow_up_not_found"])
-        return {"title": "取消跟进", "targets": [{"title": found["what"], **({"symbol": found["symbol"]} if found.get("symbol") else {})}],
+        # The same text an owner turn is shown of it (``follow_ups._line_text``): not its own words when they were written after outside material.
+        return {"title": "取消跟进", "targets": [{"title": follow_ups._line_text(found), **({"symbol": found["symbol"]} if found.get("symbol") else {})}],
                 "alternative": UNDO["cancel_follow_up"]}
     below, above = args.get("price_below"), args.get("price_above")
     symbol = (args.get("symbol") or "").upper() or None
@@ -421,6 +422,9 @@ async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
     operation["conversation_id"], operation["turn_id"] = str(run.context.conversation_id or ""), getattr(run, "turn_id", "")
     operation["quote"] = str(getattr(run, "question", "") or "")[:500]
     operation["bot_id"] = getattr(run.context, "bot_id", None)
+    # Written after outside material (a read, a 「系统最新掌握」 block, a skill's text): later owner turns, which have ``act``, are shown
+    # his words of that turn for it and not the text written here (``follow_ups.open_lines``).  Set by the code, not by the model.
+    operation["after_outside"] = bool(getattr(run, "read_results", 0) or getattr(run, "outside_in_prompt", False))
     condition = follow_ups.condition_label(symbol, below, above)
     when = (f"{condition}回来看（北京时间 {follow_ups.due_label(expires)} 前）" if condition
             else f"北京时间 {follow_ups.due_label(due)} 回来看")
@@ -1137,8 +1141,9 @@ def _direct_after_reads(run, prepared: Prepared) -> bool:
     if operation["name"] in ("follow_up", "cancel_follow_up"):
         # Its own promise to look again, or dropping one: nothing of his changes.  11-29: a new one no longer waits on a card after
         # outside material (he mentions a company and nearly every turn carries a 「系统最新掌握」 block, so nearly every promise
-        # waited).  What it can do later is bounded: its words (200 characters, its own) are shown as labelled data, and the turn it
-        # wakes has reads and ``decide`` only, no ``act``, and may send him one message a day.
+        # waited).  The way outside text could have ridden on it is closed instead: one written after outside material is marked
+        # (``after_outside``), and its own text is then shown only to the turn it wakes, which has reads and ``decide``, no ``act``, and
+        # may send him one message a day; later owner turns (which have ``act``) see his words of that turn, not its text.
         return True
     if operation["name"] == "report_missed":
         # 11-28 shadow: it looked up the filing first, then the record waited on a card for him to press.  The record holds his own words,
