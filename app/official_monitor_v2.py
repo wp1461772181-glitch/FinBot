@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
@@ -69,6 +71,19 @@ class OfficialMonitorV2Result:
             "observed_at": self.observed_at.isoformat(),
             "symbols": [asdict(item) for item in self.symbols],
         }
+
+
+log = logging.getLogger(__name__)
+
+
+def automatic_revisions_enabled() -> bool:
+    """Whether a new official filing may queue an ``automatic_revision`` forecast job.
+
+    Forecasting is frozen (owner, 2026-11-29): the default is off, so the background ``forecast`` model role
+    is not spent on its own.  Set ``FORECAST_AUTOMATIC_REVISIONS=on`` to turn it back on.  Jobs the owner
+    starts himself are unaffected, and jobs already queued stay as they are.
+    """
+    return os.getenv("FORECAST_AUTOMATIC_REVISIONS", "off").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def scan_only(
@@ -198,6 +213,9 @@ def _scan_locked(
 
     prior_watermarks = _prior_watermarks(db=db, before_run_id=run.id)
     watermarks = dict(prior_watermarks)
+    queueing = automatic_revisions_enabled()
+    if not queueing:
+        log.info("official monitor: automatic forecast revisions are off (FORECAST_AUTOMATIC_REVISIONS); filings are recorded, no revision job is queued")
     results: list[SymbolMonitorV2Result] = []
     for symbol in normalized_symbols:
         before = prior_watermarks.get(symbol)
@@ -220,14 +238,17 @@ def _scan_locked(
                 filings=coverage.filings,
                 observed_at=discovery_observed_at,
             )
-            queued_count, skipped_count, source_errors = _queue_eligible_sources(
-                db=db,
-                symbol=symbol,
-                filings=saved,
-                observed_at=discovery_observed_at,
-                provider=active_provider,
-                received_at_factory=received_clock,
-            )
+            if queueing:
+                queued_count, skipped_count, source_errors = _queue_eligible_sources(
+                    db=db,
+                    symbol=symbol,
+                    filings=saved,
+                    observed_at=discovery_observed_at,
+                    provider=active_provider,
+                    received_at_factory=received_clock,
+                )
+            else:
+                queued_count, skipped_count, source_errors = 0, 0, []
             if not coverage.complete or source_errors:
                 error = (
                     "SEC history retrieval reached its configured page or filing limit"
