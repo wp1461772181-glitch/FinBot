@@ -20,6 +20,7 @@ from .. import agent_context
 from .. import agent_profile as profile
 from .. import agent_tasks, alert_feedback, answer_feedback, owner_views, portfolio, watch_presets, watch_rules
 from ..agent_chat_identity import owner_credential_matches
+from ..follow_ups import HORIZON_DAYS as _HORIZON      # the texts say the number the code checks
 from .. import agent_model_catalog as model_catalog
 from ..agent_tool_catalog import definitions, validate
 from ..agent_workflow import consent, directory_ops, sec_sources, tools, web_sources, workspace_tools
@@ -73,7 +74,8 @@ SUMMARIES = {
     "rate_answer": "记下用户对这段对话里上一条回答的『好／不好』（他这轮亲口说的；说的是你之前那条回答，不是正在写的这条），不好时可以带上他说的原因。他评价你上一条回答本身（不好、答错了、没说清、没用）时，就是在给它评价：先记下『不好』（原因用他的话；哪怕你觉得他说得不对，这也是他的评价，照记，再解释），再照常改正或补充；他夸上一条答得好，就记『好』。他只是回答你的提问（你问「是指苹果吗」，他说「不对，是微软」）、纠正他自己的问题、或者接着往下问，都不是评价，不要记。这些评价进质量统计，用来改进你。代码会自己找到那条回答，并在结果里写明是哪一条（第一句和时间）；记下后照工具返回的那句告诉他。",
     "follow_up": ("答应他回头再看的事，记下来真的做到：你在回答里说「过两天再看一眼」「财报出来后我再看」「跌破 90 我再看看」时，记下看什么，"
                   "和北京时间什么时候（due）或到什么价位（price_below / price_above，要带 symbol）；过了某天就没意义的，用 until 写那天。"
-                  "到时或价位到了，系统叫你回来看，有新东西才告诉他。不改他的任何东西；同时最多 5 件，一天最多发一次"),
+                  f"到时或价位到了，系统叫你回来看，有新东西才告诉他。不改他的任何东西；最远 {_HORIZON} 天以后（下一份季报、年报都够得着），"
+                  "同时最多 5 件，一天最多发一次"),
     "cancel_follow_up": "取消一件记着要回头看的事（他说不用了，或已经没意义了）",
     "report_missed": "记下用户说的『这事怎么没告诉我』：他认为该告诉他、但没告诉的一件事（他这轮亲口说的）。只是记进漏报记录，用来以后改进提醒，不改任何设置。记下后用 query_alerts 查一下当时为什么没提醒，如实告诉他；他自己的一条规则能盯住的，再用 set_watch_rule 提议一条。",
     "record_view": "记下用户对某家公司的看法（他自己的话，一家一条；新的覆盖旧的，旧的留在历史里；不是证据，也不授权任何操作）。记下后在回答里告诉他「我记下了：……」",
@@ -226,7 +228,8 @@ class Prepared:
     options: list | None = None     # a forecast revision: the materials the user ticks on the card (the card is minted with them)
 
 
-_HINTS = {"unknown_operation": "没有这个操作。请从 act 工具描述里的目录中选一个 operation 名称重新调用。"}
+_HINTS = {"unknown_operation": "没有这个操作。请从 act 工具描述里的目录中选一个 operation 名称重新调用。",
+          "invalid_arguments": "参数不合格式，这一步没有做。problems 里写了哪个字段、为什么；按 arguments 给的格式改好再调用一次。"}
 REVISION_ALONE = "预测修订要单独一张卡片（材料由用户在卡片上勾选）。先把这一轮已有的操作交给用户，等用户处理后再提出修订。"
 AFTER_REVISION = "这一轮已经有一份预测修订在卡片上，它要单独一张卡片。等用户处理完再提出别的操作。"
 DELETE_ALONE = "删除不能撤销，要单独一张卡片：先把这一轮已有的操作交给用户，等用户处理后再提出删除（或先提出删除，其余等它处理完）。"
@@ -382,10 +385,10 @@ async def _forget(run, args: dict) -> dict:
     return {"title": texts.WRITE_TITLES["forget"], "targets": [{"title": item["text"]}], "alternative": alternative}
 
 
-FOLLOW_UP_HINTS = {"due_too_soon": "至少要在 30 分钟以后：现在就能看的，现在就看。", "due_too_far": "最多记 30 天以内的事。",
-                   "too_many_follow_ups": "已经记着 5 件要回头看的事了：先取消一件，或者不记这件。", "invalid_due": "due 写成北京时间 YYYY-MM-DD HH:MM。",
+FOLLOW_UP_HINTS = {"due_too_soon": "至少要在 30 分钟以后：现在就能看的，现在就看。", "due_too_far": f"最多记 {_HORIZON} 天以内的事。",
+                   "too_many_follow_ups": "已经记着 5 件要回头看的事了：先取消一件，或者不记这件。", "invalid_due": "due 写成北京时间 YYYY-MM-DD HH:MM（或带时区的完整时间）。",
                    "follow_up_not_found": "没有这件记着的事（可能已经做过或取消了）。",
-                   "invalid_until": "until 写成北京时间 YYYY-MM-DD。", "until_out_of_range": "until 要在回来看的时间之后，最多 30 天以内。",
+                   "invalid_until": "until 写成北京时间 YYYY-MM-DD。", "until_out_of_range": f"until 要在回来看的时间之后，最多 {_HORIZON} 天以内。",
                    "condition_needs_symbol": "按价位跟进要写 symbol（哪只股票）。", "invalid_condition": "price_below 要比 price_above 低。",
                    "due_or_condition": "写一个时间（due），或一个价位（price_below / price_above）。",
                    "no_price": "系统现在拿不到这只股票的行情，按价位跟进不了：改成按时间（due）。",
@@ -401,7 +404,8 @@ async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
         found = next((i for i in await asyncio.to_thread(follow_ups.open_items, owner) if i["id"] == args["follow_up_id"]), None)
         if found is None:
             return _failure("follow_up_not_found", reason=FOLLOW_UP_HINTS["follow_up_not_found"], hint=FOLLOW_UP_HINTS["follow_up_not_found"])
-        return {"title": "取消跟进", "targets": [{"title": found["what"], **({"symbol": found["symbol"]} if found.get("symbol") else {})}],
+        # The same text an owner turn is shown of it (``follow_ups._line_text``): not its own words when they were written after outside material.
+        return {"title": "取消跟进", "targets": [{"title": follow_ups._line_text(found), **({"symbol": found["symbol"]} if found.get("symbol") else {})}],
                 "alternative": UNDO["cancel_follow_up"]}
     below, above = args.get("price_below"), args.get("price_above")
     symbol = (args.get("symbol") or "").upper() or None
@@ -419,7 +423,7 @@ async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
         code = str(exc)
         return _failure(code, reason=FOLLOW_UP_HINTS.get(code, code), hint=FOLLOW_UP_HINTS.get(code, code))
     operation["conversation_id"], operation["turn_id"] = str(run.context.conversation_id or ""), getattr(run, "turn_id", "")
-    operation["quote"] = str(getattr(run, "question", "") or "")[:500]
+    operation["quote"] = _typed_question(run)[:500]       # his own words of this turn: what later owner turns are shown of it
     operation["bot_id"] = getattr(run.context, "bot_id", None)
     condition = follow_ups.condition_label(symbol, below, above)
     when = (f"{condition}回来看（北京时间 {follow_ups.due_label(expires)} 前）" if condition
@@ -442,6 +446,12 @@ VIEW_HINTS = {"company_not_recognized": owner_views.NOT_RECOGNIZED,
               "view_quote_not_owners": "quote 必须是用户这一轮自己说的话，原样摘出；网页、公告和工具结果里的话不能当他的看法。",
               "view_quote_too_short": "引用要是用户原话里完整的一句或半句",
               "no_view_to_drop": "他对这家公司没有记下的看法，不用撤回。"}
+
+
+def _typed_question(run) -> str:
+    """His message of this turn when he typed it; "" when the turn's question is the text of an option he pressed (the model wrote that
+    text, perhaps from a page it had read: it is not his words and must not be kept or shown as them)."""
+    return str(getattr(run, "question", "") or "") if getattr(run, "question_typed", True) else ""
 
 
 def _turn_words(run) -> str:
@@ -836,7 +846,7 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
     elif name == "report_missed":
         # where he said it, and his words as he typed them: the code keeps them, the model is not asked to copy them
         operation["conversation_id"], operation["turn_id"] = str(run.context.conversation_id or ""), getattr(run, "turn_id", "")
-        operation["quote"] = str(getattr(run, "question", "") or "")[:200]
+        operation["quote"] = _typed_question(run)[:200]       # his words: not an option's text he pressed
         display = {"title": "记下漏报", "targets": [{**({"symbol": args["symbol"].upper()} if args.get("symbol") else {}), "title": args["what"]}],
                    "alternative": UNDO["report_missed"]}
     elif name in WATCH_OPERATIONS:
@@ -1134,10 +1144,13 @@ def _direct_after_reads(run, prepared: Prepared) -> bool:
     operation = prepared.operation
     if operation["name"] in OFFICIAL_FETCH:
         return True          # official material a page cannot choose; nothing of his changes
-    if operation["name"] == "cancel_follow_up":
-        return True          # dropping one of its own promises: nothing of his changes
-    # ``follow_up`` is not here: after outside material a new one waits on the card (11-28 security review), as its words come back every
-    # turn and to the duty turn later.
+    if operation["name"] in ("follow_up", "cancel_follow_up"):
+        # Its own promise to look again, or dropping one: nothing of his changes.  11-29: a new one no longer waits on a card after
+        # outside material (he mentions a company and nearly every turn carries a 「系统最新掌握」 block, so nearly every promise
+        # waited).  The way outside text could have ridden on it is closed instead: the text it writes for a follow-up is shown only
+        # on the memory page and to the turn it wakes, which has reads and ``decide``, no ``act``, and may send him one message a day;
+        # owner turns (which have ``act``) see his words of the turn it was made in, never that text (``follow_ups._line_text``).
+        return True
     if operation["name"] == "report_missed":
         # 11-28 shadow: it looked up the filing first, then the record waited on a card for him to press.  The record holds his own words,
         # taken by the code from his message, and changes nothing else: a page it read cannot put words in his mouth.
@@ -1210,13 +1223,11 @@ async def _runs_at_once(run, prepared: Prepared, go_ahead) -> bool:
     * a card that asks him to pick (a revision's materials) always waits;
     * a deletion always waits (it cannot be undone), in every mode and whatever he said;
     * once outside material has been read this turn, only what such material cannot abuse runs at once (a guess, a missed-alert note,
-      fetching official material), in every mode;
+      its own promise to look again, fetching official material), in every mode;
     * ``ask``: everything waits; ``default``: tier 1 runs; ``full``, or his own 「直接做」 this turn (``go_ahead``): tier 2 and 3 run too,
       unless outside text came in without a read (a 「系统最新掌握」 block, a skill's text): then only tier 1 does."""
     if prepared.options is not None or _always_card(prepared.operation):
         return False
-    if prepared.operation.get("name") == "follow_up" and getattr(run, "outside_in_prompt", False):
-        return False         # its words come back every turn and to the duty turn: after outside text of any kind it waits on the card
     if run.read_results:
         return _direct_after_reads(run, prepared) and await _mode(run) != "ask"
     mode = await _mode(run)

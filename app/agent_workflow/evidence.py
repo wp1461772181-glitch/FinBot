@@ -383,6 +383,9 @@ QUOTE_DISPLAY_CHARS = 5000
 def citation_check_text(citation: dict) -> str:
     """Everything the checkers may read of one cited source: the shown quote, its figures, the full text and
     the evidence quotes a saved analysis carries (they are source text to the claim gate as well)."""
+    from .calculation import rests_on_unverified, verified_text
+    if rests_on_unverified(citation):
+        return verified_text(citation)      # not its unverified inputs, not its result: no source states them (11-29 review)
     quotes = [quote for quote in citation.get('evidence_quotes') or [] if isinstance(quote, str) and quote]
     return ' '.join([str(citation.get(key) or '') for key in ('quote', 'figures', 'check_text')] + quotes)
 
@@ -572,6 +575,8 @@ def number_rows(name: str,rows: list[dict],citations: list[dict],scope: dict | N
                 'symbol':row.get('symbol') if 'requested_entity_missing' in str(row.get('gate_note') or '') else row.get('symbol') or scope.get('symbol'),'analysis_id':row.get('analysis_id'),'derived':kind=='ai_analysis','truncated':bool(row.get('truncated')),
                 'saved_text':row.get('saved_text'),
                 'fields':_citation_fields(row),'evidence_quotes':_evidence_quotes(row)})
+            # A page read further into a saved filing (query_sec_filings offset / section): where in the body its quote begins.
+            if type(row.get('body_offset')) is int:citations[-1]['body_offset']=row['body_offset']
             # The quote is what is shown; the checker reads the whole text (the page the excerpt was
             # selected from, or a body longer than the display cap).  Only a source whose own stored
             # text is partial makes a figure's absence "insufficient" rather than "unsupported".
@@ -901,13 +906,15 @@ def _review_passage(passage,citations,ctx,*,closure=False):
         # The text the checker holds is the whole source when there is one: a unit line ("In millions")
         # beyond the shown quote still applies to the table it heads.
         scanned=str(citation.get('check_text') or quote)
+        from .calculation import rests_on_unverified as _unverified
+        if _unverified(citation):scanned=quote=citation_check_text(citation)      # only what bound: see ``calculation.verified_text``
         own=set(_figures_of(citation_check_text(citation)))
         percent_pool|=own;source_pool|=own
         for marker,scale in _SCALE:
             if marker.search(scanned):
                 scaled_values={round(v*scale,4) for v in _figures_of(scanned) if v>=1}
                 allowed|=scaled_values;source_pool|=scaled_values
-        if citation.get('source_type')=='calculation':
+        if citation.get('source_type')=='calculation' and not _unverified(citation):
             # A result computed on values bound per million is itself in millions.
             allowed|={round(v*1e6,4) for v in _figures_of(quote) if abs(v)>=1}
             # The whole-number part of a result is how people write "219.78 shares".

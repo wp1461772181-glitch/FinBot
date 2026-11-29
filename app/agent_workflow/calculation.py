@@ -107,6 +107,8 @@ class CalculationUnbound(ValueError):
 # The sentences a receipt carries: FP7 decision D-F2, verbatim.  %d is the citation ordinal, %s the unrecognised suffix.
 NEXT_ACTION={
     'origin_invalid':'每个输入必须且只能有一个出处：source_ordinal（资料）或 user_stated（用户原话）；name 必须是单个小写字母且不重复。',
+    'no_origin':'这个输入没有给出处（既不是资料里的数，也不是用户原话）。',
+    'source_unverified':'引用 [%d] 是一次有输入未核对的计算，用它的结果算出来的数同样带着未核对的输入。',
     'source_not_cited':'本轮没有这个序号的引用。只能使用本轮工具结果里已经给出的 [n]。',
     'value_not_finite':'数值必须是有限的十进制数。',
     'value_not_in_user_words':'这个数不在用户本轮的原话里；只有用户亲自写出的数才能标 user_stated。它若来自资料，请改用 source_ordinal 指向那条资料。',
@@ -116,6 +118,12 @@ NEXT_ACTION={
     'value_not_in_source':'引用 [%d] 的可核对文本里没有这个数。请先核对序号；资料里若是不同单位或不同精度的写法，按资料里的写法传入，换算写进 expression。',
 }
 
+# What a result says when it was computed with an input the system could not find where the model pointed (``soft``).
+UNVERIFIED_NOTE=('已经算出来了。unverified_inputs 里的输入，系统没能在你指的资料（或用户本轮原话）里找到同样写法的数：常见原因是换了单位或精度，'
+                 '或这个数来自没有编号的系统资料；input_receipts 的 closest_in_source 是那条资料里最接近的数。先对一下是不是抄错了。'
+                 '数没错就用这个结果，并在回答里用一句话说明它是按哪个数算的、那个数系统没能核对（他不一定看得到引用上的标注）；'
+                 '想让它可复核，就按资料里的写法重传那个输入，把换算写进 expression。')
+
 # Reasons whose receipt also names the nearest numbers the cited source does hold.
 _CLOSEST={'token_suffix_unrecognized','value_in_other_source','value_not_in_source'}
 
@@ -123,7 +131,7 @@ _CLOSEST={'token_suffix_unrecognized','value_in_other_source','value_not_in_sour
 def _declared_origin(ordinal,stated):
     if stated and ordinal is None:return 'user_stated'
     if ordinal is not None and not stated:return 'source_ordinal:%s'%ordinal
-    return 'invalid'
+    return 'none' if ordinal is None else 'invalid'       # none: no origin given (a number with no numbered source); invalid: both'
 
 
 def _closest(value,numbers):
@@ -157,35 +165,85 @@ def _source_reason(requested,value,ordinal,source,citations):
 
 def _receipt(item,ordinal,stated,value,reason,*,numbers=(),selected=None,suffix='',others=()):
     """One input's receipt, with the fixed keys the model and the record read."""
-    found=reason=='bound'
+    found=reason in ('bound','source_unverified')        # source_unverified: it binds, to a calculation that itself rests on an unverified input
     receipt={'name':item.get('name'),'requested_value':str(item.get('value')),'declared_origin':_declared_origin(ordinal,stated),
              'found':found,'selected_token':selected if found else None,'parsed_value':None if value is None else str(value),
              'reason':reason,'next_action':NEXT_ACTION[reason]}
     if reason=='token_suffix_unrecognized':receipt['next_action']=NEXT_ACTION[reason]%(ordinal,suffix)
-    elif reason in ('value_in_other_source','value_not_in_source'):receipt['next_action']=NEXT_ACTION[reason]%ordinal
+    elif reason in ('value_in_other_source','value_not_in_source','source_unverified'):receipt['next_action']=NEXT_ACTION[reason]%ordinal
     if reason in _CLOSEST:receipt['closest_in_source']=_closest(value,numbers)
     if reason=='value_in_other_source':receipt['other_ordinals']=list(others)[:5]
     return receipt
 
 
-def calculate(args, citations, user_text=''):
+def rests_on_unverified(citation):
+    """A calculation citation computed with an input the system did not find where the model pointed, or (down a chain) with the
+    result of one that was."""
+    calculation=_recorded(citation)
+    if calculation is None:return False
+    return bool(calculation.get('unverified_inputs')) or any(isinstance(i,dict) and i.get('origin')=='unverified' for i in calculation.get('inputs') or ())
+
+
+def _recorded(citation):
+    """The calculation a citation records: its ``calculation``, else its quote read back (a citation restored from history may carry
+    only the quote).  ``None`` for anything that is not a ``calculation`` citation."""
+    if not isinstance(citation,dict) or citation.get('source_type')!='calculation':return None
+    calculation=citation.get('calculation')
+    if not isinstance(calculation,dict):
+        import json
+        try:calculation=json.loads(str(citation.get('quote') or ''))
+        except ValueError:return None
+    return calculation if isinstance(calculation,dict) else None
+
+
+def verified_text(citation):
+    """What a checker may read of a calculation that rests on an unverified input: the values of its inputs that did bind, and nothing
+    else.  Not the unverified values, and not its result: neither is a figure a source states, and reading them as such would let a
+    number nobody checked pass every later check (a second calculation bound to this one, the after-answer reconciliation)."""
+    calculation=_recorded(citation) or {}
+    return ' '.join(str(i.get('value')) for i in calculation.get('inputs') or () if isinstance(i,dict) and i.get('origin')!='unverified')
+
+
+def soft_binding():
+    """11-29: an input the system cannot find in its cited source no longer refuses the calculation (``FINBOT_CALC_SOFT_BIND``, default on;
+    off is the refusal as before).  A stored calculation's replay stays strict whatever this says."""
+    return flag('FINBOT_CALC_SOFT_BIND',True)
+
+
+def calculate(args, citations, user_text='', *, soft=False):
     """``user_text`` is what the person typed (``Turn.user_stated_text``); an input marked ``user_stated`` must be
     one of its figures.  ``None`` is a replay of a stored calculation: its user-stated inputs were bound when
-    it was made and the person's words are no longer at hand, so they are taken as recorded."""
+    it was made and the person's words are no longer at hand, so they are taken as recorded.
+
+    ``soft`` (the tool's own call, 11-29): an input that binds to nothing (another unit or precision than the source writes, a number
+    from a system note without an ordinal, a wrong ordinal, no origin given) does not refuse the calculation.  It is computed with the
+    value as given; that input is recorded with ``origin: unverified`` (and what it was declared as), the result names such inputs in
+    ``unverified_inputs`` and carries their receipts, and they are not among ``parents``.  Checking is for telling the reader what was
+    checked, not for stopping an honest calculation: 12% of real calls were refused for a unit or a precision (11-29 audit).  Without
+    ``soft`` every input must bind, as before; a recorded ``unverified`` input replays as recorded, like a user-stated one."""
     from .evidence import citation_check_text
     expression=args['expression']
     if not isinstance(expression,str) or len(expression)>200:raise ValueError('invalid_calculation')
     indexed={c['ordinal']:c for c in citations};values={};parents=[];recorded=[]
     # FP7: with the receipts on, every input is judged and each unbound one gets its receipt; off, the first one
     # raises the bare code, as it always did.
-    judged=flag('FINBOT_FP7_INPUT_RECEIPTS',True);receipts=[]
+    judged=flag('FINBOT_FP7_INPUT_RECEIPTS',True) or soft;receipts=[];unverified=[];inherited=[]
+    def loose(item,ordinal,stated,value,receipt):
+        """An input that did not bind, kept as given (``soft``): computed with, recorded as unverified, never a parent."""
+        receipts.append(receipt);unverified.append(receipt)
+        values[item['name']]=value
+        recorded.append({'name':item['name'],'value':str(item['value']),'origin':'unverified','declared':_declared_origin(ordinal,stated)})
     for item in args['inputs']:
         name=item['name']
         ordinal=item.get('source_ordinal');stated=bool(item.get('user_stated'))
         source=indexed.get(ordinal)
+        # A name is one lowercase letter, used once: anything else is not a formula this can read, soft or not.
+        name_bad=not isinstance(name,str) or not re.fullmatch(r'[a-z]',name) or name in values
         # Exactly one origin per operand: a cited source, or the user's own words.
-        origin_bad=not re.fullmatch(r'[a-z]',name) or name in values or stated==(ordinal is not None)
-        if origin_bad or (not stated and not source):
+        origin_bad=name_bad or stated==(ordinal is not None)
+        # Recorded so when it was made: a replay (never the tool's own call) takes it as recorded.
+        replayed=not soft and item.get('origin')=='unverified' and ordinal is None and not stated
+        if (name_bad or not (soft or replayed)) and (origin_bad or (not stated and not source)):
             if not judged:raise ValueError('calculation_input_unbound')
             receipts.append(_receipt(item,ordinal,stated,None,'origin_invalid' if origin_bad else 'source_not_cited'));continue
         try:value=Decimal(item['value'])
@@ -193,23 +251,40 @@ def calculate(args, citations, user_text=''):
         if not value.is_finite():
             if not judged:raise ValueError('calculation_input_unbound')
             receipts.append(_receipt(item,ordinal,stated,value,'value_not_finite'));continue
+        if replayed:
+            values[name]=value;recorded.append({k:item[k] for k in ('name','value','origin','declared') if k in item});continue
+        if origin_bad or (not stated and not source):
+            # soft: no origin given (or both), or an ordinal this turn does not have
+            reason='source_not_cited' if not origin_bad else 'no_origin' if ordinal is None and not stated else 'origin_invalid'
+            loose(item,ordinal,stated,value,_receipt(item,ordinal,stated,value,reason));continue
         selected=None
         if stated:
             if user_text is not None and not matches_source(value,user_numbers(user_text)):
+                if soft:loose(item,ordinal,stated,value,_receipt(item,ordinal,stated,value,'value_not_in_user_words'));continue
                 if not judged:raise ValueError('calculation_input_unbound')
                 receipts.append(_receipt(item,ordinal,stated,value,'value_not_in_user_words'));continue
             recorded.append({**item,'origin':'user_stated'})
         else:
             numbers=source_numbers(citation_check_text(source))
+            tainted=rests_on_unverified(source)
+            if tainted:
+                # Its result may be computed with (that is what a chain is), and the next result then rests on the same unverified input.
+                try:numbers=numbers|{Decimal(str(_recorded(source).get('value')))}
+                except (InvalidOperation,TypeError,ValueError):pass
             if not matches_source(value,numbers):
                 if not judged:raise ValueError('calculation_input_unbound')
                 reason,detail=_source_reason(str(item.get('value')),value,ordinal,source,citations)
-                receipts.append(_receipt(item,ordinal,stated,value,reason,numbers=numbers,**detail));continue
+                receipt=_receipt(item,ordinal,stated,value,reason,numbers=numbers,**detail)
+                if soft:loose(item,ordinal,stated,value,receipt);continue
+                receipts.append(receipt);continue
             parents.append(ordinal);recorded.append(item)
             selected=_matched_token(value,numbers) if judged else None
+            if tainted:
+                values[name]=value;receipt=_receipt(item,ordinal,stated,value,'source_unverified',selected=selected)
+                receipts.append(receipt);inherited.append(receipt);continue
         values[name]=value
         if judged:receipts.append(_receipt(item,ordinal,stated,value,'bound',selected=selected))
-    if any(not receipt['found'] for receipt in receipts):raise CalculationUnbound(receipts)
+    if any(not receipt['found'] and not any(receipt is kept for kept in unverified) for receipt in receipts):raise CalculationUnbound(receipts)
     if not values or len(values)>8:raise ValueError('invalid_calculation')
     constants=[]
     def evaluate(node,env):
@@ -258,6 +333,11 @@ def calculate(args, citations, user_text=''):
     except (SyntaxError,ArithmeticError,RecursionError) as exc:raise ValueError('invalid_calculation') from exc
     result={'value':str(value),'expression':expression,'inputs':recorded,'parents':sorted(set(parents)),'derived':True}
     if constants:result['constants']=constants
+    if unverified or inherited:
+        # Named whichever way it came: an input that bound to nothing, or one bound to a calculation that rests on such an input.
+        result['unverified_inputs']=[r['name'] for r in receipts if any(r is kept for kept in unverified+inherited)]
+        result['input_receipts']=[{k:v for k,v in r.items() if k!='next_action' or r['reason']=='source_unverified'} for r in unverified+inherited]
+        result['note']=UNVERIFIED_NOTE
     return result
 
 

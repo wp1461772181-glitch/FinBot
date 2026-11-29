@@ -28,8 +28,10 @@ _VIA_NAMES = {"web": "网页", "telegram": "Telegram", "wechat": "微信"}
 _WEEKDAYS = "一二三四五六日"
 
 
-def scene_line(via: str | None, now=None) -> str:
-    """「此刻」: the Beijing time and the channel of this message, and what the channel shows."""
+def scene_line(via: str | None, now=None, extra=()) -> str:
+    """「此刻」: the Beijing time and the channel of this message, and what the channel shows; then ``extra`` (how long he has been away,
+    what it keeps to look at again), and last of all how to read his message.  That reading stays last, right before his words: what
+    stands nearest the question weighs most (11-28), and a block of kept to-dos after it had the model report them to a 「早啊」 (11-29)."""
     from datetime import datetime
     from zoneinfo import ZoneInfo
     at = (now or datetime.now(ZoneInfo("Asia/Shanghai"))).astimezone(ZoneInfo("Asia/Shanghai"))
@@ -39,7 +41,7 @@ def scene_line(via: str | None, now=None) -> str:
         shown = "那里只显示纯文字：像聊天那样用短句，不用 # 标题、表格和 ** 加粗。"
     else:
         shown = "网页能显示 Markdown，标题和表格只在真需要时用。"
-    return f"系统说明（此刻）：{when}。他是在{_VIA_NAMES[via]}上发来的这条消息，{shown}\n{READ_FIRST}"
+    return "\n".join([f"系统说明（此刻）：{when}。他是在{_VIA_NAMES[via]}上发来的这条消息，{shown}", *[e for e in extra if e], READ_FIRST])
 
 
 # 11-28 shadow (the 懂你 set): the identity at the top of the system text moved the judge's score from 5.7 to 5.75, the replies still

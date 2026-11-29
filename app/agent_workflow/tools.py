@@ -509,7 +509,8 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
             if name=='cancel_follow_up':
                 row=await asyncio.to_thread(follow_ups.cancel,context.owner_hash,args['follow_up_id'])
                 if row is None:return error('follow_up_not_found')
-                return result([{'status':'cancelled','id':row['id'],'what':row['what']}],'follow-ups')
+                # Not its text: an owner turn is not shown what the model wrote for a follow-up (follow_ups._line_text).
+                return result([{'status':'cancelled','id':row['id']}],'follow-ups')
             # Planned when it is written (a card may be pressed later): a price-only one may fire from 30 minutes after this.
             due,expires=follow_ups.plan(args.get('due'),args.get('until'),args.get('symbol'),args.get('price_below'),args.get('price_above'))
             row=await asyncio.to_thread(follow_ups.add,context.owner_hash,args['what'],due,symbol=args.get('symbol'),

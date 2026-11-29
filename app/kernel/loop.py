@@ -91,6 +91,7 @@ class _Run:
     start_tier: str = "low"            # where the turn began (``tiers.start_tier``); "gone up" means above it
     permission_mode: str | None = None
     typed_this_turn: str = ""
+    question_typed: bool = True        # False when the turn's question is the text of an option he pressed (the model wrote it)
     outside_in_prompt: bool = False    # outside text came in without a read (a latest-known block, a skill): see act._runs_at_once
     done_at_once: dict = field(default_factory=dict)          # what he sent while this turn ran (``question`` is what began it); never an earlier turn   # his permission mode, read once a turn by ``act`` (``app.permission_mode``)
     started: float = field(default_factory=time.monotonic)
@@ -463,6 +464,8 @@ async def _mint_card(run: _Run) -> str:
         run.pending = await asyncio.to_thread(consent.propose, context.identity_credential, context.conversation_id,
                                               [p.operation for p in proposals], _card_display(proposals), question=run.question, variants=variants,
                                               **({"options": proposals[0].options} if proposals[0].options is not None else {}))
+        # Whether ``original_question`` is what he typed (not an option's text he pressed): the turn after the press reads it back.
+        run.pending["question_typed"] = bool(run.question_typed)
     except consent.ConsentError as failure:
         reason = consent.failure_reason(str(getattr(failure, "code", None) or failure))
     except Exception:
@@ -661,7 +664,7 @@ async def _scene(run, context, owner: bool) -> str | None:
     from ..agent_workflow.fp_flags import flag
     if not flag("FINBOT_KERNEL_SCENE", True):
         return None
-    parts = [prompt.scene_line(getattr(context, "via", None))]
+    parts = []
     if owner:
         try:
             since = await asyncio.to_thread(_since_last, getattr(context, "owner_hash", ""), getattr(context, "conversation_id", ""), run.turn_id)
@@ -673,7 +676,7 @@ async def _scene(run, context, owner: bool) -> str | None:
         kept = await asyncio.to_thread(follow_ups.open_lines, getattr(context, "owner_hash", ""))
         if kept:
             parts.append(kept)
-    return "\n".join(parts)
+    return prompt.scene_line(getattr(context, "via", None), extra=parts)
 
 
 GAP_HOURS = 6
@@ -783,6 +786,7 @@ async def _run_turn(question: str, context, emit, messages: list[dict] | None = 
                 # An ordinary turn whose question is the option's text.  The model wrote that text, perhaps from a page it
                 # had read: like the turn after a write press, nothing runs at once in it.
                 question = run.question = settled.reply
+                run.question_typed = False
                 run.read_results = 1
             else:
                 run.audit["write_request_id"] = pressed.request_id
@@ -790,6 +794,9 @@ async def _run_turn(question: str, context, emit, messages: list[dict] | None = 
                 run.read_results = 1     # execution results are in front of the model: nothing it asks for now runs at once
                 # From here on the user's words are the card's original question, never the button's value.
                 run.question = (state.get("pending_request") or {}).get("original_question") or ""
+                # ...and they are his typed words only if the card says so (a card made in a turn whose question was an option's text
+                # carries that text; a card from before this was recorded says nothing: not typed).
+                run.question_typed = (state.get("pending_request") or {}).get("question_typed") is True
             # The button's raw value is not the user's message, whichever card it was on.
             history = [m for m in history if not (m.get("role") == "user" and m.get("content") == raw)]
         started = getattr(context, "active_skill", None)
