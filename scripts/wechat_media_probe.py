@@ -113,7 +113,7 @@ async def send(http, state: dict, path: Path, kind: str, caption: str | None = N
     report["upload"] = f"http {uploaded.status_code}" + ("" if param else ", no x-encrypted-param")
     if uploaded.status_code != 200 or not param:
         return report
-    media = {"encrypt_query_param": param, "aes_key": base64.b64encode(key).decode(), "encrypt_type": 1}
+    media = {"encrypt_query_param": param, "aes_key": wx.outbound_key(key), "encrypt_type": 1}
     cipher_size = padded_size(len(content))
     item = ({"type": 2, "image_item": {"media": media, "mid_size": cipher_size}} if kind == "image" else
             {"type": 4, "file_item": {"media": media, "file_name": path.name, "len": str(len(content))}})

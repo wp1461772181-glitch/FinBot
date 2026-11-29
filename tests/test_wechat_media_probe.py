@@ -65,6 +65,7 @@ def test_a_file_is_uploaded_encrypted_and_sent_as_a_file_item(tmp_path):
     assert upload_url.startswith(probe.CDN_BASE + "/upload?encrypted_query_param=UP&filekey=") and probe.decrypt(sealed, bytes.fromhex(asked["aeskey"])) == path.read_bytes()
     sent = http.posts[3][1]["msg"]
     item = sent["item_list"][0]
+    assert base64.b64decode(item["file_item"]["media"]["aes_key"]) == asked["aeskey"].encode()      # the plugin's form: base64 of the hex text
     assert sent["context_token"] == "ctx" and item["type"] == 4 and item["file_item"]["file_name"] == "笔记.md" and item["file_item"]["media"]["encrypt_query_param"] == "DOWN"
 
 
