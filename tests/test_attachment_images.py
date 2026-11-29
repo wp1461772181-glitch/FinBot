@@ -97,7 +97,7 @@ def test_a_picture_too_large_for_the_model_apis_is_refused_in_words(store, monke
     assert not any((store).iterdir()) if store.exists() else True
 
 
-def _picture_turn(env, store, steps, *, sees=None, monkeypatch, question="这张图里营收多少？"):
+def _picture_turn(env, store, steps, *, sees=None, monkeypatch, question="这张图里营收多少？", earlier=False):
     from app import agent_model_catalog
     from app.kernel import loop, toolrun
     monkeypatch.setattr(agent_model_catalog, "sees_images", lambda provider, model: sees)
@@ -112,7 +112,7 @@ def _picture_turn(env, store, steps, *, sees=None, monkeypatch, question="这张
     monkeypatch.setattr(workflow_tools, "invoke", invoke)
     conversation, turn = str(uuid.uuid4()), str(uuid.uuid4())
     made = attachments.store(OWNER, "财报截图.png", png(800, 600))
-    attachments.bind(OWNER, [made["id"]], conversation, turn)
+    attachments.bind(OWNER, [made["id"]], conversation, str(uuid.uuid4()) if earlier else turn)
     fake = script(env, steps)
     events = []
 
@@ -144,14 +144,25 @@ def test_a_model_that_cannot_see_is_never_sent_the_picture_and_is_told_which_can
 
 def test_read_attachment_shows_a_picture_again_after_the_steps_results(env, store, monkeypatch):
     steps = [step(calls=[call("c1", "read_attachment", {"attachment": "财报截图.png"})]), step(text="再看了一次 [2]")]
-    fake, result, made, _ = _picture_turn(env, store, steps, sees=None, monkeypatch=monkeypatch, question="再看一下那张图")
+    fake, result, made, _ = _picture_turn(env, store, steps, sees=None, monkeypatch=monkeypatch, question="再看一下那张图", earlier=True)
+    assert not any(isinstance(m.get("content"), list) for m in fake.calls[0]["messages"])      # sent in an earlier turn: not carried
     second = fake.calls[1]["messages"]
     tool_at = max(i for i, m in enumerate(second) if m.get("role") == "tool")
     again = second[tool_at + 1]
     assert again["role"] == "user" and "不是他的新消息" in again["content"][0]["text"] and again["content"][1]["type"] == "image_url"
     told = json.loads(second[tool_at]["content"])
     assert told["data"][0]["image"] is True and "未逐字核对" in told["data"][0]["title"]
-    assert result["audit"]["images"] == 2        # the one sent with the message and the one read again
+    assert result["audit"]["images"] == 1
+
+
+def test_a_picture_already_attached_this_turn_is_not_sent_twice(env, store, monkeypatch):
+    steps = [step(calls=[call("c1", "read_attachment", {"attachment": "财报截图.png"})]), step(text="好 [1]")]
+    fake, result, made, _ = _picture_turn(env, store, steps, sees=True, monkeypatch=monkeypatch)
+    from app.kernel import images
+    second = fake.calls[1]["messages"]
+    assert images.count(second) == 1 and result["audit"]["images"] == 1
+    tool = next(m for m in second if m.get("role") == "tool")
+    assert "已经附在前面" in json.loads(tool["content"])["data"][0]["note"]
 
 
 def test_a_backup_that_cannot_see_gets_the_messages_without_the_pictures():
@@ -161,6 +172,8 @@ def test_a_backup_that_cannot_see_gets_the_messages_without_the_pictures():
     assert images.count(messages) == 1
     stripped = images.strip(messages)
     assert images.count(stripped) == 0 and stripped[0] == messages[0] and images.STRIPPED in stripped[1]["content"] and "[1] a.png" in stripped[1]["content"]
+    from app.kernel import act
+    assert stripped[1]["content"].startswith(act.SYSTEM_NOTE_PREFIX)        # never read as his words
 
 
 def test_the_native_anthropic_channel_turns_a_picture_into_an_image_block():
@@ -231,10 +244,10 @@ def test_a_model_that_sees_but_whose_api_refuses_the_pictures_is_told_the_pictur
     from app.agent_chat_provider import ProviderFailure
     from app.kernel import images
     too_big = ProviderFailure("provider_error", stage="decision", provider_status=413)
-    # A 413 reads as a plain provider error, which the call tries once more on its own; the pictures go only after that second refusal.
-    fake, result, made, _ = _picture_turn(env, store, [too_big, too_big, step(text="图片没能看到。")], sees=True, monkeypatch=monkeypatch)
-    assert len(fake.calls) == 3 and images.count(fake.calls[1]["messages"]) == 1
-    again = fake.calls[2]["messages"]
+    # A 413 would be retried as a plain provider error; with pictures in the request it is not sent again as it was.
+    fake, result, made, _ = _picture_turn(env, store, [too_big, step(text="图片没能看到。")], sees=True, monkeypatch=monkeypatch)
+    assert len(fake.calls) == 2
+    again = fake.calls[1]["messages"]
     assert not any(isinstance(m.get("content"), list) for m in again)
     assert any(m.get("role") == "system" and m["content"] == images.REJECTED for m in again) and result["answer"] == "图片没能看到。"
 
@@ -244,11 +257,57 @@ def test_a_picture_citation_is_marked_as_a_picture(env, store, monkeypatch):
     assert result["citations"][0]["image"] is True
 
 
-def test_the_scene_says_a_picture_sent_now_is_already_attached(store):
+def test_the_scene_lists_a_picture_sent_now_without_claiming_it_is_attached(store):
     conversation, turn = uuid.uuid4(), uuid.uuid4()
     made = attachments.store(OWNER, "a.png", png())
     text = attachments.store(OWNER, "b.txt", "营收 1".encode())
     attachments.bind(OWNER, [made["id"], text["id"]], conversation, turn)
     lines = attachments.scene_lines(OWNER, conversation, turn)
-    assert "a.png（图片，" in lines and "已附在他的话后面，直接看，不用再读" in lines.split("a.png")[1].split("\n")[0]
-    assert "不用再读" not in lines.split("b.txt")[1]
+    assert "a.png（图片，" in lines and "不用再读" not in lines          # only where the picture really is (LEAD) is it said to be attached
+    from app.kernel import images
+    assert "直接看，不用再用 read_attachment 读" in images.LEAD
+
+
+
+def test_a_refusal_after_the_model_already_took_pictures_this_turn_is_not_about_the_pictures():
+    from types import SimpleNamespace
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    picture = {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}
+    run = SimpleNamespace(messages=[picture], model=SimpleNamespace(provider="openrouter", model="m", label="m"), audit={})
+    images.took(run)
+    too_long = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
+    assert images.refusal_of_pictures(run, too_long) is False
+    fresh = SimpleNamespace(messages=[picture], model=SimpleNamespace(provider="openrouter", model="m", label="m"), audit={})
+    protocol = ProviderFailure("provider_protocol_incompatible", stage="decision", provider_status=400)
+    assert images.refusal_of_pictures(fresh, protocol) is False and images.refusal_of_pictures(fresh, too_long) is True
+
+
+def test_when_the_step_fails_without_the_pictures_too_they_are_put_back(monkeypatch):
+    from types import SimpleNamespace
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    picture = {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}
+    run = SimpleNamespace(messages=[{"role": "user", "content": "问"}, picture], model=SimpleNamespace(provider="x", model="y", label="x/y"), audit={})
+    monkeypatch.setattr("app.agent_model_catalog.seeing_models", lambda: [])
+    refusal = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
+    assert asyncio.run(images.refused(run, refusal)) is True and images.count(run.messages) == 0 and run._sees[1] is False
+    assert images.restore(run) is True and images.count(run.messages) == 1 and run._sees[1] is None and run.images_off is False
+    assert images.restore(run) is False
+
+
+def test_a_picture_sent_while_the_turn_works_reaches_the_model_after_his_words(store, monkeypatch):
+    from types import SimpleNamespace
+    from app.kernel import images
+    monkeypatch.setattr("app.agent_model_catalog.sees_images", lambda provider, model: True)
+    conversation, turn = uuid.uuid4(), str(uuid.uuid4())
+    picture = attachments.store(OWNER, "后来发的.png", png())
+    note = attachments.store(OWNER, "说明.txt", "补充".encode())
+    attachments.bind(OWNER, [picture["id"], note["id"]], conversation, turn)
+    run = SimpleNamespace(context=SimpleNamespace(owner_hash=OWNER, conversation_id=str(conversation)), turn_id=str(uuid.uuid4()),
+                          model=SimpleNamespace(provider="openrouter", model="m", label="m"), messages=[{"role": "user", "content": "还有这张"}],
+                          citations=[], audit={})
+    asyncio.run(images.attach_interjected(run, turn))
+    assert run.messages[1]["role"] == "system" and "说明.txt" in run.messages[1]["content"]
+    assert images.count(run.messages) == 1 and "[1] 后来发的.png" in run.messages[2]["content"][0]["text"]
+    assert run.outside_in_prompt is True and run.read_results == 1

@@ -231,8 +231,8 @@ async def _model_step(run: _Run, tool_schemas: list[dict], *, tier: str | None =
         try:
             return await _call_model(run, tool_schemas, tier=tier, quiet=quiet)
         except Exception as failure:
-            if await images.refused(run, failure):
-                continue        # a model nothing said could see refused the pictures: the same step again, without them (it is told)
+            # The step failed even without the pictures ``_call_model`` took out: they were not the cause, and the backup gets them back.
+            images.restore(run)
             if run.fallback_used:
                 run.audit["fallback"]["failed"] = True
                 logger.warning("kernel backup model failed too: model=%s reason=%s", run.fallback_used, _failure_code(failure))
@@ -290,7 +290,8 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
 
     run.sent_text = False
     run.step_text = ""
-    for attempt in (0, 1):
+    attempt, pictures_out = 0, False
+    while True:
         began = time.monotonic()
         try:
             # The ledger: this attempt is a row of its own, under the catalog name of the model that is answering (the backup's, once switched).
@@ -315,6 +316,10 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
                 await run.emit({"event": "answer_reset"})
                 run.sent_text = False
                 run.step_text = ""
+            if not pictures_out and await images.refused(run, failure):
+                # The API refused a request with pictures: the same call once more without them (the model is told), not counted as a retry.
+                pictures_out = True
+                continue
             retryable = (isinstance(failure, provider.ProviderFailure) and failure.retryable) or getattr(failure, "detail", None) in RETRYABLE_DETAILS
             if attempt or not retryable:
                 raise
@@ -330,10 +335,12 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
                 tier = "high"
                 run.audit["deep_step_down"] = run.audit.get("deep_step_down", 0) + 1
             await asyncio.sleep(RETRY_WAIT_SECONDS)
+            attempt += 1
             continue
         run.audit["model_calls"] += 1
         run.audit["decision_steps"] += 1
         _add_usage(run, data, began, tier)
+        images.took(run)
         return message
 
 
@@ -567,6 +574,7 @@ async def _intake(run: _Run) -> None:
         message.shown = True
         message.withdraws = tuple(id(p) for p in run.proposals)
         run.messages.append({"role": "user", "content": prompt.neutralise(message.text)})
+        await images.attach_interjected(run, message.turn_id)      # its pictures after its words; its other files listed
     run.messages.append({"role": "system", "content": prompt.interjection_note([m.id[:inboxes.SHORT_ID] for m in fresh], paused=run.cut)})
     run.cut = False
     run.user_text += "\n" + "\n".join(m.text for m in fresh)      # his figures may be bound by ``calculate`` like any he typed

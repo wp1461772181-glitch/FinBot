@@ -16,6 +16,8 @@ export type CatalogModel = { name: string; display_name: string; provider: strin
   key_hint?: string; is_default: boolean; migrated: boolean;
   /** From the provider's model list (OpenRouter only).  Absent means unknown; supported_efforts null means every tier. */
   supported_efforts?: string[] | null; reasoning_supported?: boolean;
+  /** Whether it takes pictures (files plan step 4): OpenRouter's listing, every Claude model; null or absent when nothing says. */
+  sees_images?: boolean | null;
   /** Optional prices in USD per million tokens (null: not set). */
   price_input?: number | null; price_output?: number | null; price_cache_read?: number | null; price_cache_write?: number | null };
 export type ModelCatalog = { models: CatalogModel[]; default: string | null; config_file: { present: boolean; problems: string[] } };

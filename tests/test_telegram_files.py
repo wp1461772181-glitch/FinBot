@@ -279,3 +279,10 @@ def test_the_ruler_asks_through_the_bridge_with_telegram_stood_in(monkeypatch, t
     assert calls[1][2]["attachments"] == ["att-1"] and calls[1][2]["via"] == "telegram" and calls[1][2]["message"] == bridge.FILE_ONLY_TEXT
     assert calls[2] == ("download", "http://127.0.0.1:9031/agent-chat/attachments/m1")
     assert sent[0] == ("message", "做好了") and sent[1][0] == "document" and (tmp_path / "out" / "持仓.xlsx").read_bytes() == b"PK made"
+
+
+def test_a_photo_the_api_takes_goes_with_the_message(monkeypatch):
+    sent, asked = _wire(monkeypatch)
+    photo = [{"file_id": "small", "width": 90, "height": 60, "file_size": 1000}, {"file_id": "big", "width": 1280, "height": 853, "file_size": 90_000}]
+    _handle(_Client(), _message(photo=photo, caption="这张截图里营收多少"))
+    assert asked == [{"bot_id": "b-default", "text": "这张截图里营收多少", "attachments": ["att-photo-55.jpg"]}] and sent[-1].endswith("看过了")

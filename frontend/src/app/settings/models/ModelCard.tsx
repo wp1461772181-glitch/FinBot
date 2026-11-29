@@ -21,6 +21,8 @@ export function ModelCard({ model, busy, onEdit, onDefault, onDelete }: { model:
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <h3 className="min-w-0 text-body font-medium text-ink [overflow-wrap:anywhere]">{model.display_name || model.name}</h3>
       {model.is_default && <span data-testid="model-default-mark"><StatusBadge kind="neutral" className="h-5">{t("默认")}</StatusBadge></span>}
+      {model.sees_images === true && <span data-testid="model-sees-images"><StatusBadge kind="neutral" className="h-5">{t("能看图")}</StatusBadge></span>}
+      {model.sees_images === false && <span data-testid="model-sees-images" data-sees="false"><StatusBadge kind="neutral" className="h-5">{t("看不了图")}</StatusBadge></span>}
     </div>
     <p className="m-0 text-small text-ink-2 [overflow-wrap:anywhere]">{t(CATALOG.find((x) => x.provider === model.provider)?.label ?? model.provider)} · <span className="font-mono">{model.model}</span></p>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
