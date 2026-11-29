@@ -169,6 +169,9 @@ class FilingArgs(SymbolArgs):
     financial_only: bool = False
     latest: bool = False
     limit: int = Field(default=5, ge=1, le=10)
+    # 11-29: read on through one filing's saved text, or jump to a chapter (the default excerpt is 12 KB the code picks).
+    offset: int | None = Field(default=None, ge=0, le=20_000_000, description="Read ONE filing's saved text from this character on, a page (about 24,000 characters) at a time: 0 is the beginning; the result's next_offset is where to read on. Pick the filing with source_id, accession_number or latest.")
+    section: str | None = Field(default=None, min_length=1, max_length=80, description='Read ONE filing from this chapter on: an item number ("Item 1", "Item 1A", "Item 7") or words of its heading ("Risk Factors"). The result lists the chapters it found (sections) with their offsets.')
 class FAQArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     keyword: str = Field(min_length=1, max_length=80)
@@ -484,15 +487,18 @@ async def search_material_analysis(symbol: str, keyword: str, source_id: str | N
 @tool(args_schema=FilingArgs)
 async def query_sec_filings(symbol: str, form: str | None = None, accession_number: str | None = None,
                             source_id: str | None = None, filed_year: int | None = None,
-                            financial_only: bool = False, latest: bool = False, limit: int = 5) -> dict:
-    """Read saved SEC filing inventory without contacting SEC."""
+                            financial_only: bool = False, latest: bool = False, limit: int = 5,
+                            offset: int | None = None, section: str | None = None) -> dict:
+    """Read saved SEC filings (no request to SEC). Each row's excerpt is about 12,000 characters the system picks (the financial statements when it finds them) of saved_characters in all. To read the rest of ONE filing, pass offset (0 is the beginning; then the result's next_offset) or section ("Item 1", "Item 1A", "Risk Factors"): a page of about 24,000 characters comes back with the chapters found in the filing and their offsets."""
+    page = (offset, section) if offset is not None or section else None
     if flag('FINBOT_SW1_READ_WIDEN', True):
-        return await _sec_filings_widened(symbol, form, accession_number, source_id, filed_year, financial_only, latest, limit)
-    return await _sec_filings_read(symbol, form, accession_number, source_id, filed_year, financial_only, latest, limit)
+        return await _sec_filings_widened(symbol, form, accession_number, source_id, filed_year, financial_only, latest, limit, page=page)
+    return await _sec_filings_read(symbol, form, accession_number, source_id, filed_year, financial_only, latest, limit, page=page)
 
 async def _sec_filings_read(symbol: str, form: str | None, accession_number: str | None, source_id: str | None,
-                            filed_year: int | None, financial_only: bool, latest: bool, limit: int) -> dict:
-    """The saved-inventory read itself, unchanged; the widened path calls it once or twice."""
+                            filed_year: int | None, financial_only: bool, latest: bool, limit: int, *, page=None) -> dict:
+    """The saved-inventory read itself; the widened path calls it once or twice.  ``page``: (offset, section) of a paged read of one filing."""
+    if page is not None:limit=1
     from .knowledge.runtime import current_research_context
     context=current_research_context()
     cutoff=context.cutoff if context and context.cutoff else datetime.now(UTC)
@@ -524,6 +530,7 @@ async def _sec_filings_read(symbol: str, form: str | None, accession_number: str
         else:
             row["saved_text"] = "full_document" if full else "frozen_80k_preview"
         row["saved_characters"]=body_length
+        if page is not None:row["_body"]=full or row.get("content_excerpt") or ""
         for key in ("content_excerpt","content_excerpt_sha256","content_text","content_text_sha256","content_length"): row.pop(key,None)
     rows=[row for row in rows if row.get('body_hash_valid')]
     if limit == 1 and rows:
@@ -532,6 +539,8 @@ async def _sec_filings_read(symbol: str, form: str | None, accession_number: str
                                  year=filed_year, financial_only=financial_only)
         rows = [selected] if selected else []
     rows = rows[:limit]
+    if page is not None:
+        for row in rows:row.update(filing_page(row.pop("_body",""),*page))
     for row in rows: row["index_status"] = await _index_state(str(row["id"]))
     return {"ok":True,"data":[{k:_json(v) for k,v in r.items()} for r in rows],"source":"sec_filing_inventory (saved inventory)","as_of":_json(rows[0]["observed_at"]) if rows else None,
             "error_code":"no_source" if not rows else None}
@@ -761,17 +770,17 @@ if flag('FINBOT_RELEASE_FIGURES', True) and flag('FINBOT_SW1_READ_WIDEN', True):
     # Read at import, like the schema it documents (and only on the path that reads the releases).
     query_financials.description=query_financials.description+RELEASE_FIGURES_NOTE
 
-async def _sec_filings_widened(symbol,form,accession_number,source_id,filed_year,financial_only,latest,limit) -> dict:
+async def _sec_filings_widened(symbol,form,accession_number,source_id,filed_year,financial_only,latest,limit,*,page=None) -> dict:
     """SW1 item 1 for filing text: a form filter that hides every filing is widened once; the receipt lists the filings
     held back by the form or financial_only filter that are newer than what was returned."""
     from .agent_workflow.filing_coverage import LIST_LIMIT,day,filing_key,library_summary,coverage_receipt
     context=current_research_context()
     cutoff=context.cutoff if context and context.cutoff else datetime.now(UTC)
-    result=await _sec_filings_read(symbol,form,accession_number,source_id,filed_year,financial_only,latest,limit)
+    result=await _sec_filings_read(symbol,form,accession_number,source_id,filed_year,financial_only,latest,limit,page=page)
     rows=result.get("data") or []
     widened=[]
     if form and not rows and result.get("ok"):
-        retry=await _sec_filings_read(symbol,None,accession_number,source_id,filed_year,financial_only,latest,limit)
+        retry=await _sec_filings_read(symbol,None,accession_number,source_id,filed_year,financial_only,latest,limit,page=page)
         if retry.get("data"):
             result=retry;rows=retry["data"]
             for row in rows:
@@ -865,6 +874,70 @@ def _legacy_substantive_excerpt(body: str, limit: int=3000) -> str:
     item=_ITEM.search(text)
     start=statement.start() if statement else item.start() if item else 0
     return _clip(text[start:],limit)
+
+FILING_PAGE_BYTES = 24_000
+FILING_SECTIONS_MAX = 40
+TOC_GAP = 400       # a heading followed by another within this many characters is a line of the table of contents, not a chapter
+_SECTION=re.compile(r"(?im)^[ \t]*item[ \t]+(\d{1,2}(?:\.\d{2})?[A-C]?)\b[ \t.:\u2014\u2013-]*([^\n]{0,90})")
+
+
+def filing_sections(body: str) -> list[dict]:
+    """The chapters of a saved filing as its ``Item N`` headings give them: ``[{"item", "title", "offset"}]`` in order.  A heading
+    listed in the table of contents is passed over for the chapter itself (the one with text after it)."""
+    found=[(m.start(),m.group(1).upper(),m.group(2).strip()) for m in _SECTION.finditer(body or "")]
+    best={}
+    for index,(start,item,title) in enumerate(found):
+        following=found[index+1][0] if index+1<len(found) else len(body)
+        chapter=following-start>TOC_GAP
+        if item not in best or (chapter and not best[item][3]):best[item]=(start,item,title,chapter)
+    return [{"item":item,"title":title[:90],"offset":start} for start,item,title,_chapter in sorted(best.values())][:FILING_SECTIONS_MAX]
+
+
+def _section_start(body: str, section: str, sections: list[dict]) -> int | None:
+    """Where the chapter the model named begins: by item number ("Item 1A", "1A"), else by words of a heading, else by a short line
+    of the text that holds those words."""
+    wanted=" ".join(str(section or "").split())
+    number=re.fullmatch(r"(?i)(?:item\s*)?(\d{1,2}(?:\.\d{2})?[A-C]?)\.?",wanted)
+    if number:
+        return next((s["offset"] for s in sections if s["item"]==number.group(1).upper()),None)
+    lowered=wanted.casefold()
+    by_title=next((s["offset"] for s in sections if lowered in s["title"].casefold()),None)
+    if by_title is not None:return by_title
+    for match in re.finditer(re.escape(wanted),body,re.I):
+        line_start=body.rfind("\n",0,match.start())+1
+        line_end=body.find("\n",match.end());line_end=len(body) if line_end<0 else line_end
+        if line_end-line_start<=120:return line_start          # a heading is a short line
+    return None
+
+
+def filing_page(body: str, offset: int | None, section: str | None) -> dict:
+    """One page of a saved filing for the reading tool: what replaces the row's excerpt, where it is in the body and how to read on.
+    A chapter that is not found reads from the beginning and says so (``section_found: false``), with the chapters that were found."""
+    body=body or "";sections=filing_sections(body);found=None
+    if offset is not None:start=min(int(offset),len(body))
+    else:
+        located=_section_start(body,section,sections)
+        found=located is not None;start=located or 0
+    text=_clip(body[start:],FILING_PAGE_BYTES)
+    end=start+len(text)
+    page={"excerpt":text,"offset":start,"body_offset":start,"chars_total":len(body),"next_offset":end if end<len(body) else None,
+          "complete":end>=len(body),"excerpt_coverage":"complete_saved_body" if start==0 and end>=len(body) else "page",
+          "sections":sections,"note":f"这是已保存正文的第 {start+1}–{end} 字，共 {len(body)} 字。"+("" if end>=len(body) else f"接着读传 offset={end}；")+"sections 是这份申报里找到的章节和各自的 offset。"}
+    if found is not None:page["section_found"]=found
+    if found is False:page["note"]="没找到这一章，下面从头开始。"+page["note"]
+    return page
+
+
+def filing_page_holds(record, offset, quote) -> bool:
+    """A citation made from a paged read (``body_offset``) is live while the filing's saved body still holds its quote at that place."""
+    def field(name):
+        return record.get(name) if isinstance(record, dict) else getattr(record, name, None)
+    full=field("content_text") or ""
+    body=full or field("content_excerpt") or ""
+    digest=field("content_text_sha256") if full else field("content_excerpt_sha256")
+    if not body or not digest or hashlib.sha256(body.encode()).hexdigest()!=digest:return False
+    return type(offset) is int and offset>=0 and isinstance(quote,str) and bool(quote) and body[offset:offset+len(quote)]==quote
+
 
 def _safe_source_url(value: str | None) -> str | None:
     if not value:return None

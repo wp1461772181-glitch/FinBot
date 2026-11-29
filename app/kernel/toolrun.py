@@ -188,15 +188,21 @@ def number_attached(run, text: str, rows: list[dict]) -> str:
     return _MARK.sub(number, "\n".join(kept))
 
 
+UNVERIFIED_TITLE = "计算（有输入未核对）"      # the reader sees it on the citation: computed with a number the system did not find in its source
+
+
 def _calculate(run, name: str, args: dict) -> dict:
     """``calculate`` / ``calculate_formula`` run in-process; a result is registered as a ``calculation`` citation."""
     try:
         if name == "calculate":
-            from ..agent_workflow.calculation import calculate
-            value = calculate(args, run.citations, run.user_text)
+            from ..agent_workflow.calculation import calculate, soft_binding
+            value = calculate(args, run.citations, run.user_text, soft=soft_binding())
+            # What the citation keeps (and a later replay reads) is the calculation itself; the receipts and the note are for this step.
+            kept = {k: v for k, v in value.items() if k not in ("input_receipts", "note")}
             ordinal = len(run.citations) + 1
-            run.citations.append({"ordinal": ordinal, "source_type": "calculation", "derived": True, "title": "可复核计算",
-                                  "quote": json.dumps(value, ensure_ascii=False), "calculation": value})
+            title = UNVERIFIED_TITLE if value.get("unverified_inputs") else "可复核计算"
+            run.citations.append({"ordinal": ordinal, "source_type": "calculation", "derived": True, "title": title,
+                                  "quote": json.dumps(kept, ensure_ascii=False), "calculation": kept})
             source_authority.rank(run.citations)
             return {"ok": True, "data": [{**value, "citation": f"[{ordinal}]"}]}
         from ..agent_workflow.formula_replay import execute_calculate_formula

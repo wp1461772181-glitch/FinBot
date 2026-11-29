@@ -1134,10 +1134,12 @@ def _direct_after_reads(run, prepared: Prepared) -> bool:
     operation = prepared.operation
     if operation["name"] in OFFICIAL_FETCH:
         return True          # official material a page cannot choose; nothing of his changes
-    if operation["name"] == "cancel_follow_up":
-        return True          # dropping one of its own promises: nothing of his changes
-    # ``follow_up`` is not here: after outside material a new one waits on the card (11-28 security review), as its words come back every
-    # turn and to the duty turn later.
+    if operation["name"] in ("follow_up", "cancel_follow_up"):
+        # Its own promise to look again, or dropping one: nothing of his changes.  11-29: a new one no longer waits on a card after
+        # outside material (he mentions a company and nearly every turn carries a 「系统最新掌握」 block, so nearly every promise
+        # waited).  What it can do later is bounded: its words (200 characters, its own) are shown as labelled data, and the turn it
+        # wakes has reads and ``decide`` only, no ``act``, and may send him one message a day.
+        return True
     if operation["name"] == "report_missed":
         # 11-28 shadow: it looked up the filing first, then the record waited on a card for him to press.  The record holds his own words,
         # taken by the code from his message, and changes nothing else: a page it read cannot put words in his mouth.
@@ -1210,13 +1212,11 @@ async def _runs_at_once(run, prepared: Prepared, go_ahead) -> bool:
     * a card that asks him to pick (a revision's materials) always waits;
     * a deletion always waits (it cannot be undone), in every mode and whatever he said;
     * once outside material has been read this turn, only what such material cannot abuse runs at once (a guess, a missed-alert note,
-      fetching official material), in every mode;
+      its own promise to look again, fetching official material), in every mode;
     * ``ask``: everything waits; ``default``: tier 1 runs; ``full``, or his own 「直接做」 this turn (``go_ahead``): tier 2 and 3 run too,
       unless outside text came in without a read (a 「系统最新掌握」 block, a skill's text): then only tier 1 does."""
     if prepared.options is not None or _always_card(prepared.operation):
         return False
-    if prepared.operation.get("name") == "follow_up" and getattr(run, "outside_in_prompt", False):
-        return False         # its words come back every turn and to the duty turn: after outside text of any kind it waits on the card
     if run.read_results:
         return _direct_after_reads(run, prepared) and await _mode(run) != "ask"
     mode = await _mode(run)

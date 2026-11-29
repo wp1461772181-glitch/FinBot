@@ -116,12 +116,15 @@ def test_the_kernel_refuses_a_follow_up_too_soon_and_says_why(monkeypatch):
     assert not isinstance(out, act.Prepared) and out["error_code"] == "due_too_soon" and "30 分钟" in out["hint"]
 
 
-def test_after_outside_material_a_new_follow_up_waits_on_the_card_and_a_cancel_does_not():
+def test_after_outside_material_its_own_promise_and_dropping_one_still_run_at_once():
+    """11-29: a promise to look again changes nothing of his and wakes a turn with no ``act``; it no longer waits on a card after a read."""
     from app.kernel import act
     made = act.Prepared(operation={"name": "follow_up", "arguments": {}}, display={}, tier=1)
     dropped = act.Prepared(operation={"name": "cancel_follow_up", "arguments": {}}, display={}, tier=1)
-    assert act._direct_after_reads(None, made) is False and act._direct_after_reads(None, dropped) is True
+    assert act._direct_after_reads(None, made) is True and act._direct_after_reads(None, dropped) is True
     assert act.tier_of("follow_up") == act.tier_of("cancel_follow_up") == 1
+    from app.kernel import loop
+    assert "act" not in [s["function"]["name"] for s in loop._wake_schemas(__import__("tests.test_kernel_loop", fromlist=["make_context"]).make_context())]
 
 
 def test_the_system_text_says_when_to_keep_a_promise_and_the_wake_how_to_keep_it():
@@ -184,7 +187,7 @@ def test_a_decision_stands_and_a_failed_wake_does_not_use_up_the_day(table, monk
         assert row.status == "fired" and row.outcome == "record" and row.attempts == 2
 
 
-def test_a_follow_up_waits_after_a_latest_known_block_and_its_wake_knows_no_alert_went_out(monkeypatch):
+def test_a_follow_up_runs_at_once_after_a_latest_known_block_or_a_read_unless_he_set_ask_and_its_wake_knows_no_alert_went_out(monkeypatch):
     import asyncio as _asyncio
     from types import SimpleNamespace
     from app.kernel import act, wake
@@ -192,9 +195,13 @@ def test_a_follow_up_waits_after_a_latest_known_block_and_its_wake_knows_no_aler
     monkeypatch.setattr(permission_mode, "get", lambda owner: "default")
     run = SimpleNamespace(read_results=0, outside_in_prompt=True, permission_mode="default", context=SimpleNamespace(owner_hash="o"))
     prepared = act.Prepared(operation={"name": "follow_up", "arguments": {}}, display={}, tier=1)
-    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is False
-    run.outside_in_prompt = False
-    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is True
+    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is True          # a 「系统最新掌握」 block was in the turn
+    run.read_results = 3
+    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is True          # and after reads
+    monkeypatch.setattr(permission_mode, "get", lambda owner: "ask")
+    run.permission_mode = "ask"
+    assert _asyncio.run(act._runs_at_once(run, prepared, None)) is False         # his 「每步都问」 still holds
+    monkeypatch.setattr(permission_mode, "get", lambda owner: "default")
     monkeypatch.setattr(wake.duty_log, "recent", lambda *a, **k: [])
     monkeypatch.setattr(wake.alert_feedback, "recent", lambda *a, **k: [])
     relation, *_ = wake._facts("o" * 64, {"alert_id": 1, "symbol": "—", "kind": "follow_up", "text": "【跟进】看一眼"})
@@ -206,7 +213,7 @@ def priced(table, monkeypatch):
     """The follow-ups table and the daily bars; no sentinel price unless a test gives one."""
     from app import latest_known
     from app.models import MarketPrice, MarketPriceRevision
-    Base.metadata.create_all(engine, tables=[MarketPrice.__table__, MarketPriceRevision.__table__])
+    Base.metadata.create_all(engine)        # every table: the revisions point at ingestion runs, and so on
     monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {})
 
     def wipe():         # revisions first: other tests leave some, and they point at the bars

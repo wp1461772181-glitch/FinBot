@@ -12,12 +12,15 @@ class Empty(Args):pass
 class CalculationInput(Args):
     name:str=Field(pattern=r'^[a-z]$')
     value:str=Field(pattern=r'^-?\d{1,24}(?:\.\d{1,12})?$')
-    # Exactly one origin: a cited source's number, or a figure the user wrote in this conversation.
+    # Where the number is from: a cited source's number, or a figure the user wrote in this conversation.  Neither: a number with no
+    # numbered source (a system note, a plain fact); it is computed with and marked unverified (11-29).
     source_ordinal:int|None=Field(default=None,ge=1,le=1000)
     user_stated:bool=False
     @model_validator(mode='after')
     def one_origin(self):
-        if (self.source_ordinal is not None)==self.user_stated:raise ValueError('exactly one of source_ordinal and user_stated')
+        from .agent_workflow.calculation import soft_binding
+        both=self.source_ordinal is not None and self.user_stated
+        if both or (not soft_binding() and (self.source_ordinal is not None)==self.user_stated):raise ValueError('exactly one of source_ordinal and user_stated')
         return self
 class CalculateArgs(Args):
     expression:str=Field(min_length=1,max_length=200)
@@ -465,7 +468,7 @@ _READ_TAIL_SW1="Like recall it is memory, NOT evidence: never cite or number it,
 _READ_TAIL_SW2="Like recall it is memory, NOT evidence: never cite or number it. Retelling what was said then is fine (say which day); a figure stated as a current fact must be read again with a research tool."
 EXTRA=(
  ('read_history_citation',HistoryCitationArgs,'read','Read the saved source behind a citation in an earlier answer. Cite the new number returned for this turn, never the old number. Derived citations cannot be read directly; read their parents first.'+(' A long source comes back in pages: complete=false means you have not seen the end; pass next_offset as offset to read on.' if flag('FINBOT_SW2_HISTORY_PAGES',True) else '')),
- ('calculate',CalculateArgs,'read','Calculate derived figures. Only a..z, + - * / parentheses, number literals (abs<=1000, <=4 decimals; powers of ten convert units). Each input is a cited source number (source_ordinal) or one the user wrote (user_stated:true). Prefer input names in the formula, not typed numbers: e.g. expression "(a-b)/b*100" with inputs a (source_ordinal 3) and b (source_ordinal 4) gives the percent change from b to a. Result must depend on the inputs. Formula and parents are recorded; derived results are not official originals. For series statistics use calculate_formula.'),
+ ('calculate',CalculateArgs,'read','Calculate derived figures. Only a..z, + - * / parentheses, number literals (abs<=1000, <=4 decimals; powers of ten convert units). Each input is a cited source number (source_ordinal) or one the user wrote (user_stated:true); write a source number as the source writes it and put unit conversions in the expression. An input the system cannot find there (another unit or precision, or a number with no numbered source: give neither origin) does not stop the calculation: it is computed and that input is marked unverified on the result and its citation. Prefer input names in the formula, not typed numbers: e.g. expression "(a-b)/b*100" with inputs a (source_ordinal 3) and b (source_ordinal 4) gives the percent change from b to a. Result must depend on the inputs. Formula and parents are recorded; derived results are not official originals. For series statistics use calculate_formula.'),
  ('calculate_formula',CalculateFormulaArgs,'read','Run a pure Python/numpy formula def f(...) -> float over one or more saved_price_set vectors (e.g. volatility, Sharpe, drawdown, returns across up to 20 bindings in a single call). math and np are pre-injected; do not write import. Verified by server replay.'),
  ('read_workspace',WorkspaceArgs,'read','Read a saved forecast/version timeline, analysis history/original, knowledge chunks/candidates, importable catalogue or revision candidates. Private records remain owner-scoped.'),
  ('start_historical_replay',ReplayArgs,'costly','Propose a retrospective replay for a specific past decision date; this is not a forward prediction. Confirmation required.'),

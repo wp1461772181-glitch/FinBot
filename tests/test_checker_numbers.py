@@ -128,13 +128,17 @@ def test_calculate_binds_a_user_stated_input_and_records_its_origin():
     assert only['parents'] == [] and only['value'] == '100000.00'
 
 
-def test_a_calculation_input_has_exactly_one_origin():
+def test_a_calculation_input_has_at_most_one_origin(monkeypatch):
     base = {'expression': 'a', 'inputs': [{'name': 'a', 'value': '1'}]}
-    for item in ({'name': 'a', 'value': '5'}, {'name': 'a', 'value': '5', 'source_ordinal': 1, 'user_stated': True}):
-        with pytest.raises(Exception):
-            CalculateArgs.model_validate({**base, 'inputs': [item]})
+    with pytest.raises(Exception):      # both: which one is it?
+        CalculateArgs.model_validate({**base, 'inputs': [{'name': 'a', 'value': '5', 'source_ordinal': 1, 'user_stated': True}]})
     assert CalculateArgs.model_validate({**base, 'inputs': [{'name': 'a', 'value': '5', 'user_stated': True}]})
     assert CalculateArgs.model_validate({**base, 'inputs': [{'name': 'a', 'value': '5', 'source_ordinal': 1}]})
+    # 11-29: neither is a number with no numbered source; it is computed with and marked unverified.
+    assert CalculateArgs.model_validate({**base, 'inputs': [{'name': 'a', 'value': '5'}]})
+    monkeypatch.setenv('FINBOT_CALC_SOFT_BIND', 'off')       # the switch off: exactly one, as before
+    with pytest.raises(Exception):
+        CalculateArgs.model_validate({**base, 'inputs': [{'name': 'a', 'value': '5'}]})
 
 
 def test_the_whole_number_part_of_a_calculation_result_passes_and_other_whole_numbers_do_not():

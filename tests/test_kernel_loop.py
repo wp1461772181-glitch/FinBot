@@ -289,7 +289,25 @@ def test_current_question_is_not_duplicated(env):
     assert [m["role"] for m in fake.calls[0]["messages"]] == ["system", "user", "assistant", "user"]
 
 
-def test_unbound_calculation_input_is_explained_to_the_model(env):
+def test_a_calculation_with_an_input_the_source_does_not_hold_is_computed_and_says_which_input(env):
+    """11-29: the number is not in [1] as written (another unit, another precision): the calculation is done, the result and its
+    citation say that input was not verified, and the model is told what the source does hold."""
+    bad = [{"name": "a", "value": "999", "source_ordinal": 1}]
+    fake = script(env, [step(calls=[call("c1", "query_financials", {"symbol": "AAPL"})]),
+                        step(calls=[call("c2", "calculate", {"expression": "a*2", "inputs": bad})]), step(text="好 [2]")])
+    result, _ = run()
+    shown = json.loads(fake.calls[2]["messages"][-1]["content"])
+    row = shown["data"][0]
+    assert shown["ok"] is True and row["value"] == "1998.00" and row["unverified_inputs"] == ["a"] and row["parents"] == []
+    assert row["input_receipts"][0]["reason"] == "value_not_in_source" and "closest_in_source" in row["input_receipts"][0] and "未核对" in row["note"]
+    calc = result["citations"][-1]
+    assert calc["source_type"] == "calculation" and calc["title"] == "计算（有输入未核对）"
+    assert calc["calculation"]["inputs"] == [{"name": "a", "value": "999", "origin": "unverified", "declared": "source_ordinal:1"}]
+    assert "note" not in calc["calculation"] and "input_receipts" not in calc["calculation"]
+
+
+def test_the_switch_off_refuses_an_unbound_calculation_as_before(env):
+    env.monkeypatch.setenv("FINBOT_CALC_SOFT_BIND", "off")
     bad = [{"name": "a", "value": "999", "source_ordinal": 1}]
     fake = script(env, [step(calls=[call("c1", "query_financials", {"symbol": "AAPL"})]),
                         step(calls=[call("c2", "calculate", {"expression": "a*2", "inputs": bad})]), step(text="好")])

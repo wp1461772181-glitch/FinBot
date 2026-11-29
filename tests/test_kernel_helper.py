@@ -33,7 +33,8 @@ GOLDEN = {
     # 5c-3c: act gains rate_alert (the system text is unchanged).
     # 5d-3a: act gains rate_answer, and each tier-1 operation's line names its arguments (the system text is unchanged).
     # 11-28: act says how the permission mode decides, and its go_ahead; act: saving a page is tier 3 again; the system text: fetching official material (saving a page is a write to confirm), the card blocks one step, a task is done through; before that: escalate max, report_missed, open_page; the system text gains the report_missed and key lines.
-    "owner": ("53cf9e0d33823185ec1e673d9d0b0b5037dad1f386db17c104032f141f54c404",
+    # 11-29 unblock: calculate computes with an unverified input (and takes one with no origin); query_sec_filings reads on by offset or chapter.
+    "owner": ("a2cff7f6d5a6d1893c51f91c0d84d8c6b8c5a3ad3f891dcef7c6f2363e407f18",
                "cee0b22d138ed97f0680e52d29f17ce303dcc12811b603f90260c31635561264"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.
@@ -41,7 +42,7 @@ GOLDEN = {
     # 11-28 活人感 step 2: remember takes style and recent (act and the catalog), the memory lines say so.
     # 11-28 活人感: the system text opens with who it is and how it reads what he says (``prompt.IDENTITY``), and a line about endings.
     # 6a: a guest's system prompt gains the line about what only the owner can do (``prompt.GUEST_NOTE``); the owner's is unchanged.
-    "guest": ("36a4a6c9ee1cdeeef86e81be9dc5d263a22e8acb719762466120b32b39c58666", "a15ccb7e98dfc8453d2d75a80536e18083d2ef85761ab8f419d98c2997ffdade"),
+    "guest": ("a6a970a1032f73f69d988206584ea2828dfd2f3a3b58f7d34601ed740bd929c6", "a15ccb7e98dfc8453d2d75a80536e18083d2ef85761ab8f419d98c2997ffdade"),
 }
 
 

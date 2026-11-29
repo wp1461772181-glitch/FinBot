@@ -20,9 +20,7 @@ NOW = datetime(2026, 11, 27, 1, 0, tzinfo=UTC)
 
 @pytest.fixture
 def world(disposable_database, monkeypatch):
-    tables = [AgentResearchQueue.__table__, PortfolioTransaction.__table__, MarketPrice.__table__, MarketPriceRevision.__table__,
-              SecFilingInventory.__table__]
-    Base.metadata.create_all(engine, tables=tables)
+    Base.metadata.create_all(engine)        # every table: the revisions point at ingestion runs, and so on
     monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {})
 
     def wipe():

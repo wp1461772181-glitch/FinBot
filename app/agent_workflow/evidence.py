@@ -572,6 +572,8 @@ def number_rows(name: str,rows: list[dict],citations: list[dict],scope: dict | N
                 'symbol':row.get('symbol') if 'requested_entity_missing' in str(row.get('gate_note') or '') else row.get('symbol') or scope.get('symbol'),'analysis_id':row.get('analysis_id'),'derived':kind=='ai_analysis','truncated':bool(row.get('truncated')),
                 'saved_text':row.get('saved_text'),
                 'fields':_citation_fields(row),'evidence_quotes':_evidence_quotes(row)})
+            # A page read further into a saved filing (query_sec_filings offset / section): where in the body its quote begins.
+            if type(row.get('body_offset')) is int:citations[-1]['body_offset']=row['body_offset']
             # The quote is what is shown; the checker reads the whole text (the page the excerpt was
             # selected from, or a body longer than the display cap).  Only a source whose own stored
             # text is partial makes a figure's absence "insufficient" rather than "unsupported".
