@@ -16,8 +16,9 @@ from typing import Any, Iterable
 # Revenue is the exception to "the first tag that answers" (``collect``): the contract-with-customer tags and ``Revenues`` are not always
 # names of one number.  A company whose sales are mostly not ASC 606 contracts (GPRE: commodity sales accounted for as derivatives) reports
 # both in one filing, the contract tag holding a part and ``Revenues`` the income statement's total (11-29: 50.4 M stored for a 496.0 M quarter).
-# TEMPORARY REPAIR: when two of these tags state the same period in the same filing, the larger is the total.  The root fix is to read which
-# tag the filing's own income statement uses (its presentation), for every metric, instead of guessing from a list of tag names.
+# TEMPORARY REPAIR: ``Revenues`` is always asked, and when it and the tag that answered first state the same period in the same filing, the
+# larger is the total (``BROADER``, ``_the_total``).  The root fix is to read which tag the filing's own income statement uses (its
+# presentation), for every metric, instead of guessing from a list of tag names.
 CONCEPTS: dict[str, tuple[str, ...]] = {
     "revenue": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
                 "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"),
@@ -84,31 +85,50 @@ def collect(provider, cik: str, *, form: str, filed_at: date,
     (a list the exceptions are appended to, a missing concept included) and decides which of them matter."""
     findings: list[dict[str, Any]] = []
     for metric in (concepts or CONCEPTS):
+        broader = BROADER.get(metric)
         answered: list[tuple[str, list[dict[str, Any]]]] = []
         for concept in CONCEPTS.get(metric, ()):
+            if answered and concept != broader:
+                continue          # a fallback is for when nothing has answered; the broader tag is asked whatever answered before it
             try:
                 payload = provider.company_concept(cik, concept)
             except Exception as exc:  # noqa: BLE001 - a missing concept is not an error
                 if errors is not None:
                     errors.append(exc)
+                if broader and could_not_ask(exc):
+                    # Which tag holds the total cannot be told while one of them went unasked (a rate limit, a timeout): no figures are
+                    # kept for this filing now, so it is asked again later (a filing stored without figures is), not stored with the part.
+                    return []
                 continue
             figures = reported_figures(payload, form=form, filed_at=filed_at)
             if not figures: continue
             answered.append((concept, figures))
-            if metric not in TOTAL_OF_SEVERAL: break          # the first tag that answers; revenue asks them all
+            if not broader: break          # the first tag that answers
         if not answered: continue
-        concept, figures = _the_total(answered) if metric in TOTAL_OF_SEVERAL else answered[0]
+        concept, figures = _the_total(answered)
         findings.append({"metric": metric, "label": LABELS.get(metric, metric),
                          "concept": concept, "unit": figures[0]["unit"], "periods": figures})
     return findings
 
 
-TOTAL_OF_SEVERAL = frozenset({"revenue"})
+# The tag that holds the income statement's total where a narrower one of the same metric also answers (see CONCEPTS).
+BROADER = {"revenue": "Revenues"}
+
+
+def could_not_ask(exc: BaseException) -> bool:
+    """Whether a tag's request failed for a reason other than SEC not having the tag (a 404): a rate limit, a refusal, a server error, a
+    timeout, a dropped connection."""
+    cause = exc.__cause__ or exc.__context__ or exc
+    code = getattr(cause, "code", None)
+    if isinstance(code, int):
+        return code != 404
+    return isinstance(cause, (TimeoutError, OSError))
 
 
 def _the_total(answered: list[tuple[str, list[dict[str, Any]]]]) -> tuple[str, list[dict[str, Any]]]:
-    """Of the tags that answered for this filing, the one holding the total: the first in the list, unless a later one states a LARGER value
-    for a period both state (same start, end and unit).  Tags that share no period are not compared: the first stays."""
+    """Of the tags that answered for this filing (the first, and the broader one when both did), the one holding the total: the first,
+    unless the broader states a LARGER value for a period both state (same start, end and unit) and a smaller one for none.  Tags that
+    share no period are not compared: the first stays."""
     chosen = answered[0]
     for candidate in answered[1:]:
         ours = {(p["start"], p["end"], p["unit"]): p["value"] for p in chosen[1]}

@@ -46,7 +46,7 @@ def recollect(symbol: str, *, write: bool, provider=None) -> dict:
     from app.database import SessionLocal
     from app.models import SecFilingInventory
     from app.sec_filings import SecEdgarProvider
-    from app.xbrl_financials import FACT_FORMS, as_payload, collect
+    from app.xbrl_financials import FACT_FORMS, as_payload, collect, could_not_ask
 
     provider = provider or SecEdgarProvider()
     out = {"symbol": symbol, "filings": 0, "changed": [], "unanswered": 0}
@@ -56,9 +56,13 @@ def recollect(symbol: str, *, write: bool, provider=None) -> dict:
             SecFilingInventory.content_financials.is_not(None)).order_by(SecFilingInventory.filed_at.desc())).all()
         for filing in filings:
             out["filings"] += 1
-            payload = as_payload(collect(provider, filing.cik, form=filing.form, filed_at=filing.filed_at)) or None
-            if not payload:
-                out["unanswered"] += 1          # SEC gave nothing this time: what is stored stays
+            errors: list = []
+            payload = as_payload(collect(provider, filing.cik, form=filing.form, filed_at=filing.filed_at, errors=errors)) or None
+            had = {f.get("metric") for f in filing.content_financials or [] if isinstance(f, dict)}
+            got = {f.get("metric") for f in payload or []}
+            if not payload or any(could_not_ask(exc) for exc in errors) or not had <= got:
+                # SEC did not answer in full this time (a rate limit, a timeout, a metric it gave before and not now): what is stored stays.
+                out["unanswered"] += 1
                 continue
             differ = changes(filing.content_financials, payload)
             if differ:

@@ -698,7 +698,7 @@ async def _financials_widened(symbol,metrics,fiscal_year,fiscal_period,form,late
         marks=await asyncio.to_thread(cautions,symbol) if final else {}
     except Exception:marks={}
     for row in final:
-        mark=marks.get((row["metric"],str(row["period_end"])[:10],row["period_span"]))
+        mark=marks.get((row["metric"],str(row["period_end"])[:10],row["period_span"])) if not row.get("basis") else None      # a periodic report's figure, not a release's
         if mark:row["caution"]=mark
     rungs={}
     for row in final:

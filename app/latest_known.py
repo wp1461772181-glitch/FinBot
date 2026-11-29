@@ -784,8 +784,7 @@ def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[s
     yoy = cites.growth(ratios.get("revenue_yoy"), "同比", "去年同期")
     if yoy:
         lines.append(_fit(f"  营收{yoy[0]}{yoy[1]}", f"  营收{yoy[0]}"))
-    if top["revenue"].get("caution"):      # a mark from the facts' own cross-check (company_facts): said beside the number, the number stays
-        lines.append(_cap(f"  （注意：{top['revenue']['caution']}）"))
+    after_revenue = len(lines)
 
     margin = ratios.get("gross_margin")
     if margin and margin.get("status") == "ok" and margin.get("value") is not None and len(margin["parents"]) == 2:
@@ -807,7 +806,11 @@ def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[s
     if cash is not None:
         head = f"  经营现金流 {_money(cash[1])}{mark(cash[0])}"
         lines.append(_fit(f"{head}{cites.derived_note(cash[2]) or '（单季）'}", head))
-    return lines[:6] + _guidance_lines(cites, quarter, revenue)
+    lines = lines[:6]
+    if top["revenue"].get("caution"):
+        # A mark from the facts' own cross-check (company_facts): said under the revenue lines, beyond the six (no figure gives way to it).
+        lines.insert(after_revenue, _cap(f"  （注意：{top['revenue']['caution']}）"))
+    return lines + _guidance_lines(cites, quarter, revenue)
 
 
 _NEXT_PERIOD = {"Q1": ("Q2", 0), "Q2": ("Q3", 0), "Q3": ("Q4", 0), "Q4": ("Q1", 1)}

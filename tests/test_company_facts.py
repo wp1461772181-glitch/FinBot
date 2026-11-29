@@ -553,7 +553,8 @@ def test_the_mark_is_said_in_the_turns_block_and_on_the_figures_tool_row(world):
     symbol = world(gpre_like(50_373_000))
     cf.refresh(symbol)
     lines = lk._facts_lines(cf.latest_quarter(symbol), symbol, [])
-    assert any(line.startswith("  营收 ") for line in lines) and any("注意：同期净利润" in line and "对照申报原文" in line for line in lines)
+    at = next(i for i, line in enumerate(lines) if "注意：同期净利润" in line and "对照申报原文" in line)
+    assert lines[at - 1].startswith("  营收") and any(line.startswith("  净利润 ") for line in lines[at + 1:])      # under revenue; no figure gives way
     rows = asyncio.run(query_financials.ainvoke({"symbol": symbol, "metrics": ["revenue", "net_income"]}))["data"]
     marked = {r["metric"]: r.get("caution") for r in rows}
     assert "对照申报原文" in marked["revenue"] and marked["net_income"] is None
@@ -584,3 +585,34 @@ def test_recollecting_a_companys_figures_previews_then_stores_and_rebuilds(world
     fact = facts(symbol)[('revenue', '2026-09-30', 'quarter')]
     assert int(fact.value) == 495_990_000 and fact.concept == "Revenues" and fact.reason is None and done["facts"]["cautions"] == []
     assert tool.recollect(symbol, write=False, provider=Sec())["changed"] == []
+
+
+def test_a_builders_own_note_on_a_usable_fact_is_not_shown_as_a_mark():
+    assert cf.is_mark(cf.INCOME_ABOVE_REVENUE.format(income="2", revenue="1")) is True
+    assert cf.is_mark("not compared with the year-to-date figures: the nine months were restated") is False and cf.is_mark(None) is False
+
+
+def test_recollecting_never_replaces_stored_figures_with_a_partial_answer(world):
+    from urllib.error import HTTPError
+    from scripts import recollect_figures as tool
+
+    def entry(value):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": value, "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-06"}
+
+    class Partial:
+        """Revenue answers in full; net income, which the stored figures have, is rate-limited."""
+        def company_concept(self, cik, concept):
+            if concept in ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"):
+                return {"units": {"USD": [entry(495_990_000)]}}
+            if concept == "NetIncomeLoss":
+                try:
+                    raise HTTPError("u", 429, "Too Many Requests", None, None)
+                except HTTPError as exc:
+                    raise ValueError("SEC request failed") from exc
+            raise RuntimeError("no such concept")
+
+    symbol = world(gpre_like(50_373_000))
+    cf.refresh(symbol)
+    done = tool.recollect(symbol, write=True, provider=Partial())
+    assert done["unanswered"] == 1 and done["changed"] == []
+    assert int(facts(symbol)[('net_income', '2026-09-30', 'quarter')].value) == 85_436_000 and int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 50_373_000

@@ -182,6 +182,15 @@ def _caution_income_above_revenue(facts):
         revenue['reason'] = INCOME_ABOVE_REVENUE.format(income=f"{int(income['value']):,}", revenue=f"{int(revenue['value']):,}")
 
 
+_MARK_PREFIX = INCOME_ABOVE_REVENUE.split('（', 1)[0]
+
+
+def is_mark(reason) -> bool:
+    """Whether a usable fact's ``reason`` is a cross-check mark to show him (``reason`` also holds a builder's own note on a usable fact:
+    a stated quarter not compared with the year-to-date figures; that one is not shown)."""
+    return isinstance(reason, str) and reason.startswith(_MARK_PREFIX)
+
+
 def cautions(symbol: str, *, db=None) -> dict:
     """{(metric, period_end ISO, span): sentence} for the symbol's usable facts that carry a mark (``_caution_income_above_revenue``)."""
     symbol = (symbol or '').strip().upper()
@@ -189,7 +198,7 @@ def cautions(symbol: str, *, db=None) -> dict:
     try:
         rows = session.execute(select(CompanyFact.metric, CompanyFact.period_end, CompanyFact.span, CompanyFact.reason).where(
             CompanyFact.symbol == symbol, CompanyFact.status == 'ok', CompanyFact.reason.is_not(None))).all()
-        return {(metric, end.isoformat(), span): reason for metric, end, span, reason in rows if reason}
+        return {(metric, end.isoformat(), span): reason for metric, end, span, reason in rows if is_mark(reason)}
     finally:
         if db is None:
             session.close()
@@ -399,7 +408,7 @@ def _rebuild(db, symbol):
     _store(db, CompanyFact, _FACT_COLUMNS, list(facts.values()), symbol, now)
     _store(db, CompanyRatio, _RATIO_COLUMNS, list(ratios.values()), symbol, now)
     failures = [{'metric': k[0], 'period_end': k[1], 'span': k[2], 'reason': f['reason']} for k, f in sorted(facts.items()) if f['status'] == 'check_failed']
-    marked = [{'metric': k[0], 'period_end': k[1], 'span': k[2], 'reason': f['reason']} for k, f in sorted(facts.items()) if f['status'] == 'ok' and f['reason']]
+    marked = [{'metric': k[0], 'period_end': k[1], 'span': k[2], 'reason': f['reason']} for k, f in sorted(facts.items()) if f['status'] == 'ok' and is_mark(f['reason'])]
     return {'symbol': symbol, 'facts': len(facts), 'stated': sum(f['kind'] == 'stated' for f in facts.values()),
             'derived': sum(f['kind'] == 'derived' for f in facts.values()), 'ratios': len(ratios), 'check_failures': failures, 'cautions': marked}
 
@@ -470,7 +479,7 @@ def _fact_dict(f):
             'period_end': f.period_end.isoformat(), 'span': f.span, 'fiscal_year': f.fiscal_year, 'fiscal_period': f.fiscal_period, 'kind': f.kind,
             'basis': f.basis, 'status': f.status, 'accession_number': f.accession_number, 'form': f.form, 'filed_at': f.filed_at.isoformat() if f.filed_at else None,
             'source_url': f.source_url, 'concept': f.concept, 'formula': f.formula, 'parents': list(f.parents or []),
-            'caution': f.reason if f.status == 'ok' and f.reason else None}
+            'caution': f.reason if f.status == 'ok' and is_mark(f.reason) else None}
 
 
 def _ratio_dict(r):

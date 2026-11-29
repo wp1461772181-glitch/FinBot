@@ -51,11 +51,10 @@ class CollectTests(unittest.TestCase):
             if concept not in self.answers: raise RuntimeError("no such concept")
             return self.answers[concept]
 
-    def test_revenue_asks_every_tag_and_one_that_answers_alone_is_taken(self):
+    def test_the_first_revenue_tag_that_answers_wins_and_the_later_fallbacks_are_not_asked(self):
         provider = self._Provider({"Revenues": _payload(_entry(391_035_000_000, "2025-09-27"))})
         figures = collect(provider, "0000320193", form="10-K", filed_at=date(2025, 11, 1), concepts=("revenue",))
-        self.assertEqual(provider.asked, ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
-                                          "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"])
+        self.assertEqual(provider.asked, ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"])
         self.assertEqual(figures[0]["metric"], "revenue")
         self.assertEqual(figures[0]["label"], "Revenue")
         self.assertEqual(figures[0]["concept"], "Revenues")
@@ -90,6 +89,38 @@ class CollectTests(unittest.TestCase):
             provider = self._Provider({"RevenueFromContractWithCustomerExcludingAssessedTax": base, "Revenues": later})
             figures = collect(provider, "1", form="10-Q", filed_at=date(2026, 11, 1), concepts=("revenue",))
             self.assertEqual(figures[0]["concept"], "RevenueFromContractWithCustomerExcludingAssessedTax")
+
+    def test_the_total_tag_is_asked_even_when_the_first_answered_and_no_other_fallback_is(self):
+        same = _entry(10, "2025-09-27")
+        provider = self._Provider({"RevenueFromContractWithCustomerExcludingAssessedTax": _payload(same),
+                                   "RevenueFromContractWithCustomerIncludingAssessedTax": _payload(_entry(99, "2025-09-27"))})
+        figures = collect(provider, "1", form="10-K", filed_at=date(2025, 11, 1), concepts=("revenue",))
+        self.assertEqual(provider.asked, ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"])
+        self.assertEqual(figures[0]["periods"][0]["value"], 10)          # a tag gross of assessed tax never replaces the first
+
+    def test_a_revenue_tag_that_could_not_be_asked_leaves_the_filing_without_figures(self):
+        """A rate limit on ``Revenues`` must not leave the part stored as the total: nothing is kept, the filing is asked again later."""
+        from urllib.error import HTTPError
+        from app.xbrl_financials import could_not_ask
+
+        class Limited(self._Provider):
+            def company_concept(inner, cik, concept):
+                if concept == "Revenues":
+                    try:
+                        raise HTTPError("u", 429, "Too Many Requests", None, None)
+                    except HTTPError as exc:
+                        raise ValueError("SEC request failed") from exc
+                return super().company_concept(cik, concept)
+        entry = _entry(50_373_000, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-11-06")
+        provider = Limited({"RevenueFromContractWithCustomerExcludingAssessedTax": _payload(entry), "NetIncomeLoss": _payload(dict(entry, val=1))})
+        errors: list = []
+        self.assertEqual(collect(provider, "1", form="10-Q", filed_at=date(2026, 11, 6), errors=errors), [])
+        self.assertTrue(any(could_not_ask(exc) for exc in errors))
+        missing = ValueError("SEC request failed")
+        missing.__cause__ = HTTPError("u", 404, "Not Found", None, None)
+        self.assertFalse(could_not_ask(missing))
+        self.assertFalse(could_not_ask(RuntimeError("no such concept")))
+        self.assertTrue(could_not_ask(TimeoutError()))
 
     def test_every_other_metric_still_stops_at_the_first_tag_that_answers(self):
         cash = {"start": None, "end": "2025-09-27", "val": 5, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2025-11-01"}
