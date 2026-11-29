@@ -142,3 +142,18 @@ def test_make_file_is_offered_only_where_the_file_reaches_him():
         assert "make_file" not in {s["function"]["name"] for s in loop._wake_schemas(make_context())}
     finally:
         module.owner_credential_matches = original
+
+
+def test_on_telegram_it_is_told_the_file_goes_after_the_answer(env, store, monkeypatch):
+    from app.kernel import toolrun
+    monkeypatch.setattr(toolrun, "owner_credential_matches", lambda value: bool(value))
+    fake = script(env, [step(calls=[call("c1", "make_file", {"kind": "markdown", "filename": "笔记", "content": "一行"})]), step(text="好了")])
+    import asyncio
+    from app.kernel import loop
+
+    async def emit(event):
+        return None
+    asyncio.run(loop.run_turn("存成文件", make_context(owner_hash=OWNER, conversation_id=str(uuid.uuid4()), via="telegram"), emit,
+                              [{"role": "system", "content": "endpoint"}, {"role": "user", "content": "存成文件"}], {"turn_id": str(uuid.uuid4())}))
+    told = json.loads(fake.calls[1]["messages"][-1]["content"])
+    assert "Telegram" in told["data"][0]["note"] and "回答下面" not in told["data"][0]["note"]

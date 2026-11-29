@@ -566,21 +566,19 @@ async def _bot_turn(client, credential: str, owner: str, bound_chat: int, pendin
         if progress:
             await progress.on_event(kind, data)
 
-    attached: list[str] = []
-    if files:
-        attached, notes = await _upload_files(client, credential, bot_token, files)
-        if notes:
-            await _send_text(client, bot_token, bound_chat, "\n".join(notes), markdown=False)
-        if not attached and text == FILE_ONLY_TEXT:
-            # Only files, and none could be taken: nothing is left to ask.
-            if typing:
-                typing.cancel()
-            if progress:
-                await progress.finish("没有收到能读的文件。")
-            return
     made: list[dict] = []
-    extra = {"attachments": attached, "made": made}
     try:
+        attached: list[str] = []
+        if files:
+            attached, notes = await _upload_files(client, credential, bot_token, files)
+            if notes:
+                await _send_text(client, bot_token, bound_chat, "\n".join(notes), markdown=False)
+            if not attached and text == FILE_ONLY_TEXT:
+                # Only files, and none could be taken: nothing is left to ask.
+                if progress:
+                    await progress.finish("没有收到能读的文件。")
+                return
+        extra = {"attachments": attached, "made": made}
         try:
             if not press and len(text) > MESSAGE_MAX_CHARS:
                 await _send_text(client, bot_token, bound_chat, OVERLONG_NOTICE.format(
