@@ -811,15 +811,20 @@ def usage(x_chat_session: str | None = Header(default=None), group: str = "day",
         rows = db.execute(select(key, *_aggregates()).where(*where).group_by(key)).all()
         bots = _bot_names(db, owner) if group == "bot" else {}
         # What keeps the unpriced calls unpriced: per group, the catalog entry's prices as they are now.
-        unpriced = db.execute(select(key, L.catalog_name, func.bool_or(L.cache_read_tokens > 0), func.bool_or(L.cache_write_tokens > 0))
-                              .where(*where, L.cost_usd.is_(None)).group_by(key, L.catalog_name)).all()
+        unpriced = db.execute(select(key, L.catalog_name, L.model, func.bool_or(L.cache_read_tokens > 0), func.bool_or(L.cache_write_tokens > 0))
+                              .where(*where, L.cost_usd.is_(None)).group_by(key, L.catalog_name, L.model)).all()
         from . import agent_model_catalog as catalog
         by_name = {item["name"]: item for item in catalog.entries()[0]} if unpriced else {}
+        from . import model_side_prices
+        side = model_side_prices.as_entries(db, {m for _k, c, m, _r, _w in unpriced if c is None})
     missing, every = {}, set()
-    for name, catalog_name, read, write in unpriced:
-        # 11-28 (section 8 item 5): a call with no catalog entry (the model test before saving, the knowledge index's embedding) has no
-        # price to fill in anywhere; it is named for what it is, not sent to the settings page for a price it cannot take.
-        found = {NO_ENTRY} if catalog_name is None else _missing_prices(by_name.get(catalog_name), read, write)
+    for name, catalog_name, model, read, write in unpriced:
+        # A call with no catalog entry (the model test before saving, the knowledge index's embedding) is priced under 「设置 → 模型 →
+        # 其他调用的价格」 (11-29, section 8 item 5); until it is, it is named for what it is.
+        if catalog_name is None:
+            found = {NO_ENTRY} if model not in side else _missing_prices(side[model], read, write)
+        else:
+            found = _missing_prices(by_name.get(catalog_name), read, write)
         missing.setdefault(name if name is not None else "none", set()).update(found)
         every |= found
     totals = _usage_line(total_row, every)

@@ -1,7 +1,7 @@
 import { ApiError, agentPath, ownerHeaders } from "./base";
 
 /** What it keeps to look at again (``app.follow_ups``): made in a conversation, listed and cancelled on the memory page. */
-export type FollowUp = { id: number; what: string; symbol: string | null; status: string; due_at: string; due_label: string; created_at: string | null };
+export type FollowUp = { id: number; what: string; symbol: string | null; status: string; due_at: string; due_label: string; created_at: string | null; condition?: string | null; expires_at?: string | null };
 
 export async function listFollowUps(signal?: AbortSignal): Promise<{ items: FollowUp[]; max_open: number }> {
   const response = await fetch(agentPath("follow-ups"), { signal, cache: "no-store", headers: ownerHeaders() });

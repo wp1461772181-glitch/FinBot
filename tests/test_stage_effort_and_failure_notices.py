@@ -22,14 +22,14 @@ def turn(effort, **kwargs):
 
 @pytest.mark.parametrize('code,status,shows_status,again', [
     ('provider_model_unavailable_or_invalid_request', 400, True, '原样再发不会成功'),
-    ('provider_error', 503, True, '可以再发一次'),
-    ('provider_incompatible_response', None, False, '可以再发一次'),
-    ('provider_protocol_incompatible', 400, False, '原样再发通常结果相同'),
+    ('provider_error', 503, True, '再发一次试试'),
+    ('provider_incompatible_response', None, False, '再发一次试试'),
+    ('provider_protocol_incompatible', 400, False, '原样再发多半还是这样'),
     ('provider_redirect_rejected', None, False, '设置 → 模型'),
 ])
 def test_a_provider_failure_says_what_happened_and_whether_sending_again_helps(code, status, shows_status, again):
     notice = _failure_notice(ProviderFailure(code, stage='tool_decision', provider_status=status))
-    assert notice != GENERIC and '本轮没有完成' in notice and again in notice and '{' not in notice
+    assert notice != GENERIC and '我没能' in notice and again in notice and '{' not in notice
     assert (f'（上游返回 HTTP {status}）' in notice) is shows_status
 
 

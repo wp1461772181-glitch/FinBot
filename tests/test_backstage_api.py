@@ -11,7 +11,8 @@ import pytest
 from sqlalchemy import select, text
 
 from app import channels, memory_events, model_usage, owner_views
-from app.agent_chat_models import (AgentBot, AgentConversation, AgentMessage, AgentProfileItem, AgentTelegramMessage, MemoryEvent, ModelCall)
+from app.agent_chat_models import (AgentBot, AgentConversation, AgentMessage, AgentProfileItem, AgentTelegramMessage, MemoryEvent, ModelCall,
+                                   ModelSidePrice)
 from app.agent_chat_store import owner_hash
 from app.agent_workflow import consent
 from app.agent_workflow.models import AgentConsent
@@ -44,7 +45,10 @@ def world(monkeypatch, disposable_database):
     Base.metadata.create_all(engine, tables=[AgentConversation.__table__, AgentMessage.__table__, AgentBot.__table__,
                                              ModelCall.__table__, AgentConsent.__table__, AgentTelegramMessage.__table__,
                                              DutyLog.__table__, DutyBrief.__table__, AlertFeedback.__table__, AnswerFeedback.__table__,
-                                             AgentProfileItem.__table__, MemoryEvent.__table__, QualityReport.__table__])
+                                             AgentProfileItem.__table__, MemoryEvent.__table__, QualityReport.__table__, ModelSidePrice.__table__])
+    with SessionLocal() as db:
+        db.query(ModelSidePrice).delete()
+        db.commit()
     consent.ensure_columns()
     import app.agent_chat_identity as identity
     monkeypatch.setattr(identity, "owner_credential_matches", lambda value: value == OWNER)
@@ -1467,3 +1471,40 @@ def test_a_call_with_no_catalog_entry_is_named_for_what_it_is(client, monkeypatc
     model_usage.flush()
     body = get(client, "/backstage/usage", **{"from": "2026-11-02", "to": "2026-11-02", "group": "model"}).json()
     assert body["totals"]["missing_prices"] == ["no_entry"]
+
+
+
+def test_a_call_with_no_catalog_entry_gets_its_price_in_the_model_settings(client, monkeypatch):
+    """11-29 (section 8 item 5): the models called outside any entry are listed with what they were for; a price he gives them prices the
+    calls written after it, and the usage view stops naming them as having nowhere to be priced.  The page stays read-only: the price is
+    set on 「设置 → 模型」."""
+    from app import agent_model_catalog as catalog
+    monkeypatch.setattr(catalog, "entries", lambda: ([], None))
+    cid = conversation(bot())
+    ledger(uuid.uuid4(), cid, model="BAAI/bge-m3", catalog=None, cost=None, purpose="knowledge", at=NOW - timedelta(days=1),
+           input_tokens=1000, output_tokens=0, cache_read=0, cache_write=0)
+    ledger(uuid.uuid4(), cid, model="anthropic/claude-haiku-5.5", catalog=None, cost=None, purpose="other", at=NOW - timedelta(days=1),
+           input_tokens=10, output_tokens=2, cache_read=0, cache_write=0)
+    ledger(uuid.uuid4(), cid, model="old/model", catalog=None, cost=None, at=NOW - timedelta(days=200))      # too old to list
+    path = "/agent-chat/model-catalog/side-prices"
+    listed = client.get(path, headers=H).json()["items"]
+    assert [(i["model"], i["purposes"], i["calls"], i["price_input"]) for i in listed] == [
+        ("BAAI/bge-m3", ["knowledge"], 1, None), ("anthropic/claude-haiku-5.5", ["other"], 1, None)]
+    assert client.get(path, headers={"X-Chat-Session": "g" * 64}).status_code in (401, 403)
+    for bad in ({"model": "BAAI/bge-m3", "price_input": -1, "price_output": 0}, {"model": "", "price_input": 1, "price_output": 0},
+                {"model": "BAAI/bge-m3", "price_input": 1, "price_output": None}, {"model": "BAAI/bge-m3", "price_input": "x", "price_output": 0}):
+        assert client.put(path, headers=H, json=bad).status_code == 422, bad
+    saved = client.put(path, headers=H, json={"model": "BAAI/bge-m3", "price_input": 0.02, "price_output": 0})
+    assert saved.status_code == 200 and saved.json()["price_input"] == 0.02
+    assert client.get(path, headers=H).json()["items"][0]["price_input"] == 0.02
+    day_ = (NOW - timedelta(days=1)).date().isoformat()
+    body = get(client, "/backstage/usage", **{"from": day_, "to": day_, "group": "model"}).json()
+    by_key = {g["key"]: g for g in body["groups"]}
+    assert by_key["BAAI/bge-m3"]["missing_prices"] == [] and by_key["anthropic/claude-haiku-5.5"]["missing_prices"] == ["no_entry"]
+    model_usage.record(provider="openrouter", model="BAAI/bge-m3", ok=True, ms=5, usage={"input_tokens": 1_000_000, "output_tokens": 0})
+    model_usage.flush()
+    with SessionLocal() as db:
+        newest = db.scalars(select(ModelCall).where(ModelCall.model == "BAAI/bge-m3").order_by(ModelCall.id.desc())).first()
+    assert newest.cost_usd == pytest.approx(0.02)
+    assert client.put(path, headers=H, json={"model": "BAAI/bge-m3", "price_input": None, "price_output": None}).status_code == 200
+    assert client.get(path, headers=H).json()["items"][0]["price_input"] is None

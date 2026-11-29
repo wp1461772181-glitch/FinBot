@@ -196,7 +196,7 @@ export function Rehearsal({ bot, look, others }: { bot: StudioBot; look?: BloubL
           {phase === "listening" && <p className="m-0 text-muted-foreground">{t("正在听你说…")}</p>}
           {(answering || ended) && <div className="chat-prose" data-streaming={answering ? "" : undefined}><p className="m-0">{t(SAMPLE_ANSWER)}</p></div>}
           {phase === "waiting" && <p data-testid="thread-waiting" className="m-0 rounded-sm border border-action bg-action-soft px-2.5 py-1.5">{t("等你确认：要把这条加入自选吗？")}</p>}
-          {phase === "failed" && <p data-testid="thread-failed" className="m-0 text-danger">{t("这一轮没有完成。")}</p>}
+          {phase === "failed" && <p data-testid="thread-failed" className="m-0 text-danger">{t("这次没能答完。")}</p>}
           {/* the closing line, as app/chat/DoneLine draws it (its CSS is styles/bots-signature.css) */}
           {ended && <div data-testid="done-line" data-state={phase === "done" ? "done" : phase === "partial" ? "partial" : "failed"} aria-hidden="true" className="done-line">{phase !== "failed" && <span data-slot="done-sweep" className="done-sweep" />}</div>}
           {(phase === "idle" || phase === "switch") && <p className="m-0 text-muted-foreground">{t("点上面的状态按钮，看它怎么演。")}</p>}

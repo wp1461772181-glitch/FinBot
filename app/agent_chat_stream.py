@@ -382,30 +382,30 @@ def _bounded_by_fields(value, limit, data):
  return result
 _FAILURE_NOTICES={
  "provider_timeout":"抱歉，模型服务这次响应超时了，我没能答完。你再发一次试试。",
- "provider_rate_or_quota_error":"模型服务额度不足或请求被限流，本轮没有完成。请稍后再试。",
- "provider_invalid_key":"模型服务拒绝了这次请求：API key 无效。请到设置里检查后重试。",
- "provider_model_access_denied":"模型服务拒绝了这次请求：模型不可用或当前 key 无权访问。请到设置里检查后重试。",
+ "provider_rate_or_quota_error":"模型服务那边额度不够或者限流了，这次我没能答完。过一会儿再发给我试试。",
+ "provider_invalid_key":"模型服务不认这个 API key，这次我没能回答。到设置里检查一下 key 再试。",
+ "provider_model_access_denied":"模型服务说这个模型用不了，或者当前 key 没有权限用它，这次我没能回答。到设置里检查一下再试。",
  "provider_network_error":"抱歉，我这边连不上模型服务，这次没能答完。等一会儿再发一次试试。",
- "provider_refusal":"模型拒绝回答了这个问题（Anthropic 的安全分类器拦下了这次请求）。可以换个说法再问，或换一个模型。",
- "provider_sdk_missing":"服务器上没有安装 Anthropic 的 Python 包（anthropic）：请先安装，或把 FINBOT_ANTHROPIC_NATIVE 设为 off 暂时回到兼容接口。",
- "provider_workspace_required":"这个 Anthropic key 没有绑定到某个工作区：请在后端设置 FINBOT_ANTHROPIC_WORKSPACE_ID（工作区 ID，wrkspc_ 开头），或换一个绑定了工作区的 key。",
- "chat_context_too_large":"这一轮没有完成：对话上下文超过了当前模型能处理的长度。再发一次不会解决；可以先发送「/压缩」压缩这条对话，或开一个新对话再问。",
- "pending_request_expired":"这张卡片已经过期，没有执行任何操作。请把你的选择直接打字发给我，或重新提出请求。",
- "pending_request_mismatch":"这张卡片已经不是当前待处理的那一张，没有执行任何操作。请按最新的卡片操作，或重新提出请求。",
- "task_token_cap":"这次任务的用量达到了为它设定的上限，已停止。原样重跑结果相同；可以缩小任务范围后再试。",
+ "provider_refusal":"这个问题被模型服务拦下了（Anthropic 的安全分类器），我没能回答。换个说法再问我，或者换一个模型试试。",
+ "provider_sdk_missing":"我这边还缺一样东西：服务器上没装 Anthropic 的 Python 包（anthropic）。装上它，或者把 FINBOT_ANTHROPIC_NATIVE 设为 off，先回到兼容接口。",
+ "provider_workspace_required":"这个 Anthropic key 没有绑定工作区，我用不了它：在后端设置 FINBOT_ANTHROPIC_WORKSPACE_ID（wrkspc_ 开头的工作区 ID），或者换一个绑定了工作区的 key。",
+ "chat_context_too_large":"这段对话太长了，超过了当前模型一次能读的量，我没能答完。再发一次也一样；先发「/压缩」把对话压一压，或者开个新对话再问我。",
+ "pending_request_expired":"这张卡片已经过期了，我什么都没做。你直接打字告诉我怎么选，或者再说一次要做什么。",
+ "pending_request_mismatch":"这张卡片已经不是最新的那张了，我什么都没做。按最新那张卡片操作，或者再跟我说一次。",
+ "task_token_cap":"这个任务的用量到了给它设的上限，我先停下了。原样重跑也会停在同一个地方；把范围缩小一点再让我做。",
  "workflow_incomplete":"抱歉，我写到一半意外中断了，没能答完。你再发一次试试。",
- "provider_protocol_invalid":"模型服务这次返回的内容无法使用，本轮没有完成。可以再发一次；连续出现时请稍后再试。",
- "tool_call_batch_too_large":"这一轮没有完成：模型一步发出的工具调用超过了系统单次能接收的上限。原样再发通常结果相同；可以把问题拆成几部分再问。",
- "classification_invalid":"这一轮在理解你的问题时内部处理出错，没有生成回答。可以再发一次；如果连续出现，请换个问法。",
+ "provider_protocol_invalid":"模型服务这次回来的内容用不了，我没能答完。你再发一次；连着出现的话，等一会儿再试。",
+ "tool_call_batch_too_large":"我一步里要调用的工具太多，超过了系统一次能接的上限，这次没能答完。原样再发多半还是这样；把问题拆成几部分问我吧。",
+ "classification_invalid":"我在理解你这句话的时候内部出了错，没能回答。你再发一次；连着出现的话，换个问法试试。",
 }
 # FINBOT_FAILURE_NOTICES: the provider failures that used to fall through to the one generic sentence.  Each says what happened,
 # whether sending again can help, and where to look.  Nothing of the provider's own text is shown, only the HTTP status.
 _FAILURE_NOTICES_MORE={
- "provider_model_unavailable_or_invalid_request":"模型服务不接受这次请求{status}，本轮没有完成。常见原因：模型名不对，或这个模型不支持当前的思考强度或参数。原样再发不会成功；请在输入框换一个模型或调低思考强度，或到「设置 → 模型」检查这个模型的配置。",
- "provider_error":"模型服务这次出错了{status}，本轮没有完成。这类错误多为服务端的临时故障，可以再发一次；连续出现时请换一个模型。",
- "provider_incompatible_response":"模型服务返回的内容格式和系统不兼容，本轮没有完成。可以再发一次；连续出现时请换一个模型。",
- "provider_protocol_incompatible":"模型服务不接受这段对话里已有的工具调用或思考记录的格式，本轮没有完成。原样再发通常结果相同；请换一个模型，或开一段新对话。",
- "provider_redirect_rejected":"模型服务的接口地址发生了跳转，系统没有跟随，本轮没有完成。请到「设置 → 模型」检查这个模型的接口地址。",
+ "provider_model_unavailable_or_invalid_request":"模型服务不接受这次请求{status}，我没能回答。常见原因是模型名不对，或者这个模型不支持现在的思考强度或参数。原样再发不会成功：在输入框换个模型或调低思考强度，或者到「设置 → 模型」看看这个模型的配置。",
+ "provider_error":"模型服务这次出错了{status}，我没能答完。多半是对方临时故障，再发一次试试；连着出现就换个模型。",
+ "provider_incompatible_response":"模型服务回来的内容格式和系统对不上，我没能答完。再发一次试试；连着出现就换个模型。",
+ "provider_protocol_incompatible":"模型服务不接受这段对话里已有的工具调用或思考记录的格式，我没能答完。原样再发多半还是这样；换个模型，或者开一段新对话。",
+ "provider_redirect_rejected":"模型服务的接口地址跳转了，系统没有跟过去，我没能回答。到「设置 → 模型」检查一下这个模型的接口地址。",
 }
 def _failure_notice(exc:Exception)->str:
  code=exc.detail if isinstance(exc,HTTPException) and isinstance(exc.detail,str) else ""

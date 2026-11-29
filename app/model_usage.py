@@ -201,10 +201,26 @@ def forget_prices() -> None:
     _PRICE_CACHE.clear()
 
 
-def _prices_at_write(db, name):
-    """The prices of catalog entry ``name`` now (a config-file entry, else the catalog table), or None.  Read on the worker."""
+def side_price(db, model):
+    """The prices of a model called outside any catalog entry (``ModelSidePrice``), or None.  The output price may be 0 (an embedding)."""
+    from .agent_chat_models import ModelSidePrice
+    row = db.get(ModelSidePrice, model) if model else None
+    return price_of({"price_input": row.price_input, "price_output": row.price_output}) if row is not None else None
+
+
+def _prices_at_write(db, name, model=None):
+    """The prices of catalog entry ``name`` now (a config-file entry, else the catalog table), or None.  Read on the worker.  A call with
+    no entry is priced by its model id (``side_price``), when he gave it one."""
     if not name:
-        return None
+        if not model:
+            return None
+        key = "\0side:" + model
+        hit = _PRICE_CACHE.get(key)
+        if hit and time.monotonic() - hit[0] < _PRICE_TTL:
+            return hit[1]
+        prices = side_price(db, model)
+        _PRICE_CACHE[key] = (time.monotonic(), prices)
+        return prices
     hit = _PRICE_CACHE.get(name)
     if hit and time.monotonic() - hit[0] < _PRICE_TTL:
         return hit[1]
@@ -228,7 +244,7 @@ def _write(values: dict) -> None:
         from .agent_chat_models import ModelCall
         with _make_session() as db:
             try:
-                values["cost_usd"] = cost(values, _prices_at_write(db, values.get("catalog_name")))
+                values["cost_usd"] = cost(values, _prices_at_write(db, values.get("catalog_name"), values.get("model")))
             except Exception:  # noqa: BLE001 - an unreadable price is an unpriced row, not a lost one
                 db.rollback()
                 values["cost_usd"] = None

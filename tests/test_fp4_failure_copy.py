@@ -14,12 +14,12 @@ from app.knowledge.remote import KnowledgeOffline
 
 
 NOTICES = {
-    'chat_context_too_large': '这一轮没有完成：对话上下文超过了当前模型能处理的长度。再发一次不会解决；可以先发送「/压缩」压缩这条对话，或开一个新对话再问。',
-    'pending_request_expired': '这张卡片已经过期，没有执行任何操作。请把你的选择直接打字发给我，或重新提出请求。',
-    'pending_request_mismatch': '这张卡片已经不是当前待处理的那一张，没有执行任何操作。请按最新的卡片操作，或重新提出请求。',
-    'task_token_cap': '这次任务的用量达到了为它设定的上限，已停止。原样重跑结果相同；可以缩小任务范围后再试。',
+    'chat_context_too_large': '这段对话太长了，超过了当前模型一次能读的量，我没能答完。再发一次也一样；先发「/压缩」把对话压一压，或者开个新对话再问我。',
+    'pending_request_expired': '这张卡片已经过期了，我什么都没做。你直接打字告诉我怎么选，或者再说一次要做什么。',
+    'pending_request_mismatch': '这张卡片已经不是最新的那张了，我什么都没做。按最新那张卡片操作，或者再跟我说一次。',
+    'task_token_cap': '这个任务的用量到了给它设的上限，我先停下了。原样重跑也会停在同一个地方；把范围缩小一点再让我做。',
     'workflow_incomplete': '抱歉，我写到一半意外中断了，没能答完。你再发一次试试。',
-    'provider_protocol_invalid': '模型服务这次返回的内容无法使用，本轮没有完成。可以再发一次；连续出现时请稍后再试。',
+    'provider_protocol_invalid': '模型服务这次回来的内容用不了，我没能答完。你再发一次；连着出现的话，等一会儿再试。',
 }
 
 

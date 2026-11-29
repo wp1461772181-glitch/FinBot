@@ -57,6 +57,7 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     ("PATCH", "/agent-chat/model-catalog/{name}"): _no("改条目、换密钥、重命名都涉及密钥，只在页面上做"),
     ("DELETE", "/agent-chat/model-catalog/{name}"): _no("删除条目会带走已存的密钥，只在页面上做"),
     ("PUT", "/agent-chat/model-catalog/default"): _op("set_default_model"),
+    ("PUT", "/agent-chat/model-catalog/side-prices"): _no("和模型条目里的价格一样，只在「设置 → 模型」页上填（11-29）"),
     ("PUT", "/agent-chat/model-roles/{role}"): _op("set_model_role"),
     # 技能
     ("POST", "/agent-chat/skills"): _op("save_skill"),

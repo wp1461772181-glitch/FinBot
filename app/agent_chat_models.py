@@ -686,6 +686,16 @@ class ModelCall(Base):
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
+class ModelSidePrice(Base):
+    """The price of a model the app calls outside any catalog entry (11-29, plan section 8 item 5): the connection test before an entry
+    is saved and the knowledge index's embedding.  Keyed by the provider's model id as the ledger records it; read when a row is written."""
+    __tablename__ = "model_side_prices"
+    model: Mapped[str] = mapped_column(String(160), primary_key=True)
+    price_input: Mapped[float | None] = mapped_column(Float, nullable=True)        # USD per million tokens
+    price_output: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))
+
+
 class MemoryEvent(Base):
     """One change to what the assistant keeps about the owner (5d-2, ``app/memory_events.py``): a profile item or a version of his view of a
     company was recorded, changed, archived, restored, confirmed or deleted, by whom (``by``) and on what basis (``basis``: his quote, the
