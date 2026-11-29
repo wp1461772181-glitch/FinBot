@@ -132,7 +132,7 @@ def test_a_scheduled_run_and_a_guest_are_not_offered_what_a_direct_call_was_not(
 
 
 def test_a_tool_that_is_not_lazy_cannot_be_reached_through_the_entry(env):
-    fake = script(env, [step(calls=[more("c1", "act", {"operation": "remember"}), more("c2", "web_research", {"query": "x"}),
+    fake = script(env, [step(calls=[more("c1", "act", {"operation": "remember"}), more("c2", "more_tools", {}),
                                    call("c3", lazy.USE_TOOL, {"tool": "list_models", "arguments": "no"}), call("c4", lazy.USE_TOOL, {})]),
                         step(text="好")])
     run()
@@ -159,7 +159,7 @@ def test_a_step_made_only_of_lazy_lookups_is_legwork(env):
     assert lazy.USE_TOOL in loop.LOOKUP_CALLS
     wrapped = {"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "list_models", "arguments": {}})}
     assert lazy.effective_name(wrapped) == "list_models" and lazy.effective_name(wrapped) in loop.LOOKUP_CALLS
-    assert lazy.effective_name({"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "list_models"})}) == lazy.USE_TOOL
+    assert lazy.effective_name({"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "query_research_faq"})}) == lazy.USE_TOOL
     assert lazy.effective_name({"name": "act", "arguments": "{}"}) == "act"
     assert lazy.effective_name({"name": lazy.USE_TOOL, "arguments": "{oops"}) == lazy.USE_TOOL
     sentence, _, system = progress.step_narration([more("c1", "list_models", {})], None)
@@ -190,7 +190,7 @@ def test_a_helper_reaches_the_lazy_reads_and_a_narrowed_helper_only_those_named(
 
 def test_the_act_directory_writes_the_common_operations_in_full_and_every_other_name_with_its_tier():
     text = act.ACT_SCHEMA["function"]["description"]
-    assert len(act.COMMON) == 12 and set(act.COMMON) <= set(act.OPERATIONS)
+    assert len(act.COMMON) == 19 and set(act.COMMON) <= set(act.OPERATIONS)
     assert {"remember", "forget", "follow_up", "record_trade", "set_available_funds", "fetch_sec", "initialize_prices"} <= set(act.COMMON)
     for name in act.COMMON:
         assert f"\n{name}：{act.SUMMARIES[name]}" in text, name
@@ -206,9 +206,50 @@ def test_the_act_directory_writes_the_common_operations_in_full_and_every_other_
             assert name in sections[heading + "："], (name, tier)
             assert act.tier_of(name) == tier
     assert "只带 operation 调用会返回它的参数格式" in text
-    assert len(text) < 3000
+    assert len(text) < 3500
+    # what the prompt or another tool's text names stays in full, and the choice guidance of the rest stays visible
+    assert {"add_to_research_queue", "remove_from_research_queue", "scan_official", "ingest_web_source", "save_material_evidence"} <= set(act.COMMON)
+    assert "网页用 ingest_web_source" in text and "不是盯防规则" in text and "用 remember 记成长期指令" in text
 
 
 def test_the_prompt_names_the_entry_tool_and_what_stays_reachable():
     from app.kernel import prompt
     assert "more_tools" in prompt.system_text()
+
+
+def test_a_helper_told_to_use_the_entry_tool_keeps_every_lazy_read_the_parent_has(env):
+    parent = _step_run(env)
+    for wanted, eager in ((["more_tools"], []), (["web_research", "more_tools"], ["web_research"])):
+        _, offered = helper.check(parent, {"brief": "查一下", "tools": wanted})
+        assert [s["function"]["name"] for s in offered] == [*eager, lazy.USE_TOOL]
+        assert lazy.names_in(offered) == lazy.names_in(parent.schemas)
+
+
+def test_an_eager_tool_named_through_the_entry_just_runs(env):
+    fake = script(env, [step(calls=[more("c1", "web_research", {"query": "x"})]), step(text="好")])
+    result, _ = run()
+    assert env.invoked == [("web_research", {"query": "x"})]
+    assert [(e["name"], e.get("via")) for e in result["audit"]["timeline"] if e["kind"] == "tool"] == [("web_research", "more_tools")]
+
+
+def test_a_lazy_tool_without_required_arguments_runs_on_tool_alone_and_one_with_them_describes(env):
+    from app.agent_tool_catalog import definitions
+    assert not definitions()["list_models"].args_schema.model_json_schema().get("required")
+    assert definitions()["query_research_faq"].args_schema.model_json_schema().get("required")
+    assert "只带 tool 就直接执行" in entry(loop._tool_schemas(make_context()))["function"]["description"]
+    fake = script(env, [step(calls=[more("c1", "list_models"), more("c2", "query_research_faq")]), step(text="好")])
+    run()
+    assert env.invoked == [("list_models", {})]
+    first, second = results(fake)
+    assert second["data"][0]["tool"] == "query_research_faq" and "arguments" in second["data"][0]
+    wrapped = {"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "list_models"})}
+    assert lazy.effective_name(wrapped) == "list_models"
+    assert lazy.effective_name({"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "query_research_faq"})}) == lazy.USE_TOOL
+
+
+def test_stored_traces_name_the_real_tool_and_hide_a_description_lookup():
+    from app.agent_chat_stream import KERNEL_OWN_TOOLS
+    assert lazy.USE_TOOL in KERNEL_OWN_TOOLS
+    call_ = {"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "list_routines", "arguments": {}})}
+    assert lazy.effective_name(call_) == "list_routines" not in KERNEL_OWN_TOOLS
+    assert lazy.effective_name({"name": lazy.USE_TOOL, "arguments": json.dumps({"tool": "query_research_faq"})}) in KERNEL_OWN_TOOLS

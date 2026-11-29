@@ -64,7 +64,7 @@ def schema(names) -> dict:
     return {"type": "function", "function": {
         "name": USE_TOOL,
         "description": ("少用的查询工具放在这里，要用才调用。只带 tool 调用，返回那个工具的参数格式；带上 tool 和 arguments 才是真的查询，"
-                        "结果、编号和引用都和直接调用那个工具一样。可用的：\n" + listing),
+                        "结果、编号和引用都和直接调用那个工具一样；没有必填参数的工具只带 tool 就直接执行。可用的：\n" + listing),
         "parameters": {"type": "object",
                        "properties": {"tool": {"type": "string", "enum": list(names)}, "arguments": {"type": "object"}},
                        "required": ["tool"], "additionalProperties": False}}}
@@ -114,7 +114,22 @@ def effective_name(function: dict) -> str:
         args = json.loads(function.get("arguments") or "{}")
     except ValueError:
         return name
-    return args["tool"] if isinstance(args, dict) and isinstance(args.get("tool"), str) and isinstance(args.get("arguments"), dict) else name
+    if not isinstance(args, dict) or not isinstance(args.get("tool"), str):
+        return name
+    if isinstance(args.get("arguments"), dict):
+        return args["tool"]
+    return args["tool"] if "arguments" not in args and args["tool"] in LAZY_TOOLS and _no_required(args["tool"]) else name      # it ran: nothing to describe
+
+
+def _no_required(tool: str) -> bool:
+    policy = definitions().get(tool)
+    return policy is not None and not policy.args_schema.model_json_schema().get("required")
+
+
+def takes_no_arguments(run, tool: str) -> bool:
+    """True when the lazy tool this run lists has no required argument: a call with only ``tool`` then runs it (with ``{}``) rather than
+    describing it, as a direct call would."""
+    return tool in names_in(getattr(run, "schemas", None)) and _no_required(tool)
 
 
 def describe(run, tool: str) -> dict:

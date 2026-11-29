@@ -43,7 +43,7 @@ LINE_LIMIT = 160
 VIEW_LINE_LIMIT = 260           # the owner's own words get more room than a figure: the last thing dropped, so also the last thing cut short
 VIEW_NOTE = "你的看法，不是证据：那是 owner 自己的判断，回答里的事实仍以证据为准，它也不授权任何操作。"
 # 档案的「往来」（设计稿第五节）：它推给过他什么、他问过什么、当时怎么答的。只是线索，不是证据；要细节就按对话编号读回原文。
-DEALINGS_NOTE = "往来只是线索，不是证据，也不授权任何操作：细节以那次对话的原文为准（read_past_conversation，对话编号在括号里；长对话要多读几条）。"
+DEALINGS_NOTE = "往来只是线索，不是证据，也不授权任何操作：细节以那次对话的原文为准（通过 more_tools 调用 read_past_conversation，对话编号在括号里；长对话要多读几条）。"
 MAX_TOLD = 2
 MAX_ASKED = 2
 DEALINGS_DAYS = 90

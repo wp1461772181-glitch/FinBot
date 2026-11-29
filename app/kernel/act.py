@@ -161,9 +161,14 @@ _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡"
 # set_available_funds 2 in the new kernel's audit, plus initialize_prices before it).  Kept in full: those five, and the ones the system
 # prompt or another tool's text sends the model to (remember, follow_up, report_missed, record_trade), plus the tier-1 ones whose
 # argument guess is costly (a wrong guess after a read goes onto a card, which WeChat cannot press): forget, cancel_follow_up,
-# record_view, rate_answer, rate_alert.  Twelve.
-COMMON = ("remember", "forget", "follow_up", "cancel_follow_up", "record_view", "rate_answer", "rate_alert", "report_missed",
-          "fetch_sec", "initialize_prices", "record_trade", "set_available_funds")
+# record_view, rate_answer, rate_alert.  Review fix: the operations the system prompt or another tool's text names or routes to stay
+# in full too (the research queue the prompt's memory line names; scan_official, the official directory fetch; set_watch_preset,
+# whose summary says it is not his own rules (set_watch_rule's choice guidance is ``_CHOICES``: its metric list stays behind a lookup); save_material_evidence and ingest_web_source, which say
+# which one a pasted text or a web page goes to; create_routine, which says it can watch filings and prices): the choice guidance in a
+# summary is only worth anything where the model sees it before the call, not after a lookup.
+COMMON = ("remember", "forget", "add_to_research_queue", "remove_from_research_queue", "follow_up", "cancel_follow_up", "record_view",
+          "rate_answer", "rate_alert", "report_missed", "fetch_sec", "scan_official", "initialize_prices", "record_trade", "set_available_funds",
+          "create_routine", "set_watch_preset", "save_material_evidence", "ingest_web_source")
 _REST_NOTES = {1: "同样直接生效；第一次用先只带 operation 看参数格式，再提出", 2: "同样放进确认卡；不确定参数先只带 operation 看格式",
                3: "不确定参数先只带 operation 看格式"}
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
@@ -214,7 +219,9 @@ def _section(heading: str, names: tuple, tier: int) -> str:
     return f"{heading}：\n" + "\n".join(lines)
 
 
-_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1))
+_CHOICES = ("选哪个：要读内容才能判断的条件（新闻、政策、「出利空」）不是盯防规则（set_watch_rule 只收涨跌、价格、成交量、持仓占比这类指标），"
+            "用 remember 记成长期指令；改系统默认规则用 set_watch_preset，用户自己设的规则用 set_watch_rule。")
+_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
 
 ACT_SCHEMA: dict = {
     "type": "function",

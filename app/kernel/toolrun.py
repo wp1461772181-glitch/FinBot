@@ -457,10 +457,15 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
             asked = lazy.unwrap(args)
             if isinstance(asked, dict):
                 refused = asked
-            elif asked[0] not in behind:
+            elif asked[0] in behind:
+                if not asked[2]:
+                    name, args, wrapped = asked[0], asked[1], True
+                elif lazy.takes_no_arguments(run, asked[0]):
+                    name, args, wrapped = asked[0], {}, True      # nothing to describe: only ``tool`` runs it
+            elif asked[0] in run.tool_names and asked[0] not in helper.OWN_TOOLS and asked[0] != lazy.USE_TOOL:
+                name, args, wrapped = asked[0], asked[1] or {}, True      # an always-offered read named through the entry: run it as the direct call it is
+            else:
                 refused = lazy.NOT_LISTED
-            elif not asked[2]:
-                name, args, wrapped = asked[0], asked[1], True
         items.append(_Call(call["id"], name, args, result=refused))
         mark_timeline(run, "tool", call_id=call["id"], name=name, **({"via": lazy.USE_TOOL} if wrapped else {}))
         await run.emit({"event": "tool_start", "call_id": call["id"], "name": name, "arguments": args or {}})

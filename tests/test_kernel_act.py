@@ -63,6 +63,8 @@ def test_act_schema_lists_each_operation_under_its_heading():
             sections[current] = []
         elif current and line.startswith(("另有", "（")):
             sections[current].extend(line.split("：", 1)[1].split("、"))      # the rest: names only, under the tier's heading
+        elif current and line.startswith("选哪个"):
+            current = None          # the choice note after the last section
         elif current and "：" in line:
             sections[current].append(line.split("：", 1)[0].strip())
     for heading, tier in zip(headings, (act.TIER1, act.TIER2, act.TIER3)):

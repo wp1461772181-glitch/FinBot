@@ -121,7 +121,7 @@ BOT_REASONS = {
     "invalid_focus_symbol": "关注公司的代码不合规：大写字母开头，最长 10 位（AAPL、BRK.B）。",
     "too_many_companies": f"关注公司最多 {bots.MAX_COMPANIES} 家。", "invalid_tool_scope": "tool_scope 要是工具名的列表。",
     "unknown_tool": "tool_scope 里有不存在的工具名；基础工具自动保留，不用写。",
-    "unknown_model": "模型目录里没有这个名字；用 list_models 看有哪些。", "model_key_missing": "这个模型还没有配置密钥，不能给 bot 用。",
+    "unknown_model": "模型目录里没有这个名字；通过 more_tools 调用 list_models 看有哪些。", "model_key_missing": "这个模型还没有配置密钥，不能给 bot 用。",
     "invalid_reasoning_effort": "推理强度只能是 none、minimal、low、medium、high、xhigh、max 之一。",
     "default_bot_not_hidden": "默认助理不能隐藏。", "name_taken": "已经有同名的 bot。", "too_many_bots": f"bot 已经有 {bots.MAX_BOTS} 个，不能再新建。",
     "invalid_skills": "skills 要是技能 id 的列表（最多 20 个）。", "unknown_skill": "技能 id 不存在，或还不是可用状态（草稿不行）。",
@@ -138,9 +138,9 @@ SKILL_REASONS = {
     "skill_is_draft": "这是还没保存的草稿，要先在技能页保存才能启用或停用。", "nothing_to_change": "和现在一模一样，没有要改的。",
 }
 MODEL_REASONS = {
-    "model_not_found": "模型目录里没有这个名字；用 list_models 看有哪些。", "invalid_name": "模型名不合规；用 list_models 看有哪些。",
+    "model_not_found": "模型目录里没有这个名字；通过 more_tools 调用 list_models 看有哪些。", "invalid_name": "模型名不合规；通过 more_tools 调用 list_models 看有哪些。",
     "default_from_file": "默认模型由配置文件定死了，这里改不了。", "model_from_file": "这个模型来自配置文件，不能设为默认。",
-    "unknown_model": "模型目录里没有这个名字；用 list_models 看有哪些。", "unknown_role": "后台角色只有 earnings、forecast、judge、fallback、helper。",
+    "unknown_model": "模型目录里没有这个名字；通过 more_tools 调用 list_models 看有哪些。", "unknown_role": "后台角色只有 earnings、forecast、judge、fallback、helper。",
     "invalid_channels": "渠道只能是 telegram、wechat，不能重复，至少一个；mode 只能是 first 或 all。",
     "nothing_to_change": "和现在一模一样，没有要改的。",
 }

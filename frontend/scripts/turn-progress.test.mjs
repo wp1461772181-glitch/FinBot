@@ -12,7 +12,7 @@ test("an old-engine message and a kernel turn that answered directly have no mod
 });
 
 test("the kernel's own tools are not lookups", () => {
-  assert.deepEqual(KERNEL_TOOLS, ["escalate", "plan"]);
+  assert.deepEqual(KERNEL_TOOLS, ["escalate", "plan", "more_tools"]);
   assert.deepEqual(lookups(base.toolTrace).map((x) => x.name), ["query_financials", "query_stock_prices"]);
   assert.equal(progressModel(base).lookupCount, 2);
 });

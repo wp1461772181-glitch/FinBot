@@ -64,7 +64,7 @@ class SourceWriteArgs(SymbolArgs):
     source_id:str=Field(pattern=r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
     source_type:Literal['official_filing','uploaded_media','ai_analysis']='official_filing'
 class AnalyzeArgs(SourceWriteArgs):
-    catalog_model:str|None=Field(default=None,min_length=1,max_length=40,description='The name of a model of the catalog (list_models) to analyse with; omitted: the default analysis model.')
+    catalog_model:str|None=Field(default=None,min_length=1,max_length=40,description='The name of a model of the catalog (call list_models through more_tools) to analyse with; omitted: the default analysis model.')
     force:bool=Field(default=False,description='Run the analysis again even when this source already has one.')
 class ListModelsArgs(Args):pass
 class ListWorkArgs(Args):pass
@@ -243,7 +243,7 @@ class _BotFields(Args):
     focus_theme:str|None=Field(default=None,max_length=200,description='A theme the bot watches; "" clears it.')
     tool_scope:list[str]|None=Field(default=None,max_length=80,description='Only these tools (the always-on basics stay). Use all_tools to remove a restriction.')
     all_tools:Literal[True]|None=Field(default=None,description='true: the bot may use every tool (no restriction).')
-    model:str|None=Field(default=None,max_length=40,description='A catalog model name with a key set (list_models). Use use_default_model to go back to the default.')
+    model:str|None=Field(default=None,max_length=40,description='A catalog model name with a key set (call list_models through more_tools). Use use_default_model to go back to the default.')
     use_default_model:Literal[True]|None=Field(default=None,description="true: the bot follows the catalog's default model.")
     reasoning_effort:str|None=Field(default=None,max_length=16,description='none, minimal, low, medium, high, xhigh or max. Use use_default_effort to go back to the default.')
     use_default_effort:Literal[True]|None=Field(default=None,description='true: the bot follows the environment default effort.')
@@ -282,10 +282,10 @@ class ManageSkillArgs(Args):
         if self.action!='edit' and given:raise ValueError('only edit takes fields')
         return self
 class SetDefaultModelArgs(Args):
-    name:str=Field(min_length=1,max_length=40,description='A catalog model name (list_models).')
+    name:str=Field(min_length=1,max_length=40,description='A catalog model name (call list_models through more_tools).')
 class SetModelRoleArgs(Args):
     role:Literal['earnings','forecast','judge','fallback','helper','memory']=Field(description="earnings: the earnings-release reader; forecast: the forecast's probabilities; judge: the claim judge; fallback: the backup chat model; helper: the model the helper (delegate) runs on; memory: the monthly memory review.")
-    model:str|None=Field(default=None,max_length=40,description='A catalog model name (list_models); omit to go back to the default for that role.')
+    model:str|None=Field(default=None,max_length=40,description='A catalog model name (call list_models through more_tools); omit to go back to the default for that role.')
 class SetChannelPrefsArgs(Args):
     mode:Literal['first','all']=Field(description='first: the first channel that can take a message; all: every one that can.')
     channels:list[Literal['telegram','wechat']]=Field(min_length=1,max_length=2,description='In order of preference.')
@@ -341,7 +341,7 @@ class WatchLevelArgs(Args):
     threshold:float|int=Field(gt=0,description='The number at which this level fires, in the unit of the metric (a percent, dollars, or a multiple).')
     level:Literal['remind','urgent']=Field(description='remind: a notice. urgent: the owner asked for it to be loud (「加急」「紧急」「一定要叫我」). At most one urgent, and it is the further level.')
 class SetWatchRuleArgs(Args):
-    rule_id:str|None=Field(default=None,max_length=64,description="Omit to make a new rule. To change one of his rules, its id (from list_watch_rules, or the lookup of set_watch_rule); then pass only what changes.")
+    rule_id:str|None=Field(default=None,max_length=64,description="Omit to make a new rule. To change one of his rules, its id (from list_watch_rules called through more_tools, or the lookup of set_watch_rule); then pass only what changes.")
     symbol:str|None=Field(default=None,pattern=r'^[A-Za-z]{1,5}(?:[.-][A-Za-z]{1,2})?$',description='The ticker, for example INTC.')
     metric:Literal['day_change','open_change','cost_change','n_day_change','price','volume_ratio','position_pnl','position_weight','down_days','high_52w','low_52w']|None=Field(default=None,description=(
         'What is measured: day_change (price vs yesterday close, %), open_change (vs today regular-session open, %), cost_change (vs his average cost, %, holdings only), '
@@ -367,7 +367,7 @@ class SetAlertSettingsArgs(Args):
     sensitivity:Literal['quiet','standard','sensitive']|None=Field(default=None,description='How easily a day move is told: quiet (安静), standard (标准), sensitive (灵敏). Leave out to keep it.')
     short_moves:bool|None=Field(default=None,description='The 5-minute moves switch (5 分钟急动提醒): true on, false off. Leave out to keep it.')
 class DeleteWatchRuleArgs(Args):
-    rule_id:str=Field(min_length=1,max_length=64,description="The rule to delete: its id from list_watch_rules or from the lookup of delete_watch_rule.")
+    rule_id:str=Field(min_length=1,max_length=64,description="The rule to delete: its id from list_watch_rules (called through more_tools) or from the lookup of delete_watch_rule.")
 class ListWatchRulesArgs(Args):pass
 class NotifyArgs(Args):
     # No recipient: the server sends only to the owner's bound Telegram chat.
@@ -507,7 +507,7 @@ EXTRA=(
  ('use_result_set',ExistingArgs,'card','Select exact one-based positions from a returned result set, then summarize them (for a set from an earlier turn: results returned in this turn are already numbered evidence, so cite their [n]) or propose a confirmed import/analyze/index.'),
  ('fetch_sec',FilingWriteArgs,'costly','Propose fetching a saved SEC filing original. Server confirmation required; optional accession or latest form.'),
  ('refresh_sec',FilingWriteArgs,'costly','Propose refreshing the original SEC document. Confirmation required.'),
- ('analyze',AnalyzeArgs,'costly','Propose paid AI analysis of an exact saved source. catalog_model names a model of the catalog to analyse with (list_models shows them; omitted: the default analysis model); force runs it again when the source already has an analysis. Confirmation required.'),
+ ('analyze',AnalyzeArgs,'costly','Propose paid AI analysis of an exact saved source. catalog_model names a model of the catalog to analyse with (call list_models through more_tools to see them; omitted: the default analysis model); force runs it again when the source already has an analysis. Confirmation required.'),
  ('import',SourceWriteArgs,'costly','Propose importing one exact saved source into the knowledge library. Confirmation required.'),
  ('index',IndexArgs,'costly','Propose building pending knowledge embeddings for an exact source or a bounded batch. Confirmation required.'),
  ('forecast',ForecastArgs,'costly','Propose a new research forecast, using only user-requested saved source IDs. Confirmation required.'),
@@ -560,7 +560,7 @@ EXTRA=(
  ('set_watch_rule',SetWatchRuleArgs,'reversible',"Propose one rule for when the owner wants to be told about a stock (「英特尔涨跌 10% 提醒我，20% 加急」, 「跌破 90 叫我」, 「成交量放大到平时 3 倍告诉我」), or change one of his rules with rule_id. You fill the fields only: the system writes the plain-language reading and a 30-day dry run on the card, so do not describe the rule yourself; tell him to check the card. The sentinel checks the rule every minute without a model. Only conditions that are numbers on price, volume or his holding are rules: a condition that needs reading content (news, policy, 「出利空」) is not, remember it as an instruction instead. Options, short interest and analyst ratings have no data here: say the system cannot watch them. Owner confirmation card."),
  ('set_watch_preset',SetWatchPresetArgs,'reversible',"Propose a change to one of the system's default watch rules when the owner asks (「单只占比的提醒改成 40%」, 「别再提醒我新高了」, 「恢复默认」): switch it off or on, new levels, or back to the default. You fill the fields only; the system writes the old and new reading and a 30-day dry run on the card. The stop price and filings are hard guarantees and cannot be turned off: tell him so. Owner confirmation card."),
  ('set_alert_settings',SetAlertSettingsArgs,'reversible',"Propose the owner's alert sensitivity (安静 quiet / 标准 standard / 灵敏 sensitive) and the 5-minute moves switch when he asks (「灵敏度调成安静」, 「开 5 分钟急动」). The card shows the sigma numbers in words. Owner confirmation card."),
- ('delete_watch_rule',DeleteWatchRuleArgs,'reversible',"Propose deleting one of the owner's own watch rules when he asks (不用盯了, 删掉那条). Call act with only operation delete_watch_rule (or list_watch_rules) first to get the ids. Owner confirmation card."),
+ ('delete_watch_rule',DeleteWatchRuleArgs,'reversible',"Propose deleting one of the owner's own watch rules when he asks (不用盯了, 删掉那条). Call act with only operation delete_watch_rule (or call list_watch_rules through more_tools) first to get the ids. Owner confirmation card."),
  ('list_watch_rules',ListWatchRulesArgs,'read',"List what the system watches for the owner: the rules he set himself (id, plain-language reading, created on, when it last fired if known) and the system's default rules (each marked 系统默认, with whether it is on and its numbers, and which stocks it leaves to his own rules). Use it when he asks what you are watching for him, or before changing or deleting a rule or a default. Owner only."),
 )
 # Owner-only: they act on the owner's own records, so a guest neither sees nor proposes them.

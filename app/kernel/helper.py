@@ -128,7 +128,8 @@ def _owner_spoke(parent) -> bool:
 def helper_schemas(schemas: list[dict], wanted) -> list[dict]:
     """The helper's tool list from the parent's: no kernel tools, only ``wanted`` when given, and without the ``say`` / ``item`` fields (they are for talking to the user)."""
     kept = []
-    for schema in lazy.narrow(schemas, wanted):      # the entry tool of the lazy reads lists only the ones wanted
+    # naming the entry tool itself (``more_tools``) means every lazy read the parent has, entry intact
+    for schema in lazy.narrow(schemas, None if wanted is not None and lazy.USE_TOOL in wanted else wanted):      # the entry tool of the lazy reads lists only the ones wanted
         name = schema["function"]["name"]
         if name in OWN_TOOLS or (wanted is not None and name not in wanted and name != lazy.USE_TOOL):
             continue
