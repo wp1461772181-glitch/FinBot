@@ -78,7 +78,7 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
           {advanced.length > 0 && <SidebarMenuSubItem>
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <CollapsibleTrigger asChild>
-                <SidebarMenuSubButton asChild>
+                <SidebarMenuSubButton asChild isActive={onAdvanced}>
                   <button type="button" data-slot="advanced-toggle" aria-expanded={advancedOpen} className="w-full"><ChevronRight aria-hidden="true" className={advancedOpen ? "rotate-90" : undefined} /><span>{t(ADVANCED_LABEL)}</span></button>
                 </SidebarMenuSubButton>
               </CollapsibleTrigger>

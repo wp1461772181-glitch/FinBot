@@ -46,7 +46,7 @@ export default function MoreDrawer({ open, onOpenChange, props }: { open: boolea
           <BotSwitchList bots={botLinks} activeBotId={props.activeBotId} lineStatus={props.lineStatus} onNavigate={close} onNewBot={props.onNewBot} />
         </>}
         <details open={onAdvancedPage(props.path)} data-slot="advanced-group">
-          <summary className={`${sectionTitle} cursor-pointer`}>{t(ADVANCED_LABEL)}</summary>
+          <summary className="flex min-h-11 cursor-pointer items-center px-4 text-caption font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{t("研究")} · {t(ADVANCED_LABEL)}</summary>
           <ul className="flex flex-col">
             {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.map(item => <li key={item.id}><Link to={areaPath("research", props.symbol, item.id)} onClick={close} aria-current={assistantItem === item.id && onAdvancedPage(props.path) ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}
           </ul>
