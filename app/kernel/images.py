@@ -23,6 +23,7 @@ LEAD = ("他随这条消息发来的图片，已附在下面，直接看，不�
 AGAIN = "（系统附上 read_attachment 要看的图片，不是他的新消息）"
 CANNOT = ("他随这条消息发来了图片（{names}），但你现在用的模型看不了图，图片没有发给你。不要假装看过：如实告诉他这个模型看不了图，{switch}")
 STRIPPED = "（这里原本附着图片，现在没有发给模型）"
+STRIPPED_LEAD = "他发来的图片（只剩编号和文件名，图片本身没有发给你，不要假装看过）："
 SYSTEM_NOTE_PREFIX = "[系统提示："      # act.SYSTEM_NOTE_PREFIX: a user-role line that is not his words
 
 
@@ -90,9 +91,6 @@ async def _attach(run, turn, at: int) -> int:
     rows = [row for row in rows if row is not None]
     if not rows:
         return 0
-    # What he sent is outside material, like a file he had it read (plan A): its text may reach a write only through a card.
-    run.outside_in_prompt = True
-    run.read_results = getattr(run, "read_results", 0) + 1
     if await sees(run) is False:
         from ..agent_model_catalog import seeing_models
         names = await asyncio.to_thread(seeing_models)
@@ -122,6 +120,10 @@ async def _attach(run, turn, at: int) -> int:
         return 0
     run.messages.insert(at, {"role": "user", "content": [{"type": "text", "text": LEAD + "\n" + "\n".join(lines)}, *parts]})
     run.audit["images"] = run.audit.get("images", 0) + len(parts)
+    # What he sent is outside material, like a file he had it read (plan A): its text may reach a write only through a card.  Only a
+    # picture that went to the model counts: one it never saw put no text in front of it.
+    run.outside_in_prompt = True
+    run.read_results = getattr(run, "read_results", 0) + 1
     return len(parts)
 
 
@@ -229,21 +231,26 @@ def refusal_of_pictures(run, failure) -> bool:
         return False
     if getattr(failure, "detail", None) in NOT_PICTURE_CODES:
         return False
-    return (run.model.provider, run.model.model) not in _took_pictures(run)
+    # A model that took this many pictures this turn refuses something else; a picture added since (read again) may still be the cause.
+    return count(run.messages) > _took_pictures(run).get((run.model.provider, run.model.model), 0)
 
 
-def _took_pictures(run) -> set:
+def _took_pictures(run) -> dict:
     found = getattr(run, "_took_pictures", None)
     if found is None:
-        found = set()
+        found = {}
         run._took_pictures = found
     return found
 
 
 def took(run) -> None:
-    """A call that carried pictures succeeded: this model takes them (a later refusal on it is about something else)."""
-    if count(run.messages):
-        _took_pictures(run).add((run.model.provider, run.model.model))
+    """A call succeeded.  With pictures: this model took that many (a later refusal of no more is about something else).  Either way the
+    messages kept from before a ``refused`` are no longer the turn's: the step without the pictures worked, and the turn has gone on."""
+    run._before_strip = None
+    n = count(run.messages)
+    if n:
+        key = (run.model.provider, run.model.model)
+        _took_pictures(run)[key] = max(n, _took_pictures(run).get(key, 0))
 
 
 async def refused(run, failure) -> bool:
@@ -292,6 +299,7 @@ def strip(messages: list[dict]) -> list[dict]:
         content = message.get("content")
         if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
             text = "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+            text = text.replace(LEAD, STRIPPED_LEAD).replace(AGAIN, STRIPPED_LEAD)      # it no longer says the pictures are below
             # Still a user-role message, so it starts with the system-note mark: it is never read as his words (act._history_words).
             message = {**message, "content": f"{SYSTEM_NOTE_PREFIX}{text}\n{STRIPPED}]"}
         out.append(message)

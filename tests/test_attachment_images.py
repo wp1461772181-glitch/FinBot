@@ -311,3 +311,55 @@ def test_a_picture_sent_while_the_turn_works_reaches_the_model_after_his_words(s
     assert run.messages[1]["role"] == "system" and "说明.txt" in run.messages[1]["content"]
     assert images.count(run.messages) == 1 and "[1] 后来发的.png" in run.messages[2]["content"][0]["text"]
     assert run.outside_in_prompt is True and run.read_results == 1
+
+
+def _picture_run(*, pictures=1):
+    from types import SimpleNamespace
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    message = {"role": "user", "content": [{"type": "text", "text": "x"}, *([part] * pictures)]}
+    return SimpleNamespace(messages=[{"role": "user", "content": "问"}, message], model=SimpleNamespace(provider="x", model="y", label="x/y"), audit={})
+
+
+def test_once_the_step_without_the_pictures_worked_a_later_failure_does_not_rewind_the_turn(monkeypatch):
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    monkeypatch.setattr("app.agent_model_catalog.seeing_models", lambda: [])
+    run = _picture_run()
+    refusal = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
+    assert asyncio.run(images.refused(run, refusal)) is True
+    images.took(run)                                   # the step without the pictures answered; the turn goes on
+    run.messages.append({"role": "tool", "content": "{}"})
+    assert images.restore(run) is False and run.messages[-1]["role"] == "tool"
+
+
+def test_a_picture_added_after_the_model_took_some_may_still_be_what_is_refused():
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    run = _picture_run(pictures=1)
+    images.took(run)
+    refusal = ProviderFailure("provider_error", stage="decision", provider_status=413)
+    assert images.refusal_of_pictures(run, refusal) is False
+    run.messages.append(_picture_run(pictures=1).messages[1])          # one more picture, read again
+    assert images.refusal_of_pictures(run, refusal) is True
+
+
+def test_a_picture_the_model_never_saw_does_not_count_as_material_read(store, monkeypatch):
+    from types import SimpleNamespace
+    from app.kernel import images
+    monkeypatch.setattr("app.agent_model_catalog.sees_images", lambda provider, model: False)
+    monkeypatch.setattr("app.agent_model_catalog.seeing_models", lambda: ["Haiku 5.5"])
+    conversation, turn = uuid.uuid4(), str(uuid.uuid4())
+    attachments.bind(OWNER, [attachments.store(OWNER, "a.png", png())["id"]], conversation, turn)
+    run = SimpleNamespace(context=SimpleNamespace(owner_hash=OWNER, conversation_id=str(conversation)), turn_id=turn,
+                          model=SimpleNamespace(provider="x", model="y", label="x/y"), messages=[{"role": "user", "content": "看图"}],
+                          citations=[], audit={}, read_results=0, outside_in_prompt=False)
+    asyncio.run(images.attach_turn_images(run, "看图"))
+    assert run.read_results == 0 and run.outside_in_prompt is False and "看不了图" in run.messages[1]["content"]
+
+
+def test_a_stripped_picture_message_no_longer_says_the_pictures_are_below():
+    from app.kernel import images
+    message = {"role": "user", "content": [{"type": "text", "text": images.LEAD + "\n[1] a.png"},
+                                           {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}
+    text = images.strip([message])[0]["content"]
+    assert "已附在下面" not in text and images.STRIPPED_LEAD in text and "[1] a.png" in text
