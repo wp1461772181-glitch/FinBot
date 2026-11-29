@@ -47,7 +47,12 @@ RECEIVED_TEXT = "收到。"
 MERGED_TEXT = "已并入上一个回答。"
 STOPPED_TEXT = "已停下。"
 QUOTE_CHARS = 30
-NON_TEXT_TEXT = "目前我只能读文字消息，请把内容打成文字发给我。"
+NON_TEXT_TEXT = "语音和视频我还读不了；文字、图片和文件（txt、md、csv、pdf、docx、xlsx）可以直接发给我。"
+# Files (docs/finbot-files-plan-2026-11-29, step 5): what he sends is uploaded to the API as the web page uploads it; what the bot makes goes
+# back as a file after the answer, under the same context token (a send long after his last message is refused: "prepare failed").
+FILE_ONLY_TEXT = "看一下我发的文件"          # the web page's words for a message that is only files
+NO_FILE_TEXT = "没有收到能读的文件。"
+FILE_SEND_FAILED = "文件「{name}」没能发到微信，可以在网页这段对话里下载。"
 CARD_TEXT = "（这一步需要你确认，请到网页或 Telegram 里点确认。）"
 STALE_ALERT = "微信通道的登录失效了，需要重新扫码才能继续收发。我已暂停一小时再试，登录恢复前，原本要发到微信的消息会改发 Telegram。"
 
@@ -123,8 +128,11 @@ class _Progress:
 class Bridge:
     """Everything that decides what happens to one inbound message, with the I/O passed in so tests can fake it."""
 
-    def __init__(self, ilink: wx.Ilink, state: dict, *, owner: str, route, ask, save=lambda: None):
+    def __init__(self, ilink: wx.Ilink, state: dict, *, owner: str, route, ask, save=lambda: None, take=None, made_bytes=None):
+        """``take(media)`` turns one inbound picture or file (``wx.inbound_media``) into an attachment id: ``(id, None)`` or ``(None, sentence)``.
+        ``made_bytes(file)`` is the content of a file the bot made, or None.  Without them files are not handled."""
         self.ilink, self.state, self.owner, self.route, self.ask, self.save = ilink, state, owner, route, ask, save
+        self.take, self.made_bytes = take, made_bytes
         self.locks: dict[str, asyncio.Lock] = {}
         self.active: dict[str, int] = {}  # turns handed to the lock path per bot (running or waiting for the old engine)
         self.tasks: set[asyncio.Task] = set()
@@ -225,10 +233,13 @@ class Bridge:
         if token:
             self.state.setdefault("context_tokens", {})[uid] = token
         text = wx.inbound_text(message)
-        if not text:
+        media = wx.inbound_media(message) if self.take is not None else []
+        if not text and not media:
             await self.reply(uid, token, NON_TEXT_TEXT)
             return
         target = await asyncio.to_thread(self.route, self.owner, text, None)
+        if media:
+            target = {**target, "text": target.get("text") or FILE_ONLY_TEXT, "media": media}
         if not target.get("text"):
             return
         _log("inbound", chars=len(text), bot=target.get("bot_name"), has_context_token=bool(token), fields=sorted(str(k) for k in message)[:40])
@@ -248,6 +259,8 @@ class Bridge:
         """One turn on the lock path (one at a time per bot).  The caller has counted it in ``active``."""
         try:
             async with self.locks.setdefault(target["bot_id"], asyncio.Lock()):
+                if not await self._take_media(uid, token, target):
+                    return
                 progress = _Progress(lambda text: self._send_progress(uid, token, text))
                 seen: dict = {}
                 slow = asyncio.create_task(self._slow_note(uid, token, progress))
@@ -272,6 +285,10 @@ class Bridge:
             """What the backend did with a message that arrived while another answer was running."""
             if kind in ("received", "merged", "stopped", "separate"):
                 seen[kind] = True
+            if kind == "file" and isinstance(data.get("file"), dict) and data["file"].get("id"):
+                made = seen.setdefault("made", [])
+                if all(item.get("id") != data["file"]["id"] for item in made):
+                    made.append(data["file"])         # a file the turn made: sent after the answer
             if kind == "received":
                 await self.reply(uid, token, RECEIVED_TEXT)
             elif kind == "queued":
@@ -297,14 +314,62 @@ class Bridge:
         if cards:
             body += "\n\n" + CARD_TEXT
         await self.reply(uid, token, prefix + body)
+        for item in seen.get("made") or []:
+            await self._send_made(uid, token, item)
+
+    async def _take_media(self, uid: str, token: str | None, target: dict) -> bool:
+        """Turn his pictures and files into attachment ids (once: a message put in line after a busy answer comes here again).  The
+        sentence for each one not taken is sent to him.  False when the message was only files and none could be taken."""
+        media = target.get("media")
+        if not media or self.take is None or "attachment_ids" in target:
+            return True
+        ids, notes = [], []
+        from app.attachments import MAX_PER_MESSAGE
+        if len(media) > MAX_PER_MESSAGE:
+            notes.append(f"一条消息最多带 {MAX_PER_MESSAGE} 个文件，后面 {len(media) - MAX_PER_MESSAGE} 个没有收。")
+        for item in media[:MAX_PER_MESSAGE]:
+            try:
+                taken, note = await self.take(item)
+            except Exception as exc:  # noqa: BLE001 - one file must not cost the message
+                _log("media_failed", error=type(exc).__name__)
+                taken, note = None, f"{item.get('name') or '图片'}：没能取到，请再发一次。"
+            if taken:
+                ids.append(taken)
+            if note:
+                notes.append(note)
+        target["attachment_ids"] = ids
+        _log("media", taken=len(ids), refused=len(notes))
+        if notes:
+            await self.reply(uid, token, "\n".join(notes))
+        if not ids and target.get("text") == FILE_ONLY_TEXT:
+            if not notes:
+                await self.reply(uid, token, NO_FILE_TEXT)
+            return False
+        return True
+
+    async def _send_made(self, uid: str, token: str | None, item: dict) -> None:
+        """A file the turn made, sent as a WeChat file; when it cannot be, a line says where it is."""
+        name = str(item.get("filename") or "文件")
+        reason = "no_content"
+        try:
+            content = await self.made_bytes(item) if self.made_bytes is not None else None
+            if content:
+                reason = wx.send_result(await self.ilink.send_media(uid, content, name, "file", token))
+        except Exception as exc:  # noqa: BLE001
+            reason = str(exc) if isinstance(exc, wx.MediaError) else type(exc).__name__
+        if reason:
+            _log("made_file_failed", reason=reason)
+            await self.reply(uid, token, FILE_SEND_FAILED.format(name=name))
 
     async def _interject(self, uid: str, token: str | None, target: dict) -> None:
         """A message sent while the bot's answer is running: posted at once, no lock, no local queue."""
+        if not await self._take_media(uid, token, target):
+            return
         progress = _Progress(lambda text: self._send_progress(uid, token, text))
         seen: dict = {}
         try:
             answer, cards, _cid = await self.ask(target["bot_id"], target["text"],
-                                                 on_event=self._recorder(uid, token, seen, progress))
+                                                 on_event=self._recorder(uid, token, seen, progress), **_files(target))
         except ConversationBusy:
             # An engine that cannot take it answers 409: wait in line the old way.
             bot = target["bot_id"]
@@ -338,7 +403,7 @@ class Bridge:
         while True:
             try:
                 progress.start()  # the 10 s clock runs from the stream, not from waiting in line
-                answer, cards, _cid = await self.ask(target["bot_id"], target["text"], on_event=on_event)
+                answer, cards, _cid = await self.ask(target["bot_id"], target["text"], on_event=on_event, **_files(target))
                 return answer, cards
             except ConversationBusy as busy:
                 progress.stop()
@@ -348,6 +413,11 @@ class Bridge:
                     told = True
                     await self.reply(uid, token, BUSY_WAITING_TEXT)
                 await asyncio.sleep(BUSY_RETRY_DELAY)
+
+
+def _files(target: dict) -> dict:
+    """The ``ask`` keyword for the files of this message, only when there are any."""
+    return {"attachments": target["attachment_ids"]} if target.get("attachment_ids") else {}
 
 
 def parse_turn(raw: str):
@@ -367,7 +437,7 @@ def parse_turn(raw: str):
     return chat_text("".join(parts), None), cards, cid
 
 
-async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None):
+async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None, attachments=None):
     """One turn of the bot through the local stream endpoint.  Returns (answer text, cards, conversation id)."""
     import codecs
 
@@ -377,7 +447,8 @@ async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None
     raw, pending, decoder = "", "", codecs.getincrementaldecoder("utf-8")("replace")
     try:
         async with http.stream("POST", f"{LOCAL_API}/agent-chat/stream",
-                               json={"bot_id": bot_id, "message": text[:MESSAGE_MAX_CHARS], "via": "wechat"},
+                               json={"bot_id": bot_id, "message": text[:MESSAGE_MAX_CHARS], "via": "wechat",
+                                     **({"attachments": list(attachments)} if attachments else {})},
                                headers={"X-Chat-Session": credential, "Accept": "text/event-stream"},
                                timeout=httpx.Timeout(300, connect=CONNECT_TIMEOUT)) as response:
             if response.status_code == 409:
@@ -402,6 +473,49 @@ async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise BackendUnavailable() from exc
     return parse_turn(raw)
+
+
+async def take_media(http, credential: str, media: dict) -> tuple[str | None, str | None]:
+    """One inbound picture or file: fetched from WeChat's CDN, decrypted, uploaded to the API as the web page uploads it.  Returns
+    ``(attachment id, None)`` or ``(None, the sentence for him)`` (the API's own words when it refuses the file)."""
+    import httpx
+    from app import attachments
+    name = media.get("name") or "图片"
+    if (media.get("size") or 0) > attachments.MAX_BYTES:
+        return None, f"{name}：{attachments.MESSAGES['too_large']}"
+    try:
+        content = await wx.download(http, media["item"], attachments.MAX_BYTES)
+    except wx.MediaError as exc:
+        _log("media_download_failed", reason=str(exc))
+        return None, f"{name}：{attachments.MESSAGES['too_large'] if str(exc) == 'too_large' else '没能从微信取到这个文件，请再发一次。'}"
+    if media.get("kind") == "image":
+        name = wx.picture_name(content)
+    try:
+        response = await http.post(f"{LOCAL_API}/agent-chat/attachments", files={"file": (name, content)},
+                                   headers={"X-Chat-Session": credential}, timeout=httpx.Timeout(120, connect=CONNECT_TIMEOUT))
+    except httpx.HTTPError as exc:
+        _log("media_upload_failed", error=type(exc).__name__)
+        return None, f"{name}：后端暂时连不上，文件没有收到。"
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code == 201 and isinstance(body, dict) and body.get("id"):
+        return str(body["id"]), None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    message = detail.get("message") if isinstance(detail, dict) else None
+    return None, f"{name}：{message or '上传失败，请再发一次。'}"
+
+
+async def fetch_made(http, credential: str, item: dict) -> bytes | None:
+    """The bytes of a file the bot made, as the web page downloads it."""
+    import httpx
+    try:
+        response = await http.get(f"{LOCAL_API}/agent-chat/attachments/{item['id']}", headers={"X-Chat-Session": credential},
+                                  timeout=httpx.Timeout(60, connect=CONNECT_TIMEOUT))
+    except httpx.HTTPError:
+        return None
+    return response.content if response.status_code == 200 else None
 
 
 def _lock():
@@ -500,11 +614,17 @@ async def run(dry_run: bool = False) -> int:
         return 1
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as http:
-        async def ask(bot_id, text, on_event=None):
-            return await ask_agent(http, credential, bot_id, text, on_event)
+        async def ask(bot_id, text, on_event=None, attachments=None):
+            return await ask_agent(http, credential, bot_id, text, on_event, attachments)
+
+        async def take(media):
+            return await take_media(http, credential, media)
+
+        async def made_bytes(item):
+            return await fetch_made(http, credential, item)
 
         bridge = Bridge(wx.Ilink(http, state), state, owner=owner, route=agent_telegram.route, ask=ask,
-                        save=lambda: wx.save_state(state))
+                        save=lambda: wx.save_state(state), take=take, made_bytes=made_bytes)
         failures = 0
         _log("bridge_start", bot=state.get("ilink_bot_id"))
         outbox = _start_outbox(bridge)

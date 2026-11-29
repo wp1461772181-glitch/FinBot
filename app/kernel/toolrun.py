@@ -216,8 +216,9 @@ async def _settle_make_file(run, item) -> None:
         item.result = tools.error("tool_failed")
         return
     await run.emit({"event": "file", "file": made})
-    if getattr(context, "via", None) == "telegram":
-        note = "文件已经做好，会在你的回答之后作为文件发到他的 Telegram。回答里用一句话说明文件里有什么；不要贴下载链接。"
+    if getattr(context, "via", None) in ("telegram", "wechat"):
+        where = {"telegram": "Telegram", "wechat": "微信"}[context.via]
+        note = f"文件已经做好，会在你的回答之后作为文件发到他的{where}。回答里用一句话说明文件里有什么；不要贴下载链接。"
     else:
         note = "文件已经做好，会显示在你的回答下面，他点一下就能下载。回答里用一句话说明文件里有什么；不要贴下载链接。"
     if made.get("note"):
