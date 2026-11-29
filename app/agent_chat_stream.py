@@ -1132,8 +1132,12 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
     item["clarification"]={**clarification,"choices":clarification.get("choices") or _legacy_clarification_choices(clarification.get("reason"))}
    if traces_by_turn.get(row["turn_id"]):item["tool_trace"]=traces_by_turn[row["turn_id"]]
    elif isinstance(row.get("tool_calls"),dict) and isinstance(row["tool_calls"].get("tool_trace"),list):item["tool_trace"]=row["tool_calls"]["tool_trace"]
+   # The files the turn made (``owned_message_page`` puts them on its final answer): rebuilt items carry them on, or a page reloaded, or a
+   # turn from Telegram or WeChat, shows the answer without its file (11-29).
+   if row.get("files"):item["files"]=row["files"]
    messages.append(item)
-  elif row.get("role")=="user":messages.append({"role":"user","content":row["content"],"status":row["status"],"turn_id":row["turn_id"],**({"id":row["id"]} if row.get("id") else {})})
+  elif row.get("role")=="user":messages.append({"role":"user","content":row["content"],"status":row["status"],"turn_id":row["turn_id"],**({"id":row["id"]} if row.get("id") else {}),
+                                               **({"attachments":row["attachments"]} if row.get("attachments") else {})})
 
   # A card-answering call has no tool result of its own: whether it is still running or already done
   # depends on what happened to the card.  Ask the server instead of guessing.
