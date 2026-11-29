@@ -1,4 +1,5 @@
 """Personal chat login and owner-scoped conversation listing."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -21,34 +22,21 @@ _attempts_lock = threading.Lock()
 _WINDOW, _MAX_ATTEMPTS = 900, 8
 _PRUNE_ABOVE = 2048  # distinct keys; past this, drop keys whose attempts are all outside the window
 
-def _parse_ip(raw: str):
-    raw = raw.strip()
-    if raw.startswith("["):  # "[v6]" or "[v6]:port"
-        raw = raw[1:].split("]", 1)[0]
-    elif raw.count(":") == 1:  # "v4:port"
-        raw = raw.split(":", 1)[0]
-    try:
-        return ipaddress.ip_address(raw)
-    except ValueError:
-        return None
-
 def _limiter_key(request: Request) -> str:
-    """Who the login limiter counts.  Behind Tailscale serve/Funnel every request reaches us from
-    127.0.0.1, so a loopback peer that carries X-Forwarded-For is keyed by the forwarded address.
-    The right-most entry is used: it is the one the nearest proxy (ours) wrote, so a client-supplied
-    prefix cannot choose its own key (if the proxy overwrites the header there is only one entry).
-    A non-loopback peer is never given that trust.  If uvicorn's ProxyHeadersMiddleware already
-    rewrote client.host, the peer is the real address and is used as is."""
-    peer = request.client.host if request.client else "unknown"
-    peer_ip = _parse_ip(peer)
-    if peer_ip is None or not peer_ip.is_loopback:
-        return peer
-    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
-    if forwarded:
-        ip = _parse_ip(forwarded.rsplit(",", 1)[-1])
-        if ip is not None:
-            return str(ip)
-    return peer
+    """Who the login limiter counts: ``request.client.host`` as uvicorn gives it.  Behind Tailscale Funnel (which proxies to
+    http://127.0.0.1:8000) uvicorn's ProxyHeadersMiddleware, on by default and trusting 127.0.0.1/::1, has already put the real source
+    there (11-29 on the box: uvicorn 0.54.0, no FORWARDED_ALLOW_IPS, its access log shows public addresses for Funnel requests and
+    127.0.0.1 only for the local bridges), so X-Forwarded-For is not read here.  A test pins that default.
+    An IPv6 source is keyed by its /64: one end user usually holds a whole /64, so rotating addresses inside it gets no fresh attempts.
+    IPv4, and anything that does not parse, is used as is."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return host
 
 class LoginBody(BaseModel):
     code: str = Field(min_length=1, max_length=256)
@@ -105,7 +93,8 @@ async def personal_login(body: LoginBody, request: Request):
     if config is None:
         return JSONResponse(status_code=503, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     salt, expected, iterations, credential = config
-    actual = hashlib.pbkdf2_hmac("sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
+    # >= 100k iterations: off the event loop, or every other request waits for it.
+    actual = await asyncio.to_thread(hashlib.pbkdf2_hmac, "sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
     if not hmac.compare_digest(actual, expected):
         return JSONResponse(status_code=401, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     return JSONResponse({"credential": credential}, headers={"Cache-Control": "no-store"})

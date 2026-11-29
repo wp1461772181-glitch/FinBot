@@ -1,4 +1,4 @@
-import base64, hashlib, json
+import base64, json
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from app import agent_chat_identity as identity
@@ -11,62 +11,53 @@ def _client(peer):
 
 def _setup(tmp_path, monkeypatch):
     path = tmp_path / "login.json"
-    salt = b"x" * 32
-    path.write_text(json.dumps({"salt": base64.b64encode(salt).decode(), "hash": base64.b64encode(b"0" * 32).decode(),
+    path.write_text(json.dumps({"salt": base64.b64encode(b"x" * 32).decode(), "hash": base64.b64encode(b"0" * 32).decode(),
                                 "iterations": 100000, "chat_credential": "z" * 64}))
     monkeypatch.setenv("PERSONAL_CHAT_LOGIN_PATH", str(path))
     identity._attempts.clear()
 
 
-def _burn(c, xff=None, n=None):
-    h = {"X-Forwarded-For": xff} if xff else {}
-    return [c.post("/agent-chat/personal-login", json={"code": "wrong"}, headers=h).status_code
-            for _ in range(n or identity._MAX_ATTEMPTS + 1)]
+def _burn(c, n=None):
+    return [c.post("/agent-chat/personal-login", json={"code": "wrong"}).status_code for _ in range(n or identity._MAX_ATTEMPTS + 1)]
 
 
-def test_funnel_ip_blocked_alone(tmp_path, monkeypatch):
+def test_eight_wrong_codes_from_one_host_block_the_ninth(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    c = _client("127.0.0.1")
-    assert _burn(c, "203.0.113.5")[-1] == 429
-    assert _burn(c, "203.0.113.5", 1) == [429]
-    assert _burn(c, "203.0.113.6", 1) == [401]   # another Funnel source is unaffected
-    assert _burn(c, None, 1) == [401]            # so is a direct local request
+    assert _burn(_client("203.0.113.5"), identity._MAX_ATTEMPTS) == [401] * identity._MAX_ATTEMPTS
+    assert _burn(_client("203.0.113.5"), 1) == [429]
+    assert _burn(_client("203.0.113.6"), 1) == [401]      # another IPv4 source is separate
+    assert _burn(_client("127.0.0.1"), 1) == [401]        # so are the local bridges
 
 
-def test_direct_local_requests_share_local_counter(tmp_path, monkeypatch):
+def test_one_ipv6_64_shares_a_counter_and_another_64_does_not(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    c = _client("127.0.0.1")
-    assert _burn(c)[-1] == 429
-    assert _burn(c, None, 1) == [429]
-    assert _burn(c, "203.0.113.5", 1) == [401]
+    assert _burn(_client("2001:db8:1:2::1"))[-1] == 429
+    assert _burn(_client("2001:db8:1:2:ffff:aaaa:bbbb:cccc"), 1) == [429]   # rotating inside the /64 gains nothing
+    assert _burn(_client("2001:db8:1:3::1"), 1) == [401]
 
 
-def test_ipv6_loopback_peer_uses_forwarded(tmp_path, monkeypatch):
+def test_unparsable_host_is_used_as_is(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    c = _client("::1")
-    assert _burn(c, "2001:db8::7")[-1] == 429
-    assert _burn(c, "2001:db8::8", 1) == [401]
+    assert _burn(_client("testclient"))[-1] == 429
+    assert _burn(_client("testclient"), 1) == [429]
 
 
-def test_non_loopback_peer_ignores_spoofed_forwarded(tmp_path, monkeypatch):
+def test_x_forwarded_for_is_not_read_here(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    c = _client("198.51.100.9")
-    assert _burn(c, "203.0.113.1")[-1] == 429
-    assert _burn(c, "203.0.113.2", 1) == [429]   # rotating the header does not escape the limit
+    c = _client("203.0.113.5")
+    for i in range(identity._MAX_ATTEMPTS + 1):
+        status = c.post("/agent-chat/personal-login", json={"code": "wrong"}, headers={"X-Forwarded-For": f"198.51.100.{i}"}).status_code
+    assert status == 429                                   # uvicorn decides who the client is, not a header the limiter parses
 
 
-def test_malformed_forwarded_falls_back_to_peer(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
-    c = _client("127.0.0.1")
-    assert _burn(c, "not-an-ip")[-1] == 429
-    assert _burn(c, None, 1) == [429]            # counted against the local peer
-
-
-def test_rightmost_forwarded_entry_is_used(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
-    c = _client("127.0.0.1")
-    assert _burn(c, "1.1.1.1, 203.0.113.5")[-1] == 429
-    assert _burn(c, "9.9.9.9, 203.0.113.5", 1) == [429]
+def test_uvicorn_defaults_still_make_client_host_the_real_source(monkeypatch):
+    # The limiter relies on this: behind Funnel (proxy on 127.0.0.1) uvicorn rewrites client.host from X-Forwarded-For.
+    import uvicorn
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    config = uvicorn.Config(app=FastAPI())
+    assert config.proxy_headers is True
+    allowed = {h.strip() for h in str(config.forwarded_allow_ips).split(",")}
+    assert "*" in allowed or "127.0.0.1" in allowed
 
 
 def test_attempts_dict_is_pruned(monkeypatch):
