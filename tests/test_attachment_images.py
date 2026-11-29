@@ -185,3 +185,23 @@ def test_whether_a_model_takes_pictures_comes_from_openrouters_listing(monkeypat
     assert catalog.sees_images("openrouter", "deepseek/text-only") is False
     assert catalog.sees_images("openrouter", "old/no-architecture") is None and catalog.sees_images("openrouter", "missing") is None
     assert catalog.sees_images("anthropic", "claude-x") is True and catalog.sees_images("siliconflow", "x") is None
+
+
+def test_a_model_nothing_said_could_see_that_refuses_the_pictures_answers_without_them(env, store, monkeypatch):
+    from app.agent_chat_provider import ProviderFailure
+    refusal = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
+    fake, result, made, _ = _picture_turn(env, store, [refusal, step(text="这个模型看不了图。")], sees=None, monkeypatch=monkeypatch)
+    assert len(fake.calls) == 2 and any(isinstance(m.get("content"), list) for m in fake.calls[0]["messages"])
+    again = fake.calls[1]["messages"]
+    assert not any(isinstance(m.get("content"), list) for m in again)
+    assert any(m.get("role") == "system" and "拒收" in m["content"] and "Haiku 5.5" in m["content"] for m in again)
+    assert result["answer"] == "这个模型看不了图。" and result["audit"]["images_refused"] is True
+
+
+def test_a_refusal_with_no_picture_in_the_messages_is_an_ordinary_failure(env, store, monkeypatch):
+    from app.agent_chat_provider import ProviderFailure
+    from app.kernel import images
+    from types import SimpleNamespace
+    run = SimpleNamespace(messages=[{"role": "user", "content": "问"}], model=SimpleNamespace(provider="x", model="y", label="x/y"), audit={})
+    failure = ProviderFailure("provider_model_unavailable_or_invalid_request", stage="decision", provider_status=400)
+    assert asyncio.run(images.refused(run, failure)) is False

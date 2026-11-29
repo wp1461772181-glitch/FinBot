@@ -231,6 +231,8 @@ async def _model_step(run: _Run, tool_schemas: list[dict], *, tier: str | None =
         try:
             return await _call_model(run, tool_schemas, tier=tier, quiet=quiet)
         except Exception as failure:
+            if await images.refused(run, failure):
+                continue        # a model nothing said could see refused the pictures: the same step again, without them (it is told)
             if run.fallback_used:
                 run.audit["fallback"]["failed"] = True
                 logger.warning("kernel backup model failed too: model=%s reason=%s", run.fallback_used, _failure_code(failure))

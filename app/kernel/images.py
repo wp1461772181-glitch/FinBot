@@ -149,6 +149,25 @@ async def after_reads(run, items) -> list[dict]:
     return [{"role": "user", "content": [{"type": "text", "text": AGAIN + "\n" + "\n".join(lines)}, *parts]}]
 
 
+REFUSED = ("系统把图片发给了你现在用的模型，它的接口拒收了，所以你看不到这些图。不要假装看过：如实告诉他这个模型看不了图，{switch}")
+
+
+async def refused(run, failure) -> bool:
+    """A model whose taking pictures nobody knew (``sees`` None) refused the request that carried them (an invalid-request answer): the
+    pictures are taken out, the model is told, and it is marked as not seeing for the rest of the turn.  True when the step should run again."""
+    status = getattr(failure, "provider_status", None)
+    if status not in (400, 413, 415, 422) or not count(run.messages) or await sees(run) is not None:
+        return False
+    from ..agent_model_catalog import seeing_models
+    names = await asyncio.to_thread(seeing_models)
+    run.messages[:] = strip(run.messages)
+    run.messages.append({"role": "system", "content": REFUSED.format(switch=_switch_sentence(names))})
+    run._sees = ((run.model.provider, run.model.model), False)
+    run.audit["images_refused"] = True
+    logger.warning("kernel: model=%s refused the pictures (status %s); the step runs again without them", run.model.label, status)
+    return True
+
+
 def strip(messages: list[dict]) -> list[dict]:
     """The messages without their pictures (for a model that cannot take them): each picture becomes a line saying it was there."""
     out = []
