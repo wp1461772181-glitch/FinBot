@@ -237,3 +237,8 @@ def test_a_model_that_sees_but_whose_api_refuses_the_pictures_is_told_the_pictur
     again = fake.calls[2]["messages"]
     assert not any(isinstance(m.get("content"), list) for m in again)
     assert any(m.get("role") == "system" and m["content"] == images.REJECTED for m in again) and result["answer"] == "图片没能看到。"
+
+
+def test_a_picture_citation_is_marked_as_a_picture(env, store, monkeypatch):
+    fake, result, made, _ = _picture_turn(env, store, [step(text="营收 1,234,567 [1]")], sees=True, monkeypatch=monkeypatch)
+    assert result["citations"][0]["image"] is True
