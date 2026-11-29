@@ -238,3 +238,44 @@ def test_a_voice_message_or_a_sticker_is_still_ignored(monkeypatch):
     _handle(_Client(), _message(voice={"file_id": "V1"}))
     _handle(_Client(), _message(sticker={"file_id": "S1"}))
     assert sent == [] and asked == []
+
+
+def test_the_ruler_asks_through_the_bridge_with_telegram_stood_in(monkeypatch, tmp_path):
+    """``ruler.run ask --via telegram``: the bridge's code against the API, nothing sent to Telegram, the made file saved."""
+    from ruler import telegram_ask
+    upload = tmp_path / "持仓.csv"
+    upload.write_text("代码,股数\nGPRE,100\n", encoding="utf-8")
+    calls = []
+    stream = ("event: conversation\ndata: {\"conversation_id\": \"c-1\"}\n\n"
+              "event: delta\ndata: {\"text\": \"做好了\"}\n\n"
+              "event: file\ndata: {\"file\": {\"id\": \"m1\", \"filename\": \"持仓.xlsx\", \"media_type\": \"x\"}}\n\n")
+
+    class Api:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, files=None, headers=None, timeout=None, **kw):
+            calls.append(("upload", url, files["file"][0], files["file"][1]))
+            return _Response(201, {"id": "att-1"})
+
+        def stream(self, method, url, json=None, headers=None, timeout=None):
+            calls.append(("stream", url, json))
+            return _Response(200, content=stream.encode())
+
+        async def get(self, url, headers=None, timeout=None, **kw):
+            calls.append(("download", url))
+            return _Response(200, content=b"PK made")
+
+    monkeypatch.setattr(httpx, "AsyncClient", Api)
+    monkeypatch.setattr(bridge, "LOCAL_API", bridge.LOCAL_API)          # the tool points the bridge at its --base; put it back after
+    sent = telegram_ask.ask("http://127.0.0.1:9031", "cred", "b-test", "", [str(upload)], tmp_path / "out")
+    assert calls[0] == ("upload", "http://127.0.0.1:9031/agent-chat/attachments", "持仓.csv", upload.read_bytes())
+    assert calls[1][2]["attachments"] == ["att-1"] and calls[1][2]["via"] == "telegram" and calls[1][2]["message"] == bridge.FILE_ONLY_TEXT
+    assert calls[2] == ("download", "http://127.0.0.1:9031/agent-chat/attachments/m1")
+    assert sent[0] == ("message", "做好了") and sent[1][0] == "document" and (tmp_path / "out" / "持仓.xlsx").read_bytes() == b"PK made"
