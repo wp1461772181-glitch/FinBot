@@ -668,11 +668,15 @@ def fetch_inventory_content(
     # them from formatted prose.  A missing or throttled XBRL response must not
     # cost us the text that was just fetched, so it stays optional.
     if filing.form in FACT_FORMS and filing.filed_at is not None:
+        # Figures the filing already has are kept when SEC gives none this time (a forced re-fetch during a rate limit must not empty
+        # them: 11-29, a revenue tag that cannot be asked now yields no figures at all, see xbrl_financials.collect).
         try:
             figures = collect(active_provider, filing.cik, form=filing.form, filed_at=filing.filed_at, errors=xbrl_errors)
-            filing.content_financials = as_payload(figures) or None
+            payload = as_payload(figures) or None
         except Exception:
-            filing.content_financials = None
+            payload = None
+        if _covers(payload, filing.content_financials):
+            filing.content_financials = payload
     stored_figures = bool(filing.content_financials)
     symbol = filing.symbol
     db.commit()
@@ -683,6 +687,55 @@ def fetch_inventory_content(
         refresh_quietly(symbol)
     db.refresh(filing)
     return filing, False
+
+
+def _covers(new: list | None, stored: list | None) -> bool:
+    """Whether newly collected figures may replace the stored ones: there were none, or the new ones hold every metric the stored ones do
+    (SEC rate-limited on one metric must not cost a filing a figure it had)."""
+    had = {f.get("metric") for f in stored or [] if isinstance(f, dict)}
+    got = {f.get("metric") for f in new or [] if isinstance(f, dict)}
+    return not had or (bool(new) and had <= got)
+
+
+MISSING_FIGURES_DAYS = 120       # how far back a periodic report without figures is asked for them again
+_ASKED_AT: dict[str, float] = {}  # accession -> when this process last asked for its figures: those not asked yet go first
+MISSING_FIGURES_PER_PASS = 5
+
+
+def store_missing_figures(*, provider: SecEdgarProvider | None = None, today: date | None = None, symbol: str | None = None) -> dict:
+    """Ask XBRL again for recent periodic reports whose body is stored and whose figures are not (SEC was rate-limited when they were fetched,
+    or a revenue tag could not be asked: xbrl_financials.collect keeps nothing then).  A company whose archive is built is not built again and
+    the monitors read a fetched filing from the store, so nothing else asks.  At most MISSING_FIGURES_PER_PASS filings a pass, newest first;
+    returns ``{"asked", "stored", "symbols"}`` (the caller refreshes the facts of ``symbols``).  ``symbol`` limits the pass to one company."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from .database import SessionLocal
+    since = (today or datetime.now(UTC).date()) - timedelta(days=MISSING_FIGURES_DAYS)
+    out = {"asked": 0, "stored": 0, "symbols": []}
+    with SessionLocal() as db:
+        # "No figures" is a SQL NULL or a JSON null (what assigning None to the column stores), so the rows are told apart here, not in SQL.
+        recent = db.execute(select(SecFilingInventory.symbol, SecFilingInventory.accession_number, SecFilingInventory.content_financials).where(
+            SecFilingInventory.form.in_(sorted(FACT_FORMS)), SecFilingInventory.content_status == "fetched", SecFilingInventory.filed_at >= since,
+            *([SecFilingInventory.symbol == symbol] if symbol else [])).order_by(SecFilingInventory.filed_at.desc())).all()
+        # Newest first among those this process has not asked yet, then the ones asked longest ago: a report SEC will never give figures
+        # for (an IFRS 20-F) takes its turn and does not keep a later one waiting.
+        waiting = sorted(((s, a) for s, a, figures in recent if not figures), key=lambda item: _ASKED_AT.get(item[1], 0.0))[:MISSING_FIGURES_PER_PASS]
+        active = provider or (SecEdgarProvider() if waiting else None)
+        for symbol, accession in waiting:
+            out["asked"] += 1
+            _ASKED_AT[accession] = time.monotonic()
+            try:
+                stored = store_inventory_figures(symbol=symbol, accession_number=accession, db=db, provider=active)
+            except Exception:  # noqa: BLE001 - one filing SEC will not answer for does not stop the rest
+                db.rollback()
+                stored = False
+            if stored:
+                out["stored"] += 1
+                if symbol not in out["symbols"]:
+                    out["symbols"].append(symbol)
+    return out
 
 
 def store_inventory_figures(*, symbol: str, accession_number: str, db: Session, provider: SecEdgarProvider | None = None,

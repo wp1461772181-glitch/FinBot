@@ -255,7 +255,7 @@ def _xbrl_problem(errors: list) -> str | None:
     """The first rate-limit, auth or timeout error among the XBRL requests (a 404 is just a concept the company does not use)."""
     for exc in errors:
         reason = _reason(exc)
-        if reason in ("http_429", "http_403", "http_401", "timeout"):
+        if reason in ("http_429", "http_403", "http_401", "timeout") or reason.startswith("http_5"):
             return f"xbrl_{reason.removeprefix('http_')}"
     return None
 

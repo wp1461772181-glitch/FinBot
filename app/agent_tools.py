@@ -692,6 +692,14 @@ async def _financials_widened(symbol,metrics,fiscal_year,fiscal_period,form,late
             for row in added:row["widened"]="newer_other_form"
             appended+=added
     final=shown+appended[:WIDEN_ROW_LIMIT]
+    # A mark from the facts' own cross-check (company_facts, 11-29: a period whose net income is above its revenue): shown beside the figure.
+    try:
+        from .company_facts import cautions
+        marks=await asyncio.to_thread(cautions,symbol) if final else {}
+    except Exception:marks={}
+    for row in final:
+        mark=marks.get((row["metric"],str(row["period_end"])[:10],row["period_span"])) if not row.get("basis") else None      # a periodic report's figure, not a release's
+        if mark:row["caution"]=mark
     rungs={}
     for row in final:
         if row.get("widened"):

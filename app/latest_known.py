@@ -759,7 +759,8 @@ def _fit(*variants: str) -> str | None:
 
 def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[str]:
     """At most six lines: the quarter's heading, then revenue (with quarter-on-quarter), revenue year-on-year, gross margin, net income and
-    operating cash flow, each as far as the code-built facts hold it.  A company without a quarter with revenue gets nothing."""
+    operating cash flow, each as far as the code-built facts hold it; and one more when the facts' cross-check marked the revenue (its
+    sentence, beside the number).  A company without a quarter with revenue gets nothing."""
     if not quarter:
         return []
     cites = _Cites(symbol, quarter, rows)
@@ -783,6 +784,7 @@ def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[s
     yoy = cites.growth(ratios.get("revenue_yoy"), "同比", "去年同期")
     if yoy:
         lines.append(_fit(f"  营收{yoy[0]}{yoy[1]}", f"  营收{yoy[0]}"))
+    after_revenue = len(lines)
 
     margin = ratios.get("gross_margin")
     if margin and margin.get("status") == "ok" and margin.get("value") is not None and len(margin["parents"]) == 2:
@@ -804,7 +806,11 @@ def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[s
     if cash is not None:
         head = f"  经营现金流 {_money(cash[1])}{mark(cash[0])}"
         lines.append(_fit(f"{head}{cites.derived_note(cash[2]) or '（单季）'}", head))
-    return lines[:6] + _guidance_lines(cites, quarter, revenue)
+    lines = lines[:6]
+    if top["revenue"].get("caution"):
+        # A mark from the facts' own cross-check (company_facts): said under the revenue lines, beyond the six (no figure gives way to it).
+        lines.insert(after_revenue, _cap(f"  （注意：{top['revenue']['caution']}）"))
+    return lines + _guidance_lines(cites, quarter, revenue)
 
 
 _NEXT_PERIOD = {"Q1": ("Q2", 0), "Q2": ("Q3", 0), "Q3": ("Q4", 0), "Q4": ("Q1", 1)}
@@ -1027,6 +1033,8 @@ _REASONS = {
     "xbrl_403": "SEC 拒绝了取财务数字的请求",
     "xbrl_401": "SEC 拒绝了取财务数字的请求",
     "xbrl_timeout": "取财务数字超时",
+    "xbrl_500": "SEC 服务出错，财务数字没取到", "xbrl_502": "SEC 服务出错，财务数字没取到", "xbrl_503": "SEC 服务出错，财务数字没取到",
+    "xbrl_504": "SEC 服务出错，财务数字没取到",
     "unavailable": "部分公告取不到",
     "sec_unavailable": "SEC 暂时取不到",
     "deadline": "超过了 5 分钟的时限",

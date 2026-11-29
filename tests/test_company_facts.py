@@ -517,3 +517,155 @@ def test_a_skipped_comparison_leaves_a_note_on_the_stated_quarter(world):
     cf.refresh(symbol)
     stated = facts(symbol)[('revenue', '2026-03-31', 'quarter')]
     assert stated.status == 'ok' and stated.reason and 'not compared' in stated.reason
+
+
+# --- the cross-check mark (11-29: GPRE's revenue was stored at a tenth of the total and nothing said so) ---------------------------
+
+def absent_tag():
+    """What the provider raises for a tag the company does not use: its error, caused by SEC's 404."""
+    from urllib.error import HTTPError
+    error = ValueError("SEC request failed")
+    error.__cause__ = HTTPError("u", 404, "Not Found", None, None)
+    return error
+
+
+def gpre_like(revenue):
+    return [{'form': '10-Q', 'filed': date(2026, 11, 6), 'figures': [
+        figure('revenue', 'Revenue', [p('2026-07-01', '2026-09-30', revenue, 2026, 'Q3')]),
+        figure('net_income', 'Net income', [p('2026-07-01', '2026-09-30', 85_436_000, 2026, 'Q3')])]}]
+
+
+def test_a_net_income_above_revenue_is_marked_beside_the_figure_and_the_figure_stays(world):
+    symbol = world(gpre_like(50_373_000))
+    done = cf.refresh(symbol)
+    revenue = facts(symbol)[('revenue', '2026-09-30', 'quarter')]
+    assert revenue.status == 'ok' and int(revenue.value) == 50_373_000          # marked, not withheld
+    assert '85,436,000' in revenue.reason and '50,373,000' in revenue.reason and '对照申报原文' in revenue.reason
+    assert done['check_failures'] == [] and [c['metric'] for c in done['cautions']] == ['revenue']
+    assert cf.cautions(symbol) == {('revenue', '2026-09-30', 'quarter'): revenue.reason}
+    quarter = cf.latest_quarter(symbol)
+    assert next(f for f in quarter['facts'] if f['metric'] == 'revenue')['caution'] == revenue.reason
+    assert next(f for f in quarter['facts'] if f['metric'] == 'net_income')['caution'] is None
+
+
+def test_a_net_income_below_revenue_carries_no_mark(world):
+    symbol = world(gpre_like(495_990_000))
+    done = cf.refresh(symbol)
+    assert facts(symbol)[('revenue', '2026-09-30', 'quarter')].reason is None and done['cautions'] == [] and cf.cautions(symbol) == {}
+
+
+def test_the_mark_is_said_in_the_turns_block_and_on_the_figures_tool_row(world):
+    import asyncio
+    from app import latest_known as lk
+    from app.agent_tools import query_financials
+    symbol = world(gpre_like(50_373_000))
+    cf.refresh(symbol)
+    lines = lk._facts_lines(cf.latest_quarter(symbol), symbol, [])
+    at = next(i for i, line in enumerate(lines) if "注意：同期净利润" in line and "对照申报原文" in line)
+    assert lines[at - 1].startswith("  营收") and any(line.startswith("  净利润 ") for line in lines[at + 1:])      # under revenue; no figure gives way
+    rows = asyncio.run(query_financials.ainvoke({"symbol": symbol, "metrics": ["revenue", "net_income"]}))["data"]
+    marked = {r["metric"]: r.get("caution") for r in rows}
+    assert "对照申报原文" in marked["revenue"] and marked["net_income"] is None
+
+
+def test_recollecting_a_companys_figures_previews_then_stores_and_rebuilds(world):
+    """scripts/recollect_figures.py: the stored figures of a filing are asked for again under the current rule; the preview writes nothing."""
+    from scripts import recollect_figures as tool
+
+    def entry(value):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": value, "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-06"}
+
+    class Sec:
+        answers = {"RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [entry(50_373_000)]}},
+                   "Revenues": {"units": {"USD": [entry(495_990_000)]}}, "NetIncomeLoss": {"units": {"USD": [entry(85_436_000)]}}}
+
+        def company_concept(self, cik, concept):
+            if concept not in self.answers:
+                raise absent_tag()
+            return self.answers[concept]
+
+    symbol = world(gpre_like(50_373_000))
+    cf.refresh(symbol)
+    preview = tool.recollect(symbol, write=False, provider=Sec())
+    assert preview["filings"] == 1 and "50,373,000" in preview["changed"][0]["changes"][-1] and "Revenues 495,990,000" in preview["changed"][0]["changes"][-1]
+    assert int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 50_373_000          # nothing written
+    done = tool.recollect(symbol, write=True, provider=Sec())
+    fact = facts(symbol)[('revenue', '2026-09-30', 'quarter')]
+    assert int(fact.value) == 495_990_000 and fact.concept == "Revenues" and fact.reason is None and done["facts"]["cautions"] == []
+    assert tool.recollect(symbol, write=False, provider=Sec())["changed"] == []
+
+
+def test_a_builders_own_note_on_a_usable_fact_is_not_shown_as_a_mark():
+    assert cf.is_mark(cf.INCOME_ABOVE_REVENUE.format(income="2", revenue="1")) is True
+    assert cf.is_mark("not compared with the year-to-date figures: the nine months were restated") is False and cf.is_mark(None) is False
+
+
+def test_recollecting_never_replaces_stored_figures_with_a_partial_answer(world):
+    from urllib.error import HTTPError
+    from scripts import recollect_figures as tool
+
+    def entry(value):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": value, "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-06"}
+
+    class Partial:
+        """Revenue answers in full; net income, which the stored figures have, is rate-limited."""
+        def company_concept(self, cik, concept):
+            if concept in ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"):
+                return {"units": {"USD": [entry(495_990_000)]}}
+            if concept == "NetIncomeLoss":
+                try:
+                    raise HTTPError("u", 429, "Too Many Requests", None, None)
+                except HTTPError as exc:
+                    raise ValueError("SEC request failed") from exc
+            raise absent_tag()
+
+    symbol = world(gpre_like(50_373_000))
+    cf.refresh(symbol)
+    done = tool.recollect(symbol, write=True, provider=Partial())
+    assert done["unanswered"] == 1 and done["changed"] == []
+    assert int(facts(symbol)[('net_income', '2026-09-30', 'quarter')].value) == 85_436_000 and int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 50_373_000
+
+
+def test_a_real_one_off_gain_is_one_of_the_two_readings_the_mark_gives():
+    assert '一次性收益' in cf.INCOME_ABOVE_REVENUE and '一部分口径' in cf.INCOME_ABOVE_REVENUE
+
+
+def _limited(error_code=429):
+    from urllib.error import HTTPError
+
+    class Limited:
+        asked = 0
+
+        def company_concept(self, cik, concept):
+            Limited.asked += 1
+            try:
+                raise HTTPError("u", error_code, "x", None, None)
+            except HTTPError as exc:
+                raise ValueError("SEC request failed") from exc
+    return Limited
+
+
+def test_recent_reports_stored_without_figures_are_asked_again_and_old_ones_are_not(world):
+    """A built company's new 10-Q fetched during a rate limit keeps no figures (collect returns none); nothing else asks again, so the
+    facts sweep does (sec_filings.store_missing_figures)."""
+    from app import sec_filings
+    from app.models import SecFilingInventory
+    recent = {'form': '10-Q', 'filed': date(2026, 11, 6), 'figures': None}
+    old = {'form': '10-Q', 'filed': date(2025, 11, 6), 'figures': None}
+    symbol = world([recent, old])
+
+    def entry(value):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": value, "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-06"}
+
+    class Sec:
+        def company_concept(self, cik, concept):
+            if concept in ("Revenues", "NetIncomeLoss"):
+                return {"units": {"USD": [entry(495_990_000 if concept == "Revenues" else 85_436_000)]}}
+            raise absent_tag()
+
+    done = sec_filings.store_missing_figures(provider=Sec(), today=date(2026, 11, 29), symbol=symbol)
+    assert done == {"asked": 1, "stored": 1, "symbols": [symbol]}
+    cf.refresh(symbol)
+    assert int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 495_990_000
+    # The recent one has its figures now; the one from a year ago is past the window: nothing is asked.
+    assert sec_filings.store_missing_figures(provider=_limited()(), today=date(2026, 11, 29), symbol=symbol) == {"asked": 0, "stored": 0, "symbols": []}

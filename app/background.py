@@ -120,8 +120,17 @@ def run_company_facts() -> None:
             log.info("archive subjects: %s", sync_owner_subjects(owner))
     except Exception:  # noqa: BLE001
         log.exception("archive subjects sync failed")
+    try:  # recent periodic reports stored without figures (SEC was rate-limited then) are asked again, before the facts are rebuilt
+        from .sec_filings import store_missing_figures
+
+        asked = store_missing_figures()
+        if asked["asked"]:
+            log.info("missing figures: asked=%s stored=%s symbols=%s", asked["asked"], asked["stored"], asked["symbols"])
+    except Exception:  # noqa: BLE001
+        log.exception("missing figures pass failed")
     done = refresh_all()
-    log.info("company facts: symbols=%s facts=%s ratios=%s errors=%s", done["symbols"], done["facts"], done["ratios"], sorted(done["errors"]))
+    log.info("company facts: symbols=%s facts=%s ratios=%s errors=%s marks=%s", done["symbols"], done["facts"], done["ratios"], sorted(done["errors"]),
+             len(done.get("cautions", [])))
 
 
 def run_earnings_calendar() -> None:

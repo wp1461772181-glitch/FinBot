@@ -165,6 +165,45 @@ def _check_bounds(facts):
                 fact['status'], fact['reason'] = 'check_failed', f"gross_profit {int(fact['value'])} exceeds revenue {int(revenue['value'])}"
 
 
+INCOME_ABOVE_REVENUE = '同期净利润（{income}）高于营收（{revenue}），这很少见：可能有大额一次性收益，也可能营收只取到了一部分口径，引用前请对照申报原文的利润表。'
+
+
+def _caution_income_above_revenue(facts):
+    """A mark, not a failure (11-29, GPRE: revenue stored at a tenth of the total, net income above it, and nothing said so): where a
+    period's net income is above its revenue the revenue fact keeps status ``ok`` and carries a sentence in ``reason``, which the turn's
+    block and the figures tool show beside the number.  It can be true (a large one-off gain), so the figure is not withheld: he judges."""
+    for key, revenue in sorted(facts.items()):
+        metric, end, span = key
+        if metric != 'revenue' or revenue['status'] != 'ok' or revenue['value'] <= 0:
+            continue
+        income = facts.get(('net_income', end, span))
+        if not income or income['status'] != 'ok' or income['unit'] != revenue['unit'] or income['value'] <= revenue['value']:
+            continue
+        revenue['reason'] = INCOME_ABOVE_REVENUE.format(income=f"{int(income['value']):,}", revenue=f"{int(revenue['value']):,}")
+
+
+_MARK_PREFIX = INCOME_ABOVE_REVENUE.split('（', 1)[0]
+
+
+def is_mark(reason) -> bool:
+    """Whether a usable fact's ``reason`` is a cross-check mark to show him (``reason`` also holds a builder's own note on a usable fact:
+    a stated quarter not compared with the year-to-date figures; that one is not shown)."""
+    return isinstance(reason, str) and reason.startswith(_MARK_PREFIX)
+
+
+def cautions(symbol: str, *, db=None) -> dict:
+    """{(metric, period_end ISO, span): sentence} for the symbol's usable facts that carry a mark (``_caution_income_above_revenue``)."""
+    symbol = (symbol or '').strip().upper()
+    session = db or SessionLocal()
+    try:
+        rows = session.execute(select(CompanyFact.metric, CompanyFact.period_end, CompanyFact.span, CompanyFact.reason).where(
+            CompanyFact.symbol == symbol, CompanyFact.status == 'ok', CompanyFact.reason.is_not(None))).all()
+        return {(metric, end.isoformat(), span): reason for metric, end, span, reason in rows if is_mark(reason)}
+    finally:
+        if db is None:
+            session.close()
+
+
 def _vintage(fact, history):
     """(restated, date) for a stated periodic figure: whether older filings gave another value, and the date of the oldest filing
     that already gives the current one."""
@@ -364,12 +403,14 @@ def _rebuild(db, symbol):
     _derive(symbol, facts, history)
     _check_gross_profit(facts, history)
     _check_bounds(facts)
+    _caution_income_above_revenue(facts)
     ratios = _ratios(symbol, facts)
     _store(db, CompanyFact, _FACT_COLUMNS, list(facts.values()), symbol, now)
     _store(db, CompanyRatio, _RATIO_COLUMNS, list(ratios.values()), symbol, now)
     failures = [{'metric': k[0], 'period_end': k[1], 'span': k[2], 'reason': f['reason']} for k, f in sorted(facts.items()) if f['status'] == 'check_failed']
+    marked = [{'metric': k[0], 'period_end': k[1], 'span': k[2], 'reason': f['reason']} for k, f in sorted(facts.items()) if f['status'] == 'ok' and is_mark(f['reason'])]
     return {'symbol': symbol, 'facts': len(facts), 'stated': sum(f['kind'] == 'stated' for f in facts.values()),
-            'derived': sum(f['kind'] == 'derived' for f in facts.values()), 'ratios': len(ratios), 'check_failures': failures}
+            'derived': sum(f['kind'] == 'derived' for f in facts.values()), 'ratios': len(ratios), 'check_failures': failures, 'cautions': marked}
 
 
 def refresh(symbol: str, *, db=None) -> dict:
@@ -410,7 +451,7 @@ def refresh_all(*, limit: int | None = None) -> dict:
         symbols = sorted(symbols)
     if limit is not None:
         symbols = symbols[:max(0, int(limit))]
-    total = {'symbols': 0, 'facts': 0, 'ratios': 0, 'check_failures': [], 'errors': {}}
+    total = {'symbols': 0, 'facts': 0, 'ratios': 0, 'check_failures': [], 'cautions': [], 'errors': {}}
     for symbol in symbols:
         try:
             one = refresh(symbol)
@@ -422,6 +463,7 @@ def refresh_all(*, limit: int | None = None) -> dict:
         total['facts'] += one['facts']
         total['ratios'] += one['ratios']
         total['check_failures'] += [{'symbol': symbol, **f} for f in one['check_failures']]
+        total['cautions'] += [{'symbol': symbol, **f} for f in one.get('cautions', [])]
     return total
 
 
@@ -436,7 +478,8 @@ def _fact_dict(f):
     return {'id': str(f.id), 'metric': f.metric, 'value': _number(f.value), 'unit': f.unit, 'period_start': f.period_start.isoformat() if f.period_start else None,
             'period_end': f.period_end.isoformat(), 'span': f.span, 'fiscal_year': f.fiscal_year, 'fiscal_period': f.fiscal_period, 'kind': f.kind,
             'basis': f.basis, 'status': f.status, 'accession_number': f.accession_number, 'form': f.form, 'filed_at': f.filed_at.isoformat() if f.filed_at else None,
-            'source_url': f.source_url, 'concept': f.concept, 'formula': f.formula, 'parents': list(f.parents or [])}
+            'source_url': f.source_url, 'concept': f.concept, 'formula': f.formula, 'parents': list(f.parents or []),
+            'caution': f.reason if f.status == 'ok' and is_mark(f.reason) else None}
 
 
 def _ratio_dict(r):
