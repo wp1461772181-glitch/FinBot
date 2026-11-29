@@ -2,7 +2,8 @@
 //
 // Six areas: 对话 (the bot list, rendered by the sidebar itself), 研究, 持仓, 任务, 助手, 设置.  The areas with several
 // pages (研究, 助手, 设置) carry their sub-pages here, so the old top bar's and tab strips' entries each have one place:
-//   研究  自选 (总览) · 预测 · 材料库 · 证据 · 模型成绩 · 历史回放      (the old 公司 / 预测 / 资料库 tabs and the 预测 sub-tabs)
+//   研究  自选 (总览) · 材料库 · 证据  ·  高级: 预测 · 模型成绩 · 历史回放   (the old 公司 / 预测 / 资料库 tabs and the 预测 sub-tabs)
+//        Forecasting is frozen (2026-11-29): its pages keep their addresses and data but sit under a 「高级」 group that is shut until the reader is on one of them.
 //   助手  全部 bot · 技能 · 记忆 · 新闻源 · 知识库                       (the old 「更多」 items 技能 / 记忆, the rail's 新闻源, the settings page's 研究知识库 button, the 「我」 page)
 //   设置  模型 · 通知 · 外观 · 数据 · 账户
 // Labels are Chinese phrases: the components pass them through the translation function.
@@ -14,12 +15,25 @@ export const AREAS = ["chat", "research", "portfolio", "routines", "assistant", 
 /** Research sub-pages.  `sections` are the old section names an address of the page maps to (the highlight reads them). */
 export const RESEARCH_ITEMS = [
   { id: "watchlist", label: "自选", sections: ["overview"] },
-  { id: "forecasts", label: "预测", sections: ["forecast", "revisions"] },
+  { id: "forecasts", label: "预测", sections: ["forecast", "revisions"], advanced: true },
   { id: "materials", label: "材料库", sections: ["materials"] },
   { id: "evidence", label: "证据", sections: ["evidence"] },
-  { id: "scores", label: "模型成绩", sections: ["evaluation"] },
-  { id: "replay", label: "历史回放", sections: ["replay"] },
+  { id: "scores", label: "模型成绩", sections: ["evaluation"], advanced: true },
+  { id: "replay", label: "历史回放", sections: ["replay"], advanced: true },
 ];
+/** The label of the group the frozen forecasting pages sit under. */
+export const ADVANCED_LABEL = "高级";
+
+/** An area's sub-pages split into the everyday ones and those under 「高级」, each in its own order. */
+export function splitAdvanced(items) {
+  return { main: items.filter((item) => !item.advanced), advanced: items.filter((item) => item.advanced) };
+}
+
+/** Whether an address is on a page under 「高级」 (the group is open then, so the highlighted row is in view). */
+export function onAdvancedPage(path) {
+  const id = activeItem(path);
+  return activeArea(path) === "research" && RESEARCH_ITEMS.some((item) => item.advanced && item.id === id);
+}
 export const ASSISTANT_ITEMS = [
   { id: "bots", label: "全部 bot", owner: true },
   { id: "skills", label: "技能" },

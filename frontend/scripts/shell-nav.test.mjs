@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AREAS, ASSISTANT_ITEMS, GUEST_ASSISTANT_ITEMS, RESEARCH_ITEMS, SETTINGS_ITEMS, activeArea, activeItem, areaItems, areaPath, needsLogin } from "../src/shell-nav.mjs";
+import { ADVANCED_LABEL, AREAS, ASSISTANT_ITEMS, GUEST_ASSISTANT_ITEMS, RESEARCH_ITEMS, SETTINGS_ITEMS, activeArea, activeItem, areaItems, areaPath, needsLogin, onAdvancedPage, splitAdvanced } from "../src/shell-nav.mjs";
 import { PATTERNS, paths } from "../src/routes.mjs";
 import { isResearchSection, navGroup } from "../src/workspace-sections.mjs";
 
@@ -87,4 +87,23 @@ test("workspace sections keep the groups the old shell gave them", () => {
   assert.equal(navGroup("me"), "memory"); assert.equal(navGroup("knowledge"), "settings"); assert.equal(navGroup("admin"), "settings");
   assert.equal(isResearchSection("replay"), true); assert.equal(isResearchSection("portfolio"), false);
   assert.equal(paths.assistant("bots"), "/assistant/bots");
+});
+
+test("forecasting is frozen: its pages sit under 「高级」, keep their addresses, and the group opens on them", () => {
+  assert.equal(ADVANCED_LABEL, "高级");
+  const { main, advanced } = splitAdvanced(areaItems("research"));
+  assert.deepEqual(main.map((i) => i.id), ["watchlist", "materials", "evidence"]);
+  assert.deepEqual(advanced.map((i) => i.id), ["forecasts", "scores", "replay"]);
+  assert.deepEqual(splitAdvanced(areaItems("settings")).advanced, [], "no other area has a 高级 group");
+  assert.deepEqual(splitAdvanced(areaItems("assistant")).advanced, []);
+  // the routes are untouched
+  assert.equal(areaPath("research", "AAPL", "forecasts"), "/research/forecasts");
+  assert.equal(areaPath("research", null, "scores"), "/research/scores");
+  assert.equal(areaPath("research", null, "replay"), "/research/replay");
+  // on one of those pages the group is open and the right row is highlighted
+  for (const [path, id] of [["/research/forecasts", "forecasts"], [`/research/forecasts/${ROOT}?version=x`, "forecasts"], [`/research/judgments/${ROOT}`, "forecasts"], ["/research/monitor", "forecasts"], ["/research/scores", "scores"], ["/research/replay", "replay"]]) {
+    assert.equal(onAdvancedPage(path), true, path);
+    assert.equal(activeItem(path), id, path);
+  }
+  for (const path of ["/research", "/research/materials", "/research/evidence", "/research/c/AAPL", "/chat", "/assistant/memory", "/settings/models"]) assert.equal(onAdvancedPage(path), false, path);
 });

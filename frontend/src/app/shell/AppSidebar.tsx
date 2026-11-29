@@ -8,7 +8,7 @@ import { botSections } from "../../bot-items.mjs";
 import { isWaiting } from "../../bot-marker.mjs";
 import { useLocale, comma } from "../../i18n";
 import { paths } from "../../routes.mjs";
-import { activeArea, activeItem, areaItems, areaPath, type Area } from "../../shell-nav.mjs";
+import { ADVANCED_LABEL, activeArea, activeItem, areaItems, areaPath, onAdvancedPage, splitAdvanced, type Area } from "../../shell-nav.mjs";
 import { openCommandMenu } from "@/components/command/command-events";
 import { ThemeToggle, type ModeChange } from "./account";
 import { MonitorDot } from "./MonitorDot";
@@ -45,8 +45,11 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
   const [open, setOpen] = useState(current);
   const [wanted, setWanted] = useState(false);   // pressed before the menu chunk arrived: it opens when it does
   useEffect(() => { if (current) setOpen(true); }, [current]);
+  const onAdvanced = current && onAdvancedPage(props.path);
+  const [advancedOpen, setAdvancedOpen] = useState(onAdvanced);   // 「高级」 is shut until the reader is on one of its pages
+  useEffect(() => { if (onAdvanced) setAdvancedOpen(true); }, [onAdvanced]);
   const Icon = AREA_ICON[area];
-  const items = areaItems(area, { personal: props.personal });
+  const { main: items, advanced } = splitAdvanced(areaItems(area, { personal: props.personal }));
   const label = t(AREA_LABEL[area]);
   if (state === "collapsed") {
     const button = (onClick?: () => void) => <SidebarMenuButton isActive={current} tooltip={label} aria-label={label} aria-haspopup="menu" aria-expanded={false} onClick={onClick}><Icon aria-hidden="true" /><span>{label}</span></SidebarMenuButton>;
@@ -72,6 +75,24 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
               <Link to={areaPath(area, props.symbol, sub.id)} aria-current={item === sub.id ? "page" : undefined}><span>{t(sub.label)}</span></Link>
             </SidebarMenuSubButton>
           </SidebarMenuSubItem>)}
+          {advanced.length > 0 && <SidebarMenuSubItem>
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+              <CollapsibleTrigger asChild>
+                <SidebarMenuSubButton asChild>
+                  <button type="button" data-slot="advanced-toggle" aria-expanded={advancedOpen} className="w-full"><ChevronRight aria-hidden="true" className={advancedOpen ? "rotate-90" : undefined} /><span>{t(ADVANCED_LABEL)}</span></button>
+                </SidebarMenuSubButton>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul className="m-0 flex list-none flex-col gap-1 p-0 pl-2">
+                  {advanced.map(sub => <li key={sub.id}>
+                    <SidebarMenuSubButton asChild isActive={item === sub.id}>
+                      <Link to={areaPath(area, props.symbol, sub.id)} aria-current={item === sub.id ? "page" : undefined}><span>{t(sub.label)}</span></Link>
+                    </SidebarMenuSubButton>
+                  </li>)}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          </SidebarMenuSubItem>}
         </SidebarMenuSub>
       </CollapsibleContent>
     </Collapsible>

@@ -150,7 +150,7 @@ export function CompanyOverview({ symbol, prices, reloadPrices }: { symbol: stri
           : <section className="flex flex-col gap-3 rounded-md border border-line bg-surface p-4" data-testid="judgment-none">
             <h2 className="text-title-s text-ink">{t("最新判断")}</h2>
             <p className="m-0 text-small text-muted-foreground">{t("这家公司还没有正式预测。历史行情与材料仍可查看，也可以直接创建预测。")}</p>
-            <Link to={paths.forecasts({ symbol })} data-testid="create-forecast" className={cn(buttonVariants({ variant: "outline" }), "w-fit")}>{t("创建预测")}<ArrowRight aria-hidden="true" /></Link>
+            <Link to={paths.forecasts({ symbol })} data-testid="create-forecast" className={rowLink}>{t("创建预测")}<ArrowRight aria-hidden="true" className="size-3.5" /></Link>
           </section>)}
       </div>
       <div className="grid gap-4 md:grid-cols-2 lg:col-start-1 lg:row-start-2">
