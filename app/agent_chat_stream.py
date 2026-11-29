@@ -247,6 +247,14 @@ def _restore_citations(items,credential=None):
     verified.append({**item,'chunk_id':None,'document_id':None,'source_url':url} if valid else
                     {'ordinal':ordinal,'chunk_id':None,'title':'来源已失效','section':'','source_url':None,'source_type':'unavailable','truncated':False})
     continue
+   if item.get('source_type')=='attachment':
+    # A file he sent (11-29): live while it is still his and its text holds the quote where it was read.  Only the owner reads his files.
+    from . import attachments as _attachments
+    try:live=bool(owner) and _attachments.holds(owner,item.get('source_id'),item.get('body_offset'),item.get('quote'))
+    except Exception:live=False
+    verified.append({**item,'chunk_id':None,'document_id':None,'source_url':None} if live else
+                    {'ordinal':ordinal,'source_type':'unavailable','title':'来源已失效','section':'','truncated':False})
+    continue
    if item.get('source_type')=='saved_workspace':
     from .agent_workflow.workspace_tools import read_workspace
     from .agent_workflow.state import AgentRuntimeContext
@@ -319,6 +327,8 @@ class StreamRequest(BaseModel):
  detach:bool=False
  # Where the message came from (the Telegram and WeChat bridges send theirs; the web page sends none): the model is told, a chat shows plain text.
  via:Literal["web","telegram","wechat","ruler"]|None=None
+ # The files sent with this message (``attachments.store`` gave their ids); the owner's only, at most attachments.MAX_PER_MESSAGE.
+ attachments:list[str]=Field(default_factory=list,max_length=5)
  @field_validator("base_url")
  @classmethod
  def valid_endpoint(cls,value):
@@ -575,7 +585,13 @@ async def stream_chat(payload:StreamRequest,request:Request,x_chat_session:str|N
  cid=payload.conversation_id
  if cid:
   if not await verify_conversation(cid,x_chat_session):raise HTTPException(404,"conversation_not_found")
- else:cid=await create_conversation(x_chat_session,**({"origin":"ruler"} if payload.via=="ruler" else {}))      # only the ruler's are marked
+ if payload.attachments:
+  # The files are checked before anything is stored: his, at most five, not in another conversation.  A guest sends none.
+  from . import attachments as _attachments
+  if not _is_owner(x_chat_session):raise HTTPException(403,"owner_only")
+  try:await asyncio.to_thread(_attachments.check,owner_hash(x_chat_session),payload.attachments,cid)
+  except _attachments.AttachmentError as exc:raise HTTPException(422,{"code":str(exc),"message":exc.message}) from None
+ if not cid:cid=await create_conversation(x_chat_session,**({"origin":"ruler"} if payload.via=="ruler" else {}))      # only the ruler's are marked
  if not payload.pending_request_id:
   # 3c: the owner speaks while a turn of this conversation is working: it is handed to that turn (no 409).  A card press is not a message.
   running=inboxes.target(cid)
@@ -591,6 +607,9 @@ async def _interject(payload,credential,bot,chosen,model_label,cid,target):
  message_id=str(uuid.uuid4());message_turn=str(uuid.uuid4())
  arrived=[*inboxes.running_turns(cid),*(m.turn_id for m in target.messages)]    # the rows a separate turn started from this message leaves out
  sequence=await append_message(cid,message_turn,"user",text,message_id=message_id)
+ if payload.attachments:      # a message sent while a turn works keeps its files with its own turn
+  from . import attachments as _attachments
+  await asyncio.to_thread(_attachments.bind,owner_hash(credential),payload.attachments,cid,message_turn)
  message=inboxes.Message(id=message_id,text=text,turn_id=message_turn,sequence=sequence if isinstance(sequence,int) else None,
                          excluded=frozenset(arrived),future=asyncio.get_running_loop().create_future())
  if not target.put(message):message.future.set_result(inboxes.Outcome(inboxes.SEPARATE,target.turn_id,True))   # the turn closed meanwhile: it is its own turn
@@ -694,6 +713,9 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    shown=payload.display_message.strip() if payload.pending_request_id and payload.display_message else ""
    if separate is None:
     await append_message(cid,turn,"user",shown or payload.message,message_id=user_message_id)
+   if payload.attachments:
+    from . import attachments as _attachments
+    await asyncio.to_thread(_attachments.bind,owner_hash(x_chat_session),payload.attachments,cid,turn)
    try:
     work_open=True        # set first: a cancel during the insert still ends the row (the finally waits for the insert thread)
     starting=asyncio.ensure_future(asyncio.to_thread(work.enter_turn,owner_hash(x_chat_session),cid,turn,shown or payload.message))

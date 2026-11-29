@@ -21,11 +21,12 @@ import { errorReason } from "@/components/state/error-message";
 import { newTurnIds, retryPlan } from "../../chat-states.mjs";
 import { KERNEL_TOOLS } from "../../turn-progress.mjs";
 import type { LiveMessage, SentRequest } from "./live-message";
+import type { Attachment } from "../../api/attachments";
 
 type State = "idle" | "testing" | "ready" | "sending" | "restoring" | "error";
 
 type FileHandle = { name: string; getFile: () => Promise<File>; createWritable: () => Promise<{ write: (value: string) => Promise<void>; close: () => Promise<void> }> };
-type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string };
+type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent, files?: Attachment[]) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string };
 const Context = createContext<ChatSession | null>(null);
 
 export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
@@ -132,11 +133,12 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     return upsertAnswer(items, userKey, { ...found, status: "cancelled", live: false, paused: false, queued_ahead: undefined, tool_trace: found.tool_trace?.map(x => x.status === "running" ? { ...x, status: "cancelled" } : x), trace: found.trace ? cancelRunning(found.trace, "cancelled") : found.trace });
   };
   function translate(s: string) { return t(s); }
-  async function send(e: FormEvent) {
+  async function send(e: FormEvent, files?: Attachment[]) {
     e.preventDefault();
     const command=parseCompactCommand(draft.trim());
-    if (command.compact) { saveDraft(lineRef.current,""); await compactNow(command.focus); return; }
-    await sendContent(draft.trim());
+    if (command.compact && !files?.length) { saveDraft(lineRef.current,""); await compactNow(command.focus); return; }
+    // Files with no words: the message still says something (the server keeps his words as the turn's question).
+    await sendContent(draft.trim() || (files?.length ? t("看一下我发的文件") : ""), undefined, undefined, undefined, files);
   }
   async function choose(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
@@ -155,7 +157,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
   async function retry() {
     const plan = retryPlan(latestMessages.current, lastRequests.current.get(lineRef.current));
     if (!plan || archiveView) return;
-    await sendContent(plan.content, plan.pendingRequestId, plan.label, plan.base);
+    await sendContent(plan.content, plan.pendingRequestId, plan.label, plan.base, lastRequests.current.get(lineRef.current)?.files);
   }
   async function replyToCard(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
@@ -163,7 +165,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const reply=manualClarification(card,value);
     await sendContent(reply.message,reply.pendingRequestId);
   }
-  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[]) {
+  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[]) {
     const line = lineRef.current, current = lines.current.get(line);
     // 3c: a plain message sent while a turn of this line is answering is an interjection: it goes out at once as a request of its own, and the server
     // says what became of it (taken into the running answer, its own answer, or it stopped the answer).  A card's answer or a retry is not one.
@@ -174,8 +176,8 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (!interject && lines.current.get(line).background) { if (presync.current) return; presync.current = true; try { await syncBeforeSend(line); } finally { presync.current = false; } }
     let context: AgentChatMessage[]; const history = base ?? (interject ? lines.current.get(line).messages : latestMessages.current); try { context = chatContext(history, { role: "user", content }); } catch (error) { setStatus(t(error instanceof Error ? error.message : "消息过长，请缩短后重试。")); return; }
     const lc = lines.current.get(line).lifecycle, n = ++keySeq.current, userKey = `u${n}`, answerKey = `a${n}`;
-    const next = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey });
-    if (!interject) lastRequests.current.set(line, { content, pendingRequestId, label });
+    const next = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey, attachments: files });
+    if (!interject) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
     saveDraft(line, ""); const before = latestMessages.current; apply(line, { messages: next, draft: "", state: "sending", ...(interject ? {} : { status: "" }) });
     const turnBot = botRef.current, tested = turnBot ? { bot_id: turnBot.id } : { catalog_model: "" }, controller = new AbortController(), id = interject ? 0 : lc.begin(controller);
     // This request, as the line's stop button and the sync see it.  An interjection writes no answer until the server says `separate` (or `queued`).
@@ -230,7 +232,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "error") throw new Error(String(event.data.code ?? "chat_failed"));
         if (answering) edit(m => upsertAnswer(m, userKey, answer(true)));
         return true;
-      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } });
+      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id));
       if (!alive()) return;
       const idle = leave();
       edit(m => answering ? upsertAnswer(m, userKey, answer(false)) : m);

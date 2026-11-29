@@ -2,7 +2,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `finbot-db-backup.sh` | 每日备份：主库 `finbot-postgres`（必备）+ 向量库 `finbot-pgvector`（可选） |
+| `finbot-db-backup.sh` | 每日备份：主库 `finbot-postgres`（必备）+ 向量库 `finbot-pgvector`（可选）+ 对话附件目录 `/opt/finbot/files/attachments` 打成 `files-*.tar.gz`（目录不存在就跳过） |
 | `finbot-db-backup.service` / `.timer` | systemd 单元；每天北京时间 15:30 左右触发（随机延迟最多 5 分钟，`Persistent=true`，关机错过会补跑） |
 | `../../.github/workflows/box-watchdog.yml` | 盒子之外的宕机探测（见文末） |
 
@@ -162,3 +162,10 @@ deployment/heibao/release.sh            # 默认发布 origin/main；也可以�
 6. 起其余三个服务，打印每个服务的状态。
 
 它不碰启动参数、挂载、网络和 Tailscale，停服务一律按服务名，不用 pkill。
+
+
+## 对话附件（2026-11-29）
+
+- 他在对话里发的文件存在 `/opt/finbot/files/attachments`，按文件 id 命名，不在源码树里（发布时整树替换，不会带走，也不会在每个旧树里留一份）。位置由 `.env` 的 `FINBOT_ATTACHMENTS_DIR` 指定；没设时代码默认用源码下的 `data/attachments`（本机和测试用）。
+- 每日备份把整个目录打成 `files-<时间>.tar.gz`，和数据库备份一样保留最近 14 份。
+- 读 Excel 用 `openpyxl`（盒上 venv 已装，`pyproject.toml` 已写入）。

@@ -33,7 +33,8 @@ READ_TOOLS: tuple[str, ...] = ("query_financials", "query_stock_prices", "query_
     "search_knowledge", "web_research", "search_configured_news", "search_x", "calculate", "calculate_formula",
     "query_portfolio", "recall_conversations", "read_past_conversation", "read_history_citation", "read_turn",
     "query_latest_forecast", "query_materials", "query_research_faq", "query_material_analysis", "search_material_analysis",
-    "query_alerts", "query_holdings_overview", "read_workspace", "query_system_status", "query_research_queue", "list_routines", "list_models", "list_work", "list_watch_rules")
+    "query_alerts", "query_holdings_overview", "read_workspace", "query_system_status", "query_research_queue", "list_routines", "list_models", "list_work", "list_watch_rules",
+    "read_attachment")
 logger = logging.getLogger(__name__)
 MAX_STEPS = 12
 DEEP_MAX_STEPS = 40   # a deep-research turn (tier max): the owner asked for it and is not waiting on the page
@@ -672,7 +673,10 @@ async def _scene(run, context, owner: bool) -> str | None:
                 parts.append(since)
         except Exception:
             logger.exception("kernel scene: the time since the last message could not be read")
-        from .. import follow_ups
+        from .. import attachments, follow_ups
+        files = await asyncio.to_thread(attachments.scene_lines, getattr(context, "owner_hash", ""), getattr(context, "conversation_id", ""), run.turn_id)
+        if files:
+            parts.append(files)
         kept = await asyncio.to_thread(follow_ups.open_lines, getattr(context, "owner_hash", ""))
         if kept:
             parts.append(kept)

@@ -52,6 +52,7 @@ def env(tmp_path: Path):
         "BACKUP_DIR": str(backup_dir),
         "BACKUP_MIN_FREE_MB": "1",
         "FAKE_DOCKER_LOG": str(log),
+        "ATTACHMENTS_DIR": str(tmp_path / "files" / "attachments"),
     }
     return e, backup_dir, log, tmp_path
 
@@ -169,3 +170,31 @@ def test_password_never_printed(env):
     assert PASSWORD not in log.read_text(encoding="utf-8")
     for p in backup_dir.glob("*.txt"):
         assert PASSWORD not in p.read_text(encoding="utf-8")
+
+
+def test_no_attachments_directory_is_skipped(env):
+    e, backup_dir, _, _ = env
+    r = run(e)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "还不存在，已跳过" in r.stdout and not list(backup_dir.glob("files-*.tar.gz"))
+
+
+def test_the_conversation_files_are_archived_checked_and_kept_like_the_dumps(env):
+    """11-29: the files of conversations live on disk, not in the database; the nightly backup takes them too."""
+    import tarfile
+    e, backup_dir, _, tmp = env
+    files = tmp / "files" / "attachments"
+    files.mkdir(parents=True)
+    (files / "11111111-2222-4333-8444-555555555555").write_bytes(b"%PDF-1.4 report")
+    backup_dir.mkdir(parents=True)
+    for i in range(16):
+        (backup_dir / f"files-20260101-0000{i:02d}.tar.gz").write_bytes(b"old")
+    r = run(e)
+    assert r.returncode == 0, r.stdout + r.stderr
+    archives = sorted(backup_dir.glob("files-*.tar.gz"))
+    assert len(archives) == 14 and mode(archives[-1]) == 0o600
+    with tarfile.open(archives[-1]) as archive:
+        names = [n for n in archive.getnames() if not n.split("/")[-1].startswith("._")]      # macOS tar adds AppleDouble entries
+        assert names == ["attachments", "attachments/11111111-2222-4333-8444-555555555555"]
+    assert archives[-1].name in (backup_dir / "last-success.txt").read_text(encoding="utf-8")
+    assert not list(backup_dir.glob("*.partial"))

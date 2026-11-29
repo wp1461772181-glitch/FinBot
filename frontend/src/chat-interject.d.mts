@@ -1,5 +1,5 @@
 type Msg = Record<string, any>;
-export function addUser<T extends Msg>(messages: T[], options: { key: string; content: string; interject?: boolean; answerKey?: string }): T[];
+export function addUser<T extends Msg>(messages: T[], options: { key: string; content: string; interject?: boolean; answerKey?: string; attachments?: unknown[] }): T[];
 export function patchByKey<T extends Msg>(messages: T[], key: string, patch: Msg): T[];
 export function removeByKey<T extends Msg>(messages: T[], key: string): T[];
 export function upsertAnswer<T extends Msg>(messages: T[], userKey: string, answer: T): T[];

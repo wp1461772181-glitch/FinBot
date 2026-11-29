@@ -11,4 +11,4 @@ export type Failure = { code: string; message: string; network: boolean };
 export type LiveMessage = AgentChatMessage & { card_at?: number; failure?: Failure };
 
 /** The last request a line sent, so 重试 can send the same one again (a card's answer keeps its request id and label). */
-export type SentRequest = { content: string; pendingRequestId?: string; label?: string };
+export type SentRequest = { content: string; pendingRequestId?: string; label?: string; files?: import("../../api/attachments").Attachment[] };

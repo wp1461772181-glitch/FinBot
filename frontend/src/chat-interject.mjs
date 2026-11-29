@@ -14,8 +14,9 @@ const refsOf = m => [m.id, m.client_key].filter(Boolean);
 const isUser = m => m?.role === "user";
 
 /** The list with the owner's message added.  A send during a running turn starts as `sending`; a normal send names the answer it expects. */
-export function addUser(messages, { key, content, interject = false, answerKey }) {
-  const item = { role: "user", content, client_key: key, ...(interject ? { delivery: "sending" } : {}), ...(answerKey ? { answer_key: answerKey } : {}) };
+export function addUser(messages, { key, content, interject = false, answerKey, attachments }) {
+  const item = { role: "user", content, client_key: key, ...(interject ? { delivery: "sending" } : {}), ...(answerKey ? { answer_key: answerKey } : {}),
+    ...(attachments?.length ? { attachments } : {}) };
   return [...messages, item];
 }
 

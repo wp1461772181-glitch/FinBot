@@ -1,5 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ChevronUp, Hand, Square } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { ArrowUp, ChevronUp, Hand, Paperclip, Square } from "lucide-react";
+import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_MESSAGE, uploadAttachment, withdrawAttachment } from "../../api/attachments";
+import { PendingChips, type PendingFile } from "./AttachmentChips";
+import { notify } from "@/components/state/notify";
 import { useDelayedFlag } from "@/components/state/Skeleton";
 import { GuestComposerNotice } from "@/components/GuestComposerNotice";
 import { listSkills, type Skill } from "../../api/skills-core";
@@ -58,6 +61,44 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   useEffect(() => { setPickIndex(0); setPickClosed(false); }, [c.draft]);
   const current = Math.min(pickIndex, Math.max(0, slashItems.length - 1));
   function pickSkill(skill: Skill) { c.setDraft(`/${skill.name} `); draftBox.current?.focus(); }
+  // The files of the message being written (plan 2026-11-29, step 1): each is uploaded at once and sent with the message by its id.
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const fileKey = useRef(0);
+  const readyFiles = files.filter(f => f.state === "ready" && f.item).map(f => f.item!);
+  const uploading = files.some(f => f.state === "uploading");
+  function addFiles(list: FileList | File[] | null) {
+    const chosen = Array.from(list ?? []);
+    if (!chosen.length) return;
+    const room = ATTACHMENTS_PER_MESSAGE - files.filter(f => f.state !== "failed").length;
+    chosen.forEach((file, index) => {
+      const key = `f${++fileKey.current}`;
+      const tooMany = index >= room, tooBig = file.size > ATTACHMENT_MAX_BYTES;
+      const refused = tooMany ? t("一条消息最多带 5 个文件。") : tooBig ? t("文件太大了：单个最多 10 MB。") : "";
+      setFiles(current => [...current, { key, name: file.name, size: file.size, state: refused ? "failed" : "uploading", ...(refused ? { error: refused } : {}) }]);
+      if (refused) { notify.error(refused, { id: "composer:file" }); return; }
+      uploadAttachment(file).then(item => setFiles(current => current.map(f => f.key === key ? { ...f, state: "ready", item } : f)))
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : t("上传失败，请重试。");
+          setFiles(current => current.map(f => f.key === key ? { ...f, state: "failed", error: message } : f));
+          notify.error(`${file.name}${colon()}${message}`, { id: "composer:file" });
+        });
+    });
+  }
+  function removeFile(key: string) {
+    const file = files.find(f => f.key === key);
+    if (file?.item) void withdrawAttachment(file.item.id);
+    setFiles(current => current.filter(f => f.key !== key));
+  }
+  function onDrop(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files);
+  }
+  function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = Array.from(event.clipboardData?.files ?? []);
+    if (pasted.length) { event.preventDefault(); addFiles(pasted); }
+  }
   function onKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     const action = composerKeyAction({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, { composing: composing.current, menuCount: slashItems.length });
     if (action === "none") return;
@@ -65,7 +106,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     if (action === "menu-next" || action === "menu-previous") setPickIndex(i => (i + (action === "menu-next" ? 1 : -1) + slashItems.length) % slashItems.length);
     else if (action === "menu-pick") pickSkill(slashItems[current]);
     else if (action === "menu-close") setPickClosed(true);
-    else if (c.draft.trim() && !c.restoring) form.current?.requestSubmit();
+    else if ((c.draft.trim() || readyFiles.length) && !uploading && !c.restoring) form.current?.requestSubmit();
   }
   const sending = c.state === "sending" || c.state === "testing";
   // A history restore that drags on can be cancelled too; a quick one never flashes the stop button.
@@ -78,7 +119,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   const backendDown = useBackendDown().down;
   const said = announcement({ phase: turnSignal({ chatState: c.state, messages: c.messages }).phase, waiting: waitingCard, offline: isOffline({ backendDown, chatState: c.state, messages: c.messages }), tool: runningTool(c.messages) });
   const saying = said ? `${waitingName} ${t(said.phrase)}${said.detail ? `${colon()}${t(toolLabel(said.detail))}` : ""}` : "";
-  const sendDisabled = Boolean(c.archiveView) || c.restoring || !c.verified || !c.draft.trim() || c.state === "testing";
+  const sendDisabled = Boolean(c.archiveView) || c.restoring || !c.verified || (!c.draft.trim() && !readyFiles.length) || uploading || c.state === "testing";
   const fine = typeof window !== "undefined" && window.matchMedia?.("(pointer: fine) and (min-width: 640px)").matches;
   const placeholder = sending && c.verified ? t("回答中也可以接着说…") : bot ? `${t("给")} ${bot.name} ${t("发消息…")}${fine ? ` · ${t("Enter 发送，Shift+Enter 换行")}` : ""}` : t(c.verified ? "给 Agent 发消息…" : "登录个人聊天后才能对话");
 
@@ -96,8 +137,12 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     </button>}
     {c.sendNote && <p data-testid="send-note" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.sendNote}</p>}
     {c.status && c.state !== "sending" && c.state !== "error" && <p data-testid="chat-status" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.status}</p>}
-    <form ref={form} data-testid="composer" onSubmit={event => { if (c.restoring) event.preventDefault(); else void c.send(event); }} className="relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
+    <form ref={form} data-testid="composer" data-dragging={dragging || undefined}
+      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } const sent = readyFiles; void c.send(event, sent); if (sent.length || files.length) setFiles([]); }}
+      onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)} onDrop={onDrop}
+      className="data-[dragging]:border-action data-[dragging]:bg-accent/40 relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
       <label htmlFor="agent-draft" className="sr-only">{t("输入消息")}</label>
+      <PendingChips files={files} onRemove={removeFile} />
       {slashItems.length > 0 && <ul id="skill-picker" data-testid="slash-menu" role="listbox" aria-label={t("技能")} className="absolute inset-x-0 bottom-full z-overlay mb-2 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-pop">
         {slashItems.map((skill, i) => <li key={skill.id} id={`skill-option-${i}`} role="option" aria-selected={i === current} onMouseDown={e => { e.preventDefault(); pickSkill(skill); }}
           className="flex cursor-pointer items-baseline gap-3 rounded-sm px-3 py-2 text-body aria-selected:bg-accent"><strong className="shrink-0 font-mono text-small font-medium text-ink">/{skill.name}</strong><small className="min-w-0 truncate text-small text-muted-foreground">{skill.description}</small></li>)}
@@ -105,11 +150,14 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
       <textarea id="agent-draft" ref={draftBox} data-testid="draft"
         {...(slashItems.length > 0 ? { role: "combobox", "aria-expanded": true, "aria-controls": "skill-picker", "aria-activedescendant": `skill-option-${current}` } : {})}
         rows={1} value={c.draft} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => { if (!inputBlocked()) c.setDraft(e.target.value); }} onKeyDown={onKeyDown}
-        onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+        onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onPaste={onPaste}
         maxLength={4000} disabled={c.state === "testing"} placeholder={placeholder}
         className="block max-h-[40dvh] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent px-4 pb-1 pt-3 text-chat text-ink outline-none placeholder:text-faint disabled:opacity-60" />
       <div className="flex items-center justify-between gap-2 px-2 pb-2">
         <div className="flex min-w-0 items-center">
+          <input ref={picker} type="file" multiple hidden accept={ATTACHMENT_ACCEPT} data-testid="attach-input" onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
+          <button type="button" data-testid="attach" aria-label={t("添加文件")} title={t("添加文件（txt、md、csv、pdf、docx、xlsx）")} onClick={() => picker.current?.click()}
+            disabled={c.state === "testing"} className="inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 max-lg:size-11"><Paperclip aria-hidden="true" className="size-4" /></button>
           {bot ? <ModelEffortPicker bot={bot} onBotChanged={onBotChanged ?? (() => undefined)} /> : <span data-testid="model-note" className="truncate px-2 text-caption text-muted-foreground">{c.verified ? `${t("模型")} · ${t("服务器默认模型")}` : t("登录后可用")}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
