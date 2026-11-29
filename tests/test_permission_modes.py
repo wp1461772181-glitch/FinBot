@@ -257,3 +257,12 @@ def test_a_mode_that_cannot_be_read_is_said_as_asking_every_step_and_a_guest_get
     assert "「每步都问」" in asyncio.run(loop._scene(fake_run, fake_run.context, True))
     guest_run = SimpleNamespace(turn_id="t", context=make_context(owner_hash="o", conversation_id="c"))
     assert "权限档位" not in asyncio.run(loop._scene(guest_run, guest_run.context, False)) and not hasattr(guest_run, "permission_mode")
+
+
+def test_the_mode_lines_do_not_promise_more_than_act_does():
+    # act._runs_at_once: in full, outside text in the prompt still puts tier 2/3 on a card; a card to tick and a deletion always wait.
+    full, default = loop.prompt.PERMISSION_LINES["full"], loop.prompt.PERMISSION_LINES["default"]
+    assert "：操作当场执行" not in full and "大多数操作" in full
+    assert "外部文字" in full and "仍先出确认卡" in full
+    for line in (full, default):
+        assert "勾选" in line and "删除" in line and "读过外部资料" in line
