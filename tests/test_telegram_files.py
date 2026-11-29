@@ -134,12 +134,12 @@ def test_a_document_alone_asks_in_the_web_pages_words(monkeypatch):
 def test_a_photo_takes_its_largest_size_and_a_refusal_is_told_in_the_apis_words(monkeypatch):
     from app.attachments import MESSAGES
     sent, asked = _wire(monkeypatch)
-    client = _Client(upload=lambda name, content: _Response(415, {"detail": {"code": "image_not_yet", "message": MESSAGES["image_not_yet"]}}))
+    client = _Client(upload=lambda name, content: _Response(413, {"detail": {"code": "image_too_large", "message": MESSAGES["image_too_large"]}}))
     photo = [{"file_id": "small", "width": 90, "height": 60, "file_size": 1000},
              {"file_id": "big", "width": 1280, "height": 853, "file_size": 90_000}]
     _handle(client, _message(photo=photo))
     assert client.downloads == ["big"] and client.uploads[0][0] == "photo-55.jpg"
-    assert sent == [f"photo-55.jpg：{MESSAGES['image_not_yet']}"] and asked == []          # only a photo, refused: nothing to ask
+    assert sent == [f"photo-55.jpg：{MESSAGES['image_too_large']}"] and asked == []          # only a photo, refused: nothing to ask
     sent.clear()
     _handle(client, _message(photo=photo, caption="这张图里是什么"))
     assert asked == [{"bot_id": "b-default", "text": "这张图里是什么", "attachments": []}]          # his words still go
@@ -279,3 +279,10 @@ def test_the_ruler_asks_through_the_bridge_with_telegram_stood_in(monkeypatch, t
     assert calls[1][2]["attachments"] == ["att-1"] and calls[1][2]["via"] == "telegram" and calls[1][2]["message"] == bridge.FILE_ONLY_TEXT
     assert calls[2] == ("download", "http://127.0.0.1:9031/agent-chat/attachments/m1")
     assert sent[0] == ("message", "做好了") and sent[1][0] == "document" and (tmp_path / "out" / "持仓.xlsx").read_bytes() == b"PK made"
+
+
+def test_a_photo_the_api_takes_goes_with_the_message(monkeypatch):
+    sent, asked = _wire(monkeypatch)
+    photo = [{"file_id": "small", "width": 90, "height": 60, "file_size": 1000}, {"file_id": "big", "width": 1280, "height": 853, "file_size": 90_000}]
+    _handle(_Client(), _message(photo=photo, caption="这张截图里营收多少"))
+    assert asked == [{"bot_id": "b-default", "text": "这张截图里营收多少", "attachments": ["att-photo-55.jpg"]}] and sent[-1].endswith("看过了")

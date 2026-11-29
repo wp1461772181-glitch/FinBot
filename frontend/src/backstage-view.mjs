@@ -226,7 +226,8 @@ export function detailTimeline(detail, timeZone, w = ZH_WORDS) {
     if (!isObject(call)) return null;
     const total = Number(call.tokens?.total) || 0;
     return { kind: "model", title: text(call.catalog_name) || text(call.model) || w.t("未知模型"), tier: w.t(tierLabel(call.tier)), purpose: text(call.purpose), attempt: Number(call.attempt) || 1,
-      ok: call.ok !== false, error: text(call.error), ms: formatMs(call.ms), tokens: total > 0 ? formatTokens(total) : DASH, cost: costCell(call.cost_usd, total > 0, call.recorded === false ? "unrecorded" : undefined), time: formatTime(call.at, timeZone), ...offsets };
+      ok: call.ok !== false, error: text(call.error), ms: formatMs(call.ms), tokens: total > 0 ? formatTokens(total) : DASH, cost: costCell(call.cost_usd, total > 0, call.recorded === false ? "unrecorded" : undefined), time: formatTime(call.at, timeZone),
+      images: Number(call.images) > 0 ? Number(call.images) : 0, ...offsets };
   });
   const tools = list(detail.tool_calls).map((call) => (isObject(call)
     ? { kind: "tool", id: call.call_id, title: w.t(toolLabel(call.name)) || w.t("未知工具"), name: text(call.name), arguments: compactJson(call.arguments), state: text(call.status) || "unfinished", result: toolResultText(call.result, w), ...offsets }

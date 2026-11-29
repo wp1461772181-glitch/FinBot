@@ -572,3 +572,10 @@ test("档位分布: a day's turns by where they ended, with shares; where they b
     { id: "2026-11-28", day: "11-28", turns: "0", low: "—", mid: "—", high: "—", max: "—", escalated: "—", start: "—" });
   assert.equal(tierDayRow({}).day, "—");
 });
+
+test("a model call that sent pictures says how many (files plan step 4); one without says nothing", () => {
+  const calls = DETAIL.model_calls.map((call, i) => (i === 0 ? { ...call, images: 2 } : call));
+  const models = detailTimeline({ ...DETAIL, model_calls: calls }, "UTC").filter((s) => s.kind === "model");
+  assert.equal(models[0].images, 2);
+  assert.ok(models.slice(1).every((s) => s.images === 0));
+});

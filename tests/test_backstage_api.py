@@ -372,7 +372,7 @@ def test_detail_falls_back_to_the_audit_when_the_ledger_has_not_landed(client):
     assert body["model_calls_source"] == "audit" and len(body["model_calls"]) == 2
     assert body["model_calls"][0] == {"tier": "low", "model": "vendor/m-1", "catalog_name": None, "purpose": "chat", "ms": 900,
                                       "tokens": {"input": None, "output": None, "cache_read": 50, "cache_write": 10, "total": 150},
-                                      "attempt": None, "ok": None, "error": None, "cost_usd": None, "priced": False, "at": None, "recorded": False}
+                                      "attempt": None, "ok": None, "error": None, "cost_usd": None, "priced": False, "at": None, "recorded": False, "images": 0}
 
 
 def test_the_detail_tolerates_a_ledger_row_with_no_tier_match(client):

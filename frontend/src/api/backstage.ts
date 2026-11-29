@@ -10,7 +10,7 @@ export type AnswerItem = { message_id: string; conversation_id: string; bot_id: 
   tool_count: number; write_outcomes: string[]; write_outcome: string | null; reconcile?: "flagged" | "clean" | "error" | null; feedback?: "good" | "bad" | null };
 export type AnswersPage = { items: AnswerItem[]; next_before: string | null; slow_threshold_ms: number | null; slow_rule: string | null };
 
-export type ModelCall = { tier: string | null; model: string; catalog_name: string | null; purpose: string; ms: number | null; tokens: Tokens; attempt: number; ok: boolean; error: string | null; cost_usd: number | null; priced: boolean; at: string };
+export type ModelCall = { tier: string | null; model: string; catalog_name: string | null; purpose: string; ms: number | null; tokens: Tokens; attempt: number; ok: boolean; error: string | null; cost_usd: number | null; priced: boolean; at: string; images?: number };
 export type ToolCall = { call_id: string; name: string; arguments: Record<string, unknown>; status: string; result: { ok: boolean; error_code: string | null; count: number | null; row_titles: string[] } | null };
 export type Citation = { ordinal: number; title: string; url: string | null; source_type: string };
 /** The figure check run after a kernel answer (5d-1); null when the answer was not checked. */

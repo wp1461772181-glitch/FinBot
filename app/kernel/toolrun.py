@@ -549,6 +549,12 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
     for item in reads:
         if item.result is None:
             _guard(_settle_read, run, item)
+    from . import images
+    try:
+        seen_again = await images.after_reads(run, reads)      # a picture read again goes to the model after the step's results
+    except Exception:
+        logger.exception("kernel: a picture read again could not be attached")
+        seen_again = []
     for item in asks:
         _guard(_settle_serial, run, item)
         _done(run, item)
@@ -573,4 +579,4 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
         await run.emit({"event": "tool_result", "call_id": item.id, "name": item.name, "result": bounded_tool_result(item.result)})
         messages.append({"role": "tool", "tool_call_id": item.id,
                          "content": json.dumps(bounded_tool_result(item.result, whole_items=True), ensure_ascii=False, default=str)})
-    return messages
+    return messages + seen_again

@@ -164,7 +164,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
       <div className="flex items-center justify-between gap-2 px-2 pb-2">
         <div className="flex min-w-0 items-center">
           <input ref={picker} type="file" multiple hidden accept={ATTACHMENT_ACCEPT} data-testid="attach-input" onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
-          <button type="button" data-testid="attach" aria-label={t("添加文件")} title={t("添加文件（txt、md、csv、pdf、docx、xlsx）")} onClick={() => picker.current?.click()}
+          <button type="button" data-testid="attach" aria-label={t("添加文件")} title={t("添加文件或图片（txt、md、csv、pdf、docx、xlsx、png、jpg、webp、gif）")} onClick={() => picker.current?.click()}
             disabled={c.state === "testing"} className="inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 max-lg:size-11"><Paperclip aria-hidden="true" className="size-4" /></button>
           {bot ? <ModelEffortPicker bot={bot} onBotChanged={onBotChanged ?? (() => undefined)} /> : <span data-testid="model-note" className="truncate px-2 text-caption text-muted-foreground">{c.verified ? `${t("模型")} · ${t("服务器默认模型")}` : t("登录后可用")}</span>}
         </div>

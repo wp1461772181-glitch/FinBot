@@ -25,7 +25,7 @@ from ..agent_context import is_catalogue_message, is_memory_message
 from ..agent_tool_catalog import schemas
 from ..agent_workflow import consent
 from ..agent_workflow.evidence import strip_invalid_markers
-from . import act, ask, decide, helper, notify, press, progress, prompt, skills, tiers
+from . import act, ask, decide, helper, images, notify, press, progress, prompt, skills, tiers
 from . import inbox as inboxes
 from .toolrun import mark_timeline, number_attached, run_step_tools
 
@@ -213,6 +213,8 @@ async def _switch_to_backup(run: _Run, failure: Exception) -> bool:
         mark_progress()      # the backup gets a fresh idle budget
         run.messages[:] = [{k: v for k, v in m.items() if not (k.startswith("reasoning_") or k in PRIVATE_KEYS)} if m.get("role") == "assistant" else m
                            for m in run.messages]
+        if images.count(run.messages) and await images.sees(run) is False:
+            run.messages[:] = images.strip(run.messages)      # the backup cannot take the pictures: it is told they were there
         run.narration.append(sentence)
         mark_timeline(run, "say", index=len(run.narration) - 1, step=run.audit["decision_steps"] + 1)     # said on the step whose call is made again
         await run.emit({"event": "narration", "text": sentence, "system": True})
@@ -229,6 +231,8 @@ async def _model_step(run: _Run, tool_schemas: list[dict], *, tier: str | None =
         try:
             return await _call_model(run, tool_schemas, tier=tier, quiet=quiet)
         except Exception as failure:
+            # The step failed even without the pictures ``_call_model`` took out: they were not the cause, and the backup gets them back.
+            images.restore(run)
             if run.fallback_used:
                 run.audit["fallback"]["failed"] = True
                 logger.warning("kernel backup model failed too: model=%s reason=%s", run.fallback_used, _failure_code(failure))
@@ -286,11 +290,12 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
 
     run.sent_text = False
     run.step_text = ""
-    for attempt in (0, 1):
+    attempt, pictures_out = 0, False
+    while True:
         began = time.monotonic()
         try:
             # The ledger: this attempt is a row of its own, under the catalog name of the model that is answering (the backup's, once switched).
-            with model_usage.attempt(attempt + 1):
+            with model_usage.attempt(attempt + 1), model_usage.with_images(images.count(run.messages)):
                 data, message = await provider.stream_decision(
                     use.provider, use.model, use.api_key, run.messages, tool_schemas, base_url=use.base_url,
                     reasoning_effort=tiers.EFFORT[tier], on_text=on_text, keep_thinking=True, cache=True,
@@ -311,6 +316,10 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
                 await run.emit({"event": "answer_reset"})
                 run.sent_text = False
                 run.step_text = ""
+            if not pictures_out and await images.refused(run, failure):
+                # The API refused a request with pictures: the same call once more without them (the model is told), not counted as a retry.
+                pictures_out = True
+                continue
             retryable = (isinstance(failure, provider.ProviderFailure) and failure.retryable) or getattr(failure, "detail", None) in RETRYABLE_DETAILS
             if attempt or not retryable:
                 raise
@@ -326,10 +335,12 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
                 tier = "high"
                 run.audit["deep_step_down"] = run.audit.get("deep_step_down", 0) + 1
             await asyncio.sleep(RETRY_WAIT_SECONDS)
+            attempt += 1
             continue
         run.audit["model_calls"] += 1
         run.audit["decision_steps"] += 1
         _add_usage(run, data, began, tier)
+        images.took(run)
         return message
 
 
@@ -563,6 +574,7 @@ async def _intake(run: _Run) -> None:
         message.shown = True
         message.withdraws = tuple(id(p) for p in run.proposals)
         run.messages.append({"role": "user", "content": prompt.neutralise(message.text)})
+        await images.attach_interjected(run, message.turn_id)      # its pictures after its words; its other files listed
     run.messages.append({"role": "system", "content": prompt.interjection_note([m.id[:inboxes.SHORT_ID] for m in fresh], paused=run.cut)})
     run.cut = False
     run.user_text += "\n" + "\n".join(m.text for m in fresh)      # his figures may be bound by ``calculate`` like any he typed
@@ -825,6 +837,8 @@ async def _run_turn(question: str, context, emit, messages: list[dict] | None = 
         if started and owner_credential_matches(getattr(context, "identity_credential", "")):
             run.audit["skill"] = {"name": started["name"], "version": started["version"]}
         run.user_text = _user_text(run.question, history)
+        if not pressed:
+            await images.attach_turn_images(run, question)      # the pictures sent with this message, in front of the model once
         note = None if pressed else press.typed_note(state)
         if note:
             run.messages.append({"role": "system", "content": note})

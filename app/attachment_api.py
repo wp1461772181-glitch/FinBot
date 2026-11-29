@@ -16,7 +16,7 @@ router = APIRouter(prefix="/agent-chat", tags=["attachments"])
 
 
 def _refused(exc: attachments.AttachmentError) -> HTTPException:
-    status = 413 if str(exc) == "too_large" else 404 if str(exc) == "not_found" else 415 if str(exc) in ("unsupported", "image_not_yet") else 422
+    status = 413 if str(exc) == "too_large" else 404 if str(exc) == "not_found" else 413 if str(exc) == "image_too_large" else 415 if str(exc) == "unsupported" else 422
     return HTTPException(status, {"code": str(exc), "message": exc.message})
 
 

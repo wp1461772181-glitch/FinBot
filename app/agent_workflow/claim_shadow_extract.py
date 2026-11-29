@@ -122,6 +122,7 @@ def select_sentences(
         "too_short": 0,
         "duplicate": 0,
         "unavailable_source": 0,
+        "picture": 0,
     }
     unknown_types: list[str] = []
     audit: list[dict] = []
@@ -199,6 +200,12 @@ def select_sentences(
             if all(s.get("source_type") == "unavailable" for s in p_sources):
                 skipped["unavailable_source"] += 1
                 _audit(audit, "unavailable_source", p)
+                continue
+            if all(s.get("image") for s in p_sources):
+                # Read from a picture (files plan step 4): the source has no text to hold it, and its citation already says
+                # 「来自图片，未逐字核对」.  Judged against nothing it would read as "not in the source": a false mark.
+                skipped["picture"] += 1
+                _audit(audit, "picture", p)
                 continue
 
             ordinals_list: list[int] = []

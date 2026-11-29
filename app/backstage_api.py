@@ -539,10 +539,11 @@ def _tool_calls(turn_rows, record) -> list:
     return found
 
 
-def _call_line(*, tier, model, catalog_name, purpose, ms, tokens, attempt, ok, error, cost, at, recorded=True) -> dict:
-    """One model call.  ``recorded`` is whether the ledger has a row for it: a call shown from the audit has none (its price is unknown, not missing)."""
+def _call_line(*, tier, model, catalog_name, purpose, ms, tokens, attempt, ok, error, cost, at, recorded=True, images=None) -> dict:
+    """One model call.  ``recorded`` is whether the ledger has a row for it: a call shown from the audit has none (its price is unknown, not missing).
+    ``images``: the pictures it sent (files plan step 4), so a call that cost more because of them is told apart."""
     return {"recorded": recorded, "tier": tier, "model": model, "catalog_name": catalog_name, "purpose": purpose, "ms": ms, "tokens": tokens,
-            "attempt": attempt, "ok": ok, "error": error, "cost_usd": cost, "priced": cost is not None, "at": at}
+            "attempt": attempt, "ok": ok, "error": error, "cost_usd": cost, "priced": cost is not None, "at": at, "images": images or 0}
 
 
 def _model_calls(db, turn_id, record):
@@ -556,7 +557,8 @@ def _model_calls(db, turn_id, record):
                             tokens={"input": row.input_tokens, "output": row.output_tokens, "cache_read": row.cache_read_tokens,
                                     "cache_write": row.cache_write_tokens,
                                     "total": row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens},
-                            attempt=row.attempt, ok=row.ok, error=row.error, cost=row.cost_usd, at=_iso(row.created_at)) for row in rows]
+                            attempt=row.attempt, ok=row.ok, error=row.error, cost=row.cost_usd, at=_iso(row.created_at),
+                            images=getattr(row, "images", None)) for row in rows]
         return lines, "ledger", rows
     if audit_calls:
         return [_call_line(tier=call.get("tier"), model=call.get("model"), catalog_name=None, purpose="chat", ms=call.get("ms"),

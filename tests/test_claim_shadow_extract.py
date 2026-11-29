@@ -211,3 +211,10 @@ def test_source_truncation_limits_and_max_sources():
     sources, meta_map = to_judge_sources(ordinals, cites)
     assert len(sources) == MAX_SOURCES
     assert len(meta_map) == MAX_SOURCES
+
+
+def test_a_sentence_read_from_a_picture_is_not_judged_against_text_it_never_had():
+    citations = [{"ordinal": 1, "quote": "图片 a.png（800×600）：内容见随附的图片，来自图片，未逐字核对。", "source_type": "attachment", "image": True},
+                 {"ordinal": 2, "quote": "Northwind revenue 1,234,567", "source_type": "official_filing", "saved_text": "full_document"}]
+    res = select_sentences("截图里 2026Q3 营业收入是 123.46 亿美元 [1]。\n年报里营业收入是 1,234,567 千美元 [1][2]。", citations)
+    assert res.skipped["picture"] == 1 and len(res.candidates) == 1          # a sentence that also cites text is still judged

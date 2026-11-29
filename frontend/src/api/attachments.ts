@@ -2,10 +2,10 @@ import { ApiError, agentPath, ownerHeaders } from "./base";
 
 /** A file of a conversation (``app.attachments``): uploaded before the message it goes with, then bound to that message's turn. */
 export type Attachment = { id: string; handle: string; filename: string; kind: string; kind_label: string; media_type: string; size: number; chars: number;
-  origin: string; turn_id?: string | null; pages?: number; sheets?: string[]; note?: string };
+  origin: string; turn_id?: string | null; pages?: number; sheets?: string[]; note?: string; image?: { width: number; height: number } };
 
 /** What the composer accepts (the server judges each file by its content, not this list). */
-export const ATTACHMENT_ACCEPT = ".txt,.md,.markdown,.csv,.pdf,.docx,.xlsx,text/plain,text/markdown,text/csv,application/pdf";
+export const ATTACHMENT_ACCEPT = ".txt,.md,.markdown,.csv,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.gif,text/plain,text/markdown,text/csv,application/pdf,image/png,image/jpeg,image/webp,image/gif";
 export const ATTACHMENT_MAX_BYTES = 10_000_000;
 export const ATTACHMENTS_PER_MESSAGE = 5;
 
