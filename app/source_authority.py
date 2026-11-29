@@ -82,6 +82,9 @@ def tier_of(row: dict, citations: list[dict] | None = None) -> int | None:
     A calculation is only as authoritative as its weakest input."""
     kind = row.get("source_type")
     if kind in _CALCULATION_TYPES or (row.get("derived") and isinstance(row.get("calculation"), dict)):
+        from .agent_workflow.calculation import rests_on_unverified
+        if rests_on_unverified(row):
+            return None          # an input nobody found in a source: it has no authority to pass on (11-29 review)
         parents = set(row.get("parents") or ()) | set((row.get("calculation") or {}).get("parents") or ())
         parents |= {i.get("source_ordinal") for i in (row.get("calculation") or {}).get("inputs") or () if isinstance(i, dict)}
         tiers = []

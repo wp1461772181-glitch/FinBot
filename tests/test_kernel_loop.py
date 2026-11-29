@@ -299,7 +299,7 @@ def test_a_calculation_with_an_input_the_source_does_not_hold_is_computed_and_sa
     shown = json.loads(fake.calls[2]["messages"][-1]["content"])
     row = shown["data"][0]
     assert shown["ok"] is True and row["value"] == "1998.00" and row["unverified_inputs"] == ["a"] and row["parents"] == []
-    assert row["input_receipts"][0]["reason"] == "value_not_in_source" and "closest_in_source" in row["input_receipts"][0] and "未核对" in row["note"]
+    assert row["input_receipts"][0]["reason"] == "value_not_in_source" and "closest_in_source" in row["input_receipts"][0] and "没能核对" in row["note"]
     calc = result["citations"][-1]
     assert calc["source_type"] == "calculation" and calc["title"] == "计算（有输入未核对）"
     assert calc["calculation"]["inputs"] == [{"name": "a", "value": "999", "origin": "unverified", "declared": "source_ordinal:1"}]

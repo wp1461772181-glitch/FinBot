@@ -881,27 +881,54 @@ TOC_GAP = 400       # a heading followed by another within this many characters 
 _SECTION=re.compile(r"(?im)^[ \t]*item[ \t]+(\d{1,2}(?:\.\d{2})?[A-C]?)\b[ \t.:\u2014\u2013-]*([^\n]{0,90})")
 
 
+_PART=re.compile(r"(?im)^[ \t]*part[ \t]+(IV|I{1,3})\b")
+
+
+def _item_rank(item: str) -> tuple:
+    number=re.match(r"\d+(?:\.\d+)?",item)
+    return (float(number.group(0)) if number else 0.0, item)
+
+
 def filing_sections(body: str) -> list[dict]:
-    """The chapters of a saved filing as its ``Item N`` headings give them: ``[{"item", "title", "offset"}]`` in order.  A heading
-    listed in the table of contents is passed over for the chapter itself (the one with text after it)."""
-    found=[(m.start(),m.group(1).upper(),m.group(2).strip()) for m in _SECTION.finditer(body or "")]
+    """The chapters of a saved filing as its ``Item N`` headings give them: ``[{"item", "title", "offset"}]`` in order (and ``part`` when
+    the filing has PART headings: a 10-Q names Item 1 in both of its parts).
+
+    The table of contents comes first and names every chapter too.  It is the run of headings from the first one on that stand close
+    together (``TOC_GAP``), and the next heading still belongs to it when its number goes on upward (the contents' last line, with a
+    preface after it).  After it, a heading is a chapter; one named again later (a cross-reference at the start of a line) keeps the
+    first place that has text under it, else the last place it is named."""
+    body=body or ""
+    found=[(m.start(),m.group(1).upper(),m.group(2).strip()) for m in _SECTION.finditer(body)]
+    if not found:return []
+    gaps=[(found[i+1][0] if i+1<len(found) else len(body))-found[i][0] for i in range(len(found))]
+    contents=0
+    while contents<len(found) and gaps[contents]<=TOC_GAP:contents+=1
+    if contents>=3:
+        # the contents' last line: its gap is the preface, its number still goes on upward
+        if contents<len(found) and _item_rank(found[contents][1])>_item_rank(found[contents-1][1]) and any(
+                _item_rank(later[1])<_item_rank(found[contents][1]) for later in found[contents+1:]):contents+=1
+    else:contents=0          # no table of contents to speak of: every heading is a chapter
+    parts=[(m.start(),m.group(1).upper()) for m in _PART.finditer(body)]
+    def part_of(offset):
+        before=[name for start,name in parts if start<=offset]
+        return before[-1] if before else None
     best={}
-    for index,(start,item,title) in enumerate(found):
-        following=found[index+1][0] if index+1<len(found) else len(body)
-        chapter=following-start>TOC_GAP
-        # The first heading with text under it; a chapter of a few lines (「Item 1B. Unresolved Staff Comments. None.」) never has
-        # that much, and then the last place it is named is the chapter (the table of contents comes first).
-        if item not in best or not best[item][3]:best[item]=(start,item,title,chapter)
-    return [{"item":item,"title":title[:90],"offset":start} for start,item,title,_chapter in sorted(best.values())][:FILING_SECTIONS_MAX]
+    for index in range(contents,len(found)):
+        start,item,title=found[index]
+        key=(part_of(start),item);chapter=gaps[index]>TOC_GAP
+        if key not in best or not best[key][3]:best[key]=(start,item,title,chapter,key[0])
+    return [{"item":item,"title":title[:90],"offset":start,**({"part":part} if part else {})}
+            for start,item,title,_chapter,part in sorted(best.values(),key=lambda entry:entry[0])][:FILING_SECTIONS_MAX]
 
 
 def _section_start(body: str, section: str, sections: list[dict]) -> int | None:
     """Where the chapter the model named begins: by item number ("Item 1A", "1A"), else by words of a heading, else by a short line
     of the text that holds those words."""
     wanted=" ".join(str(section or "").split())
-    number=re.fullmatch(r"(?i)(?:item\s*)?(\d{1,2}(?:\.\d{2})?[A-C]?)\.?",wanted)
+    number=re.fullmatch(r"(?i)(?:part\s+(IV|I{1,3})\s*,?\s*)?(?:item\s*)?(\d{1,2}(?:\.\d{2})?[A-C]?)\.?",wanted)
     if number:
-        return next((s["offset"] for s in sections if s["item"]==number.group(1).upper()),None)
+        part=(number.group(1) or "").upper() or None
+        return next((s["offset"] for s in sections if s["item"]==number.group(2).upper() and (part is None or s.get("part")==part)),None)
     lowered=wanted.casefold()
     by_title=next((s["offset"] for s in sections if lowered in s["title"].casefold()),None)
     if by_title is not None:return by_title

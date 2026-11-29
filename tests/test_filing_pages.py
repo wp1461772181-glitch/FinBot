@@ -113,3 +113,33 @@ def test_a_page_s_citation_is_live_where_it_was_read_and_expires_when_the_text_t
         row = db.get(SecFilingInventory, uuid.UUID(identity))
         assert filing_page_holds(row, page["offset"], page["excerpt"][:5000]) and not filing_page_holds(row, page["offset"], "not what it says")
         assert not filing_page_holds(row, None, page["excerpt"][:5000])
+
+
+def test_the_contents_last_line_with_a_preface_after_it_is_still_the_contents():
+    """Review finding 7: the last line of the table of contents has the preface after it, not the next heading."""
+    toc = "Item 1. Business 3\nItem 7. Discussion 30\nItem 8. Statements 45\nItem 16. Summary 90\n"
+    body = toc + "Forward-looking statements. " * 40 + "\nItem 1. Business\n" + "We make things. " * 80 + "\nItem 7. Discussion\n" + "It went well. " * 80 \
+        + "\nItem 8. Statements\n" + "Numbers. " * 80 + "\nItem 16. Summary\nNone.\n"
+    by_item = {s["item"]: s["offset"] for s in filing_sections(body)}
+    assert by_item["16"] == body.index("Item 16. Summary\nNone.") and by_item["1"] == body.index("Item 1. Business\nWe make")
+
+
+def test_a_10q_names_item_1_in_both_parts_and_either_can_be_asked_for():
+    body = ("PART I\nItem 1. Financial Statements\n" + "Balance sheet. " * 60 + "\nItem 2. Management's Discussion\n" + "Revenue fell. " * 60
+            + "\nPART II\nItem 1. Legal Proceedings\n" + "None of note. " * 60 + "\nItem 1A. Risk Factors\n" + "As before. " * 60)
+    sections = filing_sections(body)
+    assert [(s.get("part"), s["item"]) for s in sections] == [("I", "1"), ("I", "2"), ("II", "1"), ("II", "1A")]
+    assert filing_page(body, None, "Item 1")["excerpt"].startswith("Item 1. Financial Statements")
+    assert filing_page(body, None, "Part II Item 1")["excerpt"].startswith("Item 1. Legal Proceedings")
+
+
+def test_pages_of_multibyte_text_and_of_one_very_long_line_still_join_back_to_the_body():
+    for body in ("公司生产乙醇。" * 9000, "A" * 100_000, "行一\n" + "😀" * 9000 + "\n行三"):
+        offset, seen, pages = 0, "", 0
+        while offset is not None:
+            page = filing_page(body, offset, None)
+            assert page["excerpt"] or page["complete"]              # never an empty page that says read on
+            seen += page["excerpt"]
+            offset, pages = page["next_offset"], pages + 1
+            assert pages < 200
+        assert seen == body
