@@ -2833,5 +2833,7 @@
   "添加文件（txt、md、csv、pdf、docx、xlsx）": "Add files (txt, md, csv, pdf, docx, xlsx)",
   "读你发来的文件": "Reading the file you sent",
   "它做的文件": "Files it made",
-  "做文件": "Making a file"
+  "做文件": "Making a file",
+  "带图": "Images",
+  "添加文件或图片（txt、md、csv、pdf、docx、xlsx、png、jpg、webp、gif）": "Add files or images (txt, md, csv, pdf, docx, xlsx, png, jpg, webp, gif)"
 }

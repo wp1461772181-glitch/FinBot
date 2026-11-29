@@ -39,6 +39,7 @@ PURPOSES = ("chat", "summary", "profile", "judge", "forecast", "earnings", "mate
 
 _TAGS: ContextVar[dict | None] = ContextVar("model_usage_tags", default=None)
 _ATTEMPT: ContextVar[int] = ContextVar("model_usage_attempt", default=1)
+_IMAGES: ContextVar[int] = ContextVar("model_usage_images", default=0)
 _CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _INT_MAX = 2_147_483_647
 
@@ -80,6 +81,24 @@ def attempt(number):
         yield
     finally:
         _ATTEMPT.reset(token)
+
+
+def ensure_images_column() -> None:
+    """Add the pictures column to an existing ledger (a fresh database gets it from the model).  Nullable, no default: instant in Postgres."""
+    from sqlalchemy import text
+    from .database import engine
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE model_calls ADD COLUMN IF NOT EXISTS images INTEGER"))
+
+
+@contextmanager
+def with_images(count):
+    """The calls made inside the block send ``count`` pictures (files plan step 4: the cost page tells calls with pictures apart)."""
+    token = _IMAGES.set(max(0, int(count or 0)))
+    try:
+        yield
+    finally:
+        _IMAGES.reset(token)
 
 
 # --- usage -----------------------------------------------------------------------------------------------------
@@ -323,6 +342,7 @@ def record(*, provider, model, catalog_name=None, attempt=None, ok, error=None, 
             "error": None if ok and not error else _text(error or "error", 64),
             "ms": _number(ms),
             "streamed": bool(streamed),
+            "images": _IMAGES.get() or None,
             **parse_usage(usage),
         }
         _submit(values)

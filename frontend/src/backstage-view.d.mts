@@ -5,7 +5,7 @@ export type ReconcileBlock = { kind: "flagged" | "clean" | "error"; title: strin
 export type AnswerRow = { id: string; time: string; bot: string; question: string; status: BadgeStatus; tier: string; time_taken: string; calls: string; tokens: string; cost: Cost; old_engine: boolean; feedback: string };
 export type TimelineStep = {
   kind: "question" | "narration" | "model" | "tool" | "card" | "card_result" | "answer";
-  title: string; text?: string; tier?: string; purpose?: string; attempt?: number; ok?: boolean; error?: string; ms?: string; tokens?: string; cost?: Cost; time?: string;
+  title: string; text?: string; tier?: string; purpose?: string; attempt?: number; images?: number; ok?: boolean; error?: string; ms?: string; tokens?: string; cost?: Cost; time?: string;
   offset?: string; done_offset?: string; name?: string; arguments?: string; state?: string | BadgeStatus | null; result?: string; targets?: string[]; choices?: string[];
 };
 export type UsageRow = { key: string; label: string; calls: string; failed: string; input: string; output: string; cache: string; p50: string; cost: Cost; missing: string[]; unpriced_calls: number };

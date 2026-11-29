@@ -134,12 +134,12 @@ def test_a_document_alone_asks_in_the_web_pages_words(monkeypatch):
 def test_a_photo_takes_its_largest_size_and_a_refusal_is_told_in_the_apis_words(monkeypatch):
     from app.attachments import MESSAGES
     sent, asked = _wire(monkeypatch)
-    client = _Client(upload=lambda name, content: _Response(415, {"detail": {"code": "image_not_yet", "message": MESSAGES["image_not_yet"]}}))
+    client = _Client(upload=lambda name, content: _Response(413, {"detail": {"code": "image_too_large", "message": MESSAGES["image_too_large"]}}))
     photo = [{"file_id": "small", "width": 90, "height": 60, "file_size": 1000},
              {"file_id": "big", "width": 1280, "height": 853, "file_size": 90_000}]
     _handle(client, _message(photo=photo))
     assert client.downloads == ["big"] and client.uploads[0][0] == "photo-55.jpg"
-    assert sent == [f"photo-55.jpg：{MESSAGES['image_not_yet']}"] and asked == []          # only a photo, refused: nothing to ask
+    assert sent == [f"photo-55.jpg：{MESSAGES['image_too_large']}"] and asked == []          # only a photo, refused: nothing to ask
     sent.clear()
     _handle(client, _message(photo=photo, caption="这张图里是什么"))
     assert asked == [{"bot_id": "b-default", "text": "这张图里是什么", "attachments": []}]          # his words still go

@@ -208,6 +208,18 @@ def display_efforts(model) -> tuple:
 # --------------------------------------------------------------------------------------------------------------------
 # Request conversion (pure)
 # --------------------------------------------------------------------------------------------------------------------
+def _image_blocks(content) -> list[dict]:
+    """The pictures of an OpenAI-shaped user message (``image_url`` parts with a base64 data URL, as the kernel sends them: files plan step 4)
+    as Messages API image blocks.  A part that is not such a data URL is left out."""
+    blocks = []
+    for part in content if isinstance(content, list) else ():
+        url = ((part.get("image_url") or {}).get("url") if isinstance(part, dict) and part.get("type") == "image_url" else None) or ""
+        head, _, data = url.partition(",")
+        if head.startswith("data:") and head.endswith(";base64") and data:
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": head[5:-7], "data": data}})
+    return blocks
+
+
 def _text_of(content) -> str:
     if isinstance(content, str):
         return content
@@ -317,9 +329,10 @@ def convert_messages(messages, *, keep_thinking=False, system_role=False) -> tup
         leading = False
         before = sum(len(m["content"]) for m in out)
         if role == "user":
+            pictures = _image_blocks(message.get("content"))
             text = _text_of(message.get("content"))
-            if text.strip():
-                _push_user(out, [{"type": "text", "text": text}])
+            if text.strip() or pictures:
+                _push_user(out, ([{"type": "text", "text": text}] if text.strip() else []) + pictures)
         elif role == "assistant":
             blocks = _assistant_blocks(message, keep_thinking)
             if not keep_thinking:

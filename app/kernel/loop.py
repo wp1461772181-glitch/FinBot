@@ -25,7 +25,7 @@ from ..agent_context import is_catalogue_message, is_memory_message
 from ..agent_tool_catalog import schemas
 from ..agent_workflow import consent
 from ..agent_workflow.evidence import strip_invalid_markers
-from . import act, ask, decide, helper, notify, press, progress, prompt, skills, tiers
+from . import act, ask, decide, helper, images, notify, press, progress, prompt, skills, tiers
 from . import inbox as inboxes
 from .toolrun import mark_timeline, number_attached, run_step_tools
 
@@ -213,6 +213,8 @@ async def _switch_to_backup(run: _Run, failure: Exception) -> bool:
         mark_progress()      # the backup gets a fresh idle budget
         run.messages[:] = [{k: v for k, v in m.items() if not (k.startswith("reasoning_") or k in PRIVATE_KEYS)} if m.get("role") == "assistant" else m
                            for m in run.messages]
+        if images.count(run.messages) and await images.sees(run) is False:
+            run.messages[:] = images.strip(run.messages)      # the backup cannot take the pictures: it is told they were there
         run.narration.append(sentence)
         mark_timeline(run, "say", index=len(run.narration) - 1, step=run.audit["decision_steps"] + 1)     # said on the step whose call is made again
         await run.emit({"event": "narration", "text": sentence, "system": True})
@@ -290,7 +292,7 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
         began = time.monotonic()
         try:
             # The ledger: this attempt is a row of its own, under the catalog name of the model that is answering (the backup's, once switched).
-            with model_usage.attempt(attempt + 1):
+            with model_usage.attempt(attempt + 1), model_usage.with_images(images.count(run.messages)):
                 data, message = await provider.stream_decision(
                     use.provider, use.model, use.api_key, run.messages, tool_schemas, base_url=use.base_url,
                     reasoning_effort=tiers.EFFORT[tier], on_text=on_text, keep_thinking=True, cache=True,
@@ -825,6 +827,8 @@ async def _run_turn(question: str, context, emit, messages: list[dict] | None = 
         if started and owner_credential_matches(getattr(context, "identity_credential", "")):
             run.audit["skill"] = {"name": started["name"], "version": started["version"]}
         run.user_text = _user_text(run.question, history)
+        if not pressed:
+            await images.attach_turn_images(run, question)      # the pictures sent with this message, in front of the model once
         note = None if pressed else press.typed_note(state)
         if note:
             run.messages.append({"role": "system", "content": note})

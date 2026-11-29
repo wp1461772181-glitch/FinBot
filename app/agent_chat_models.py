@@ -682,6 +682,7 @@ class ModelCall(Base):
     cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     streamed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)   # the answer text was passed on as it arrived
+    images: Mapped[int | None] = mapped_column(Integer, nullable=True)                # pictures the call sent (files plan step 4); NULL: none
     # USD, fixed when the row was written from the model's prices then; NULL: no price, or a cache price the call needs is not set.
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
 

@@ -214,6 +214,8 @@ def create_tables() -> None:
     from .agent_model_catalog import ensure_price_columns, ensure_window_column
     ensure_window_column()
     ensure_price_columns()
+    from .model_usage import ensure_images_column
+    ensure_images_column()               # pictures a model call sent (11-29, files plan step 4)
     # Memory layers (second edition, stage B): a profile item's bot; NULL (every existing item) is global.
     from .agent_profile import ensure_bot_column as ensure_profile_bot_column
     ensure_profile_bot_column()

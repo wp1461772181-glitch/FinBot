@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from app import attachments
 from app.database import Base, SessionLocal, engine
 
+from tests.test_attachment_images import png  # noqa: E402
+
 OWNER = "a" * 64
 OTHER = "b" * 64
 
@@ -105,8 +107,8 @@ def test_each_kind_of_document_is_kept_with_its_text(store):
 
 @pytest.mark.parametrize("content,name,code", [
     (b"", "a.txt", "empty"),
-    (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "chart.png", "image_not_yet"),
-    (b"\xff\xd8\xff\xe0" + b"0" * 20, "photo.jpg", "image_not_yet"),
+    (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "chart.png", "unreadable"),          # a picture whose header gives no size
+    (b"\xff\xd8\xff\xe0" + b"0" * 20, "photo.jpg", "unreadable"),
     (b"MZ\x90\x00\x03\x00\x00\x00", "tool.exe", "unsupported"),
     (b"%PDF-1.4 broken", "bad.pdf", "unreadable"),
 ])
@@ -245,7 +247,9 @@ def test_the_routes_are_his(store, monkeypatch):
     made = client.post("/agent-chat/attachments", headers=owner, files={"file": ("../报告 1.txt", "营收 4.96 亿".encode())})
     assert made.status_code == 201 and made.json()["filename"] == "报告 1.txt"
     picture = client.post("/agent-chat/attachments", headers=owner, files={"file": ("c.png", b"\x89PNG\r\n\x1a\n0000")})
-    assert picture.status_code == 415 and picture.json()["detail"]["code"] == "image_not_yet"
+    assert picture.status_code == 422 and picture.json()["detail"]["code"] == "unreadable"
+    huge = client.post("/agent-chat/attachments", headers=owner, files={"file": ("big.png", png(9000, 10))})
+    assert huge.status_code == 413 and huge.json()["detail"]["code"] == "image_too_large"
     got = client.get(f"/agent-chat/attachments/{made.json()['id']}", headers=owner)
     assert got.status_code == 200 and got.content == "营收 4.96 亿".encode() and got.headers["x-content-type-options"] == "nosniff"
     assert got.headers["content-disposition"].startswith("attachment;") and "filename*=UTF-8''" in got.headers["content-disposition"]

@@ -290,6 +290,9 @@ def _index_of(payload) -> dict[str, dict]:
             continue
         reasoning = row.get("reasoning")
         info: dict = {"reasoning": isinstance(reasoning, dict)}
+        modalities = (row.get("architecture") or {}).get("input_modalities") if isinstance(row.get("architecture"), dict) else None
+        if isinstance(modalities, list):
+            info["images"] = "image" in modalities          # files plan step 4: whether the model takes a picture
         if info["reasoning"] and "supported_efforts" in reasoning:
             declared = reasoning["supported_efforts"]
             if declared is None:
@@ -348,6 +351,26 @@ def _reasoning_fields(entry: dict) -> dict:
     return fields
 
 
+def sees_images(provider: str | None, model: str | None) -> bool | None:
+    """Whether a model takes pictures (files plan step 4): an OpenRouter model as its listing declares; every Claude model does; None when
+    nothing says (another provider, or the listing cannot be read): the picture is sent and the model is trusted to read it."""
+    if provider == "anthropic":
+        return True
+    if provider == "openrouter":
+        info = reasoning_index().get(model or "")
+        return info.get("images") if info else None
+    return None
+
+
+def seeing_models() -> list[str]:
+    """The names (as shown) of the catalog's models known to take pictures, for the sentence that says which to switch to."""
+    try:
+        listed, _ = entries()
+    except Exception:  # noqa: BLE001 - only a hint
+        return []
+    return [item["display_name"] or item["name"] for item in listed if sees_images(item.get("provider"), item.get("model")) is True]
+
+
 def public(entry: dict, default: str | None = None) -> dict:
     """What the browser may see of an entry: never the key, nor any part of it beyond ``key_hint`` (the head and
     tail of a key kept on the server, worked out here from the decrypted key and sent for that entry only; an
@@ -360,6 +383,7 @@ def public(entry: dict, default: str | None = None) -> dict:
             "key_status": "configured" if key else "missing", **hint, "is_default": entry["name"] == default,
             "migrated": bool(entry.get("migrated_from")), "context_window": window_of(entry),
             "context_window_set": bool(entry.get("context_window")), **_reasoning_fields(entry),
+            "sees_images": sees_images(entry.get("provider"), entry.get("model")),
             **{key: entry.get(key) for key in PRICE_KEYS}}
 
 
