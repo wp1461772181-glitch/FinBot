@@ -192,6 +192,10 @@ def test_a_file_is_uploaded_encrypted_and_sent_as_a_file_item():
     message = posts[2][1]["msg"]
     assert message["context_token"] == "ctx-9" and message["item_list"][0]["file_item"]["file_name"] == "三家.xlsx"
     assert message["item_list"][0]["file_item"]["media"]["encrypt_query_param"] == "DOWN"
+    # The key as WeChat reads it back: base64 of the 32-character hex text (the plugin's form), which opens what was uploaded.
+    sent_key = message["item_list"][0]["file_item"]["media"]["aes_key"]
+    key = bytes.fromhex(asked["aeskey"])
+    assert base64.b64decode(sent_key) == key.hex().encode() and wx._key(sent_key) == key and wx.decrypt(posts[1][2], wx._key(sent_key)) == "表".encode()
 
 
 def test_take_media_downloads_decrypts_and_uploads_as_the_web_page_does():

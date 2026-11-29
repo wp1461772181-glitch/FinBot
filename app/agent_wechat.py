@@ -148,6 +148,13 @@ def decrypt(data: bytes, key: bytes) -> bytes:
     return _aes(data, key, decrypt=True)
 
 
+def outbound_key(key: bytes) -> str:
+    """``media.aes_key`` of a picture or file we send: base64 of the key's 32-character hex text, as the plugin writes it
+    (``Buffer.from(uploaded.aeskey).toString("base64")`` where ``aeskey`` is the hex string; its doc comment says otherwise).  Base64 of the
+    16 raw bytes decrypts to garbage on his phone and computer: the file shows 下载失败 (11-29, the first live file)."""
+    return base64.b64encode(key.hex().encode("ascii")).decode("ascii")
+
+
 def padded_size(n: int) -> int:
     return (n // 16 + 1) * 16
 
@@ -267,7 +274,7 @@ class Ilink:
         param = uploaded.headers.get("x-encrypted-param")
         if uploaded.status_code != 200 or not param:
             raise MediaError(f"upload_http_{uploaded.status_code}")
-        media = {"encrypt_query_param": param, "aes_key": base64.b64encode(key).decode(), "encrypt_type": 1}
+        media = {"encrypt_query_param": param, "aes_key": outbound_key(key), "encrypt_type": 1}
         item = ({"type": IMAGE_ITEM, "image_item": {"media": media, "mid_size": len(sealed)}} if kind == "image" else
                 {"type": FILE_ITEM, "file_item": {"media": media, "file_name": name, "len": str(len(content))}})
         message = {"from_user_id": "", "to_user_id": to_user, "client_id": uuid.uuid4().hex, "message_type": BOT,
