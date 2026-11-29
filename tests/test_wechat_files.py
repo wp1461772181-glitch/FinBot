@@ -200,3 +200,53 @@ def test_take_media_downloads_decrypts_and_uploads_as_the_web_page_does():
     assert refused[0] is None and refused[1].endswith("图片太大了")
     huge = dict(media, size=10**9)
     assert asyncio.run(bridge.take_media(Http(), "cred", huge))[1].endswith("单个最多 10 MB。")
+
+
+def test_the_ruler_asks_through_the_wechat_bridge_with_wechat_stood_in(monkeypatch, tmp_path):
+    """``ruler.run ask --via wechat``: the bridge's code against the API, the file served encrypted from a stand-in CDN, nothing sent."""
+    import httpx
+    from ruler import wechat_ask
+    upload = tmp_path / "持仓.csv"
+    upload.write_text("代码,股数\nGPRE,100\n", encoding="utf-8")
+    calls = []
+    stream = ("event: conversation\ndata: {\"conversation_id\": \"c-1\"}\n\n" "event: delta\ndata: {\"text\": \"做好了\"}\n\n"
+              "event: file\ndata: {\"file\": {\"id\": \"m1\", \"filename\": \"持仓.xlsx\"}}\n\n")
+
+    class Streamed(_Response):
+        async def aiter_bytes(self):
+            yield self.content
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Api:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, files=None, headers=None, timeout=None, **kw):
+            calls.append(("upload", files["file"][0], files["file"][1]))
+            return _Response(201, {"id": "att-1"})
+
+        def stream(self, method, url, json=None, headers=None, timeout=None):
+            calls.append(("stream", json))
+            return Streamed(200, content=stream.encode())
+
+        async def get(self, url, headers=None, timeout=None, **kw):
+            calls.append(("download", url))
+            return _Response(200, content=b"PK made")
+
+    monkeypatch.setattr(httpx, "AsyncClient", Api)
+    monkeypatch.setattr(bridge, "LOCAL_API", bridge.LOCAL_API)
+    sent = wechat_ask.ask("http://127.0.0.1:9031", "cred", "b-test", "", [str(upload)], tmp_path / "out")
+    assert calls[0] == ("upload", "持仓.csv", upload.read_bytes())          # decrypted from the stand-in CDN
+    assert calls[1][1]["attachments"] == ["att-1"] and calls[1][1]["via"] == "wechat" and calls[1][1]["message"] == bridge.FILE_ONLY_TEXT
+    assert sent[0] == ("message", "做好了") and sent[1][0] == "file" and (tmp_path / "out" / "持仓.xlsx").read_bytes() == b"PK made"

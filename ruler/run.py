@@ -276,7 +276,7 @@ def _command_ask(args) -> int:
     except Exception as exc:
         return _fail(f"取不到 owner 凭证: {type(exc).__name__}")
 
-    if getattr(args, "via", "") == "telegram":
+    if getattr(args, "via", "") in ("telegram", "wechat"):
         return _ask_via_telegram(args, credential)
     conversation_id = None
     all_normal = True
@@ -310,13 +310,17 @@ def _command_ask(args) -> int:
 
 def _ask_via_telegram(args, credential: str) -> int:
     """Each question as one turn through the Telegram bridge's own code, Telegram replaced by a stand-in (``ruler.telegram_ask``)."""
+    channel = "微信" if args.via == "wechat" else "Telegram"
     if not args.bot_id:
-        return _fail("--via telegram 需要 --bot-id（桥只替某个机器人发问）")
-    from .telegram_ask import ask as telegram_ask
-    out = Path(args.out or "ruler-telegram-out")
+        return _fail(f"--via {args.via} 需要 --bot-id（桥只替某个机器人发问）")
+    if args.via == "wechat":
+        from .wechat_ask import ask as bridge_ask
+    else:
+        from .telegram_ask import ask as bridge_ask
+    out = Path(args.out or f"ruler-{args.via}-out")
     for index, text in enumerate(args.texts, 1):
-        sent = telegram_ask(args.base, credential, args.bot_id, text, args.attach if index == 1 else [], out)
-        print(f"\n[{index}] 问（经 Telegram 桥）：{text}" + (f"　附件 {', '.join(args.attach)}" if args.attach and index == 1 else ""))
+        sent = bridge_ask(args.base, credential, args.bot_id, text, args.attach if index == 1 else [], out)
+        print(f"\n[{index}] 问（经{channel}桥）：{text}" + (f"　附件 {', '.join(args.attach)}" if args.attach and index == 1 else ""))
         for kind, body in sent:
             print(f"    桥发出的{'文件' if kind == 'document' else '消息'}：{body}")
         if not sent:
@@ -436,7 +440,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ask_cmd.add_argument("--allow-production", action="store_true")
     ask_cmd.add_argument("--audit", action="store_true", help="每轮答完后，从库里读出这一轮每次模型调用的档位和耗时")
     ask_cmd.add_argument("--attach", action="append", default=[], metavar="FILE", help="先上传这个文件，随第一句一起发（可重复）")
-    ask_cmd.add_argument("--via", choices=["", "telegram"], default="", help="telegram：经 Telegram 桥的代码发问，Telegram 换成本机替身，什么也不发到 Telegram")
+    ask_cmd.add_argument("--via", choices=["", "telegram", "wechat"], default="",
+                         help="telegram / wechat：经那个桥的代码发问，Telegram 或微信换成本机替身，什么也不发出去")
     ask_cmd.add_argument("--bot-id", default="", help="--via telegram 时替哪个机器人发问")
     ask_cmd.add_argument("--out", default="", help="--via telegram 时，桥发出的文件存到这里（默认 ./ruler-telegram-out）")
     return parser
