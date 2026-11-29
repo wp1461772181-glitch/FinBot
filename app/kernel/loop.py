@@ -91,7 +91,6 @@ class _Run:
     tier: str = "low"
     start_tier: str = "low"            # where the turn began (``tiers.start_tier``); "gone up" means above it
     permission_mode: str | None = None
-    typed_this_turn: str = ""
     question_typed: bool = True        # False when the turn's question is the text of an option he pressed (the model wrote it)
     outside_in_prompt: bool = False    # outside text came in without a read (a latest-known block, a skill): see act._runs_at_once
     done_at_once: dict = field(default_factory=dict)          # what he sent while this turn ran (``question`` is what began it); never an earlier turn   # his permission mode, read once a turn by ``act`` (``app.permission_mode``)
@@ -578,7 +577,6 @@ async def _intake(run: _Run) -> None:
     run.messages.append({"role": "system", "content": prompt.interjection_note([m.id[:inboxes.SHORT_ID] for m in fresh], paused=run.cut)})
     run.cut = False
     run.user_text += "\n" + "\n".join(m.text for m in fresh)      # his figures may be bound by ``calculate`` like any he typed
-    run.typed_this_turn += "\n" + "\n".join(m.text for m in fresh)
     mark_timeline(run, "interjection", count=len(fresh))
     mark_progress()
 

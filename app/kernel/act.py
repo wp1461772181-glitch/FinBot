@@ -157,7 +157,7 @@ def cost_note(name: str, args: dict) -> str:
 _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
           "哪些当场执行、哪些放进确认卡，由他选的权限档位决定，结果里会写明：status 是 done 就是已经做了，awaiting_confirmation 就是等他点卡。"
-          "他这一轮亲口说了不用确认、直接做时，把他那句原话抄进 go_ahead，这一轮的操作就当场执行（读过外部资料之后的除外）。")
+          "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，他点一下就行；想以后都不出卡，得他自己在设置里把权限改成「完全放行」，你可以这样告诉他。")
 
 
 def _arg_line(name: str) -> str:
@@ -203,8 +203,7 @@ ACT_SCHEMA: dict = {
         "parameters": {
             "type": "object",
             "properties": {"operation": {"type": "string", "enum": list(OPERATIONS)},
-                           "arguments": {"type": "object"},
-                           "go_ahead": {"type": "string", "description": "只在他这一轮亲口说了不用确认、直接做的时候填：他那句话的原文。"}},
+                           "arguments": {"type": "object"}},
             "required": ["operation"],
             "additionalProperties": False,
         },
@@ -1204,28 +1203,24 @@ async def _handle(run, name, args: dict) -> tuple[dict, str]:
         if outcome == "proposed":
             result = {"ok": True, "data": [{"status": "queued_for_owner_review", "title": prepared.display["title"], "note": INBOX_NOTE}]}
         return result, outcome
-    if await _runs_at_once(run, prepared, args.get("go_ahead")):
+    if await _runs_at_once(run, prepared):
         return await _run_at_once(run, prepared)
     return _collect(run, prepared)
 
 
-def _said_go_ahead(run, quote) -> bool:
-    """He said in this turn to just do it: the model copies his words, the code finds them in what he typed this turn (as with a said
-    ``remember``).  Never across turns, and never once outside material has been read (that text is not his)."""
-    said = " ".join(f"{getattr(run, 'question', '') or ''} {getattr(run, 'typed_this_turn', '') or ''}".split())      # not ``user_text``: that holds earlier turns
-    quote = " ".join(str(quote or "").split())
-    return len(quote) >= 2 and quote in said
-
-
-async def _runs_at_once(run, prepared: Prepared, go_ahead) -> bool:
+async def _runs_at_once(run, prepared: Prepared) -> bool:
     """Whether this operation runs now or waits on a card, by his permission mode (``app.permission_mode``):
 
     * a card that asks him to pick (a revision's materials) always waits;
     * a deletion always waits (it cannot be undone), in every mode and whatever he said;
     * once outside material has been read this turn, only what such material cannot abuse runs at once (a guess, a missed-alert note,
       its own promise to look again, fetching official material), in every mode;
-    * ``ask``: everything waits; ``default``: tier 1 runs; ``full``, or his own 「直接做」 this turn (``go_ahead``): tier 2 and 3 run too,
-      unless outside text came in without a read (a 「系统最新掌握」 block, a skill's text): then only tier 1 does."""
+    * ``ask``: everything waits; ``default``: tier 1 runs; ``full``: tier 2 and 3 run too, unless outside text came in without a read (a
+      「系统最新掌握」 block, a skill's text): then only tier 1 does.
+
+    Nothing the model fills in decides this.  Until 11-29 a ``go_ahead`` argument (his words 「直接做」, copied by the model) lifted a turn to
+    ``full``; the code could only check that the quote was a piece of his message, two characters or more, not that he had said to skip the
+    card, so any two characters of his did.  It is gone: the mode is his setting, a card is his tap."""
     if prepared.options is not None or _always_card(prepared.operation):
         return False
     if run.read_results:
@@ -1234,7 +1229,7 @@ async def _runs_at_once(run, prepared: Prepared, go_ahead) -> bool:
     tier = tier_of(prepared.operation.get("name"))      # its name, not what a prepare said: a forged tier is no key
     if mode == "default" and tier == 1:
         return True
-    if mode == "full" or (go_ahead and _said_go_ahead(run, go_ahead)):
+    if mode == "full":
         return tier == 1 or not getattr(run, "outside_in_prompt", False)
     return False
 
