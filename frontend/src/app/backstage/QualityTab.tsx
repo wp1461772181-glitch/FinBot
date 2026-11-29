@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { readQuality } from "../../api/backstage";
-import { badAnswerRow, formatTime, qualityWeekRow, rulerRunRow, weeklyReportView, type BadAnswerRow, type QualityWeekRow, type RulerRunRow } from "../../backstage-view.mjs";
+import { badAnswerRow, formatTime, qualityWeekRow, rulerRunRow, tierDayRow, weeklyReportView, type BadAnswerRow, type QualityWeekRow, type RulerRunRow, type TierDayRow } from "../../backstage-view.mjs";
 import { colon, useLocale } from "../../i18n";
 import { useLoad } from "../use-load";
 import { AnswerDrawer } from "./AnswerDrawer";
@@ -25,6 +25,14 @@ export function QualityTab() {
   const errors = data?.ruler_errors ?? [];
   const reports = (data?.weekly ?? []).map(report => weeklyReportView(report, undefined, w));
   const nextDue = data?.weekly_next ? formatTime(data.weekly_next) : "";
+  const tierDays = (data?.tiers ?? []).map(item => tierDayRow(item, w));
+  const tierColumns: Column<TierDayRow>[] = [
+    { key: "day", header: t("日期（北京时间）"), cell: row => <span className="whitespace-nowrap font-mono tabular-nums">{row.day}</span> },
+    { key: "turns", header: t("回合"), cell: row => <span className="font-mono tabular-nums">{row.turns}</span> },
+    ...(["low", "mid", "high", "max"] as const).map(tier => ({ key: tier, header: tier, cell: (row: TierDayRow) => <span className="whitespace-nowrap font-mono tabular-nums">{row[tier]}</span> })),
+    { key: "escalated", header: t("升过档"), cell: row => <span className="whitespace-nowrap font-mono tabular-nums">{row.escalated}</span> },
+    { key: "start", header: t("起步"), cell: row => <span className="whitespace-nowrap font-mono text-caption text-muted-foreground">{row.start}</span> },
+  ];
 
   const weekColumns: Column<QualityWeekRow>[] = [
     { key: "week", header: t("周"), cell: row => <span className="whitespace-nowrap font-mono tabular-nums">{row.week}</span> },
@@ -84,6 +92,12 @@ export function QualityTab() {
         {bad.length
           ? <BackstageTable testId="quality-bad" label={t("被点不好的回答")} columns={badColumns} rows={bad} rowKey={row => row.id} onOpen={row => open(row.id)} />
           : <p className="text-small text-muted-foreground">{t("还没有被点「不好」的回答。")}</p>}
+      </section>
+      <section aria-labelledby="quality-tiers" data-testid="quality-tiers" className="flex min-w-0 flex-col gap-2">
+        <h2 id="quality-tiers" className="text-body font-medium text-ink">{t("档位分布")}</h2>
+        <p className="text-small text-muted-foreground">{t("最近 14 天，你的每一轮最后停在哪一档（括号里是占当天的比例）、有几轮中途升过档，以及从哪档起步（11-29 起才有记录）。用来看它是不是升得太少或太多。")}</p>
+        {data.tiers === null && <p role="note" className="text-small text-muted-foreground">{t("档位分布暂时读不出来。")}</p>}
+        {tierDays.length > 0 && <BackstageTable testId="quality-tier-days" label={t("档位分布")} columns={tierColumns} rows={tierDays} rowKey={row => row.id} />}
       </section>
       <section aria-labelledby="quality-ruler" className="flex min-w-0 flex-col gap-2">
         <h2 id="quality-ruler" className="text-body font-medium text-ink">{t("尺子历次成绩")}</h2>

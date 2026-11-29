@@ -2811,5 +2811,12 @@
   "已清除这个价格。": "Price cleared.",
   "已保存，从现在起的调用按这个价格算。": "Saved: calls from now on are costed at this price.",
   "不属于任何模型条目的调用（保存模型前的连接测试、知识库向量化）：在「设置 → 模型」的「其他调用的价格」里填": "calls that belong to no model entry (the test before saving one, the knowledge index's embedding): price them under “Other calls' prices” in Settings → Models",
-  "其他调用的价格暂时无法读取。": "Other calls' prices cannot be read right now."
+  "其他调用的价格暂时无法读取。": "Other calls' prices cannot be read right now.",
+  "日期（北京时间）": "Date (Beijing time)",
+  "回合": "Turns",
+  "升过档": "Went up",
+  "起步": "Started at",
+  "档位分布": "Tier distribution",
+  "最近 14 天，你的每一轮最后停在哪一档（括号里是占当天的比例）、有几轮中途升过档，以及从哪档起步（11-29 起才有记录）。用来看它是不是升得太少或太多。": "The last 14 days: the tier each of your turns ended at (its share of the day in brackets), how many went up on the way, and where they started (recorded from 11-29 on). To see whether it goes up too seldom or too often.",
+  "档位分布暂时读不出来。": "The tier distribution cannot be read right now."
 }

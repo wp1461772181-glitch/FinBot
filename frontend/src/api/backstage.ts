@@ -64,5 +64,8 @@ export type RulerRun = { name: string; at: string; meta: boolean; suite: string 
   total_ms_p50: number | null; total_ms_p90: number | null; model_calls_mean: number | null; failed: Array<{ case_id: string; turn: number | null; checks: string[] }> };
 export type WeeklyReport = { id: string; created_at: string; period_start: string; period_end: string; status: "done" | "empty"; good: number; bad: number;
   items: Array<{ message_id: string; question: string; reason: string | null; category: string; why: string | null }>; categories: Record<string, number>; next: string | null; model: string | null };
-export type Quality = { feedback: QualityWeek[]; bad: BadAnswer[]; ruler: RulerRun[]; ruler_errors: string[]; weekly?: WeeklyReport[] | null; weekly_next?: string | null };
+/** One Beijing day of his turns by tier: where they ended, where they began (stored from 11-29 on), how many went up. */
+export type TierDay = { day: string; turns: number; end: Record<string, number>; start: Record<string, number>; escalated: number };
+export type Quality = { feedback: QualityWeek[]; bad: BadAnswer[]; ruler: RulerRun[]; ruler_errors: string[]; weekly?: WeeklyReport[] | null; weekly_next?: string | null;
+  tiers?: TierDay[] | null };
 export const readQuality = (signal?: AbortSignal) => get<Quality>("quality", signal);

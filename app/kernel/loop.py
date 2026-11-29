@@ -397,6 +397,7 @@ def _result(run: _Run, answer: str, stop_reason: str | None, failure: str | None
         run.audit.setdefault("write_outcome", "proposed")     # a press's own outcome (executed, failed) stays the turn's word
     run.audit["stop_reason"] = stop_reason
     run.audit["tier"] = run.tier
+    run.audit["start_tier"] = run.start_tier          # where it began: the backstage's 档位分布 (11-29)
     run.audit["escalated"] = run.tier != run.start_tier
     run.audit["terminal_status"] = status
     run.audit["writes"] = run.writes
