@@ -656,6 +656,25 @@ def test_a_fetched_10k_carries_the_figures_its_own_xbrl_reports():
     assert any(concept == "Revenues" for _, concept in xbrl.asked)
 
 
+def test_a_forced_refetch_that_gets_no_figures_keeps_the_ones_the_filing_had():
+    """11-29: a revenue tag that cannot be asked yields no figures at all; a forced re-fetch during a rate limit must not empty a filing."""
+    create_sec_filing_inventory_table()
+    _clear_inventory()
+    opener, _ = _responses()
+    provider = _provider(opener)
+    with SessionLocal() as db:
+        rows, _, _ = scan_sec_filings(symbol="AAPL", db=db, provider=provider)
+        filing = next(row for row in rows if row.form == "10-K")
+        entry = {"form": "10-K", "filed": filing.filed_at.isoformat(), "start": "2025-09-28", "end": "2026-09-26", "val": 391035000000}
+        fetch_inventory_content(symbol="AAPL", accession_number=filing.accession_number, db=db, refresh_facts=False,
+                                provider=FakeFinancialsProvider(payload={"Revenues": {"units": {"USD": [entry]}}}),
+                                observed_at=datetime(2026, 11, 2, 10, tzinfo=UTC))
+        again, cache_hit = fetch_inventory_content(symbol="AAPL", accession_number=filing.accession_number, db=db, refresh_facts=False,
+                                                   provider=FakeFinancialsProvider(raises=True), force_refresh=True,
+                                                   observed_at=datetime(2026, 11, 2, 11, tzinfo=UTC))
+    assert cache_hit is False and again.content_financials[0]["periods"][0]["value"] == 391035000000
+
+
 def test_a_failing_xbrl_poll_leaves_the_fetched_text_intact():
     create_sec_filing_inventory_table()
     _clear_inventory()

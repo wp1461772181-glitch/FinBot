@@ -96,8 +96,9 @@ def collect(provider, cik: str, *, form: str, filed_at: date,
                 if errors is not None:
                     errors.append(exc)
                 if broader and could_not_ask(exc):
-                    # Which tag holds the total cannot be told while one of them went unasked (a rate limit, a timeout): no figures are
-                    # kept for this filing now, so it is asked again later (a filing stored without figures is), not stored with the part.
+                    # Which tag holds the total cannot be told while one of them went unasked (a rate limit, a timeout): no figures come
+                    # back for this filing now, never the part as the total.  What the filing already had stays (sec_filings); one that
+                    # had none is asked again by the archive build or the facts sweep (sec_filings.store_missing_figures).
                     return []
                 continue
             figures = reported_figures(payload, form=form, filed_at=filed_at)
@@ -116,13 +117,10 @@ BROADER = {"revenue": "Revenues"}
 
 
 def could_not_ask(exc: BaseException) -> bool:
-    """Whether a tag's request failed for a reason other than SEC not having the tag (a 404): a rate limit, a refusal, a server error, a
-    timeout, a dropped connection."""
+    """Whether a tag's request failed for any reason other than SEC not having the tag (a 404): a rate limit, a refusal, a server error, a
+    timeout, a dropped connection, an answer that cannot be read.  Only a 404 says the company does not use the tag."""
     cause = exc.__cause__ or exc.__context__ or exc
-    code = getattr(cause, "code", None)
-    if isinstance(code, int):
-        return code != 404
-    return isinstance(cause, (TimeoutError, OSError))
+    return getattr(cause, "code", None) != 404
 
 
 def _the_total(answered: list[tuple[str, list[dict[str, Any]]]]) -> tuple[str, list[dict[str, Any]]]:

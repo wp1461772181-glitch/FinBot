@@ -15,6 +15,14 @@ def _entry(value: int, end: str, *, form: str = "10-K", filed: str = "2025-11-01
             "form": form, "filed": filed}
 
 
+def _absent() -> Exception:
+    """What the provider raises for a tag the company does not use: its error, caused by SEC's 404."""
+    from urllib.error import HTTPError
+    error = ValueError("SEC request failed")
+    error.__cause__ = HTTPError("u", 404, "Not Found", None, None)
+    return error
+
+
 class ReportedFigureTests(unittest.TestCase):
     def test_only_the_figures_this_filing_reported_are_kept(self):
         payload = _payload(
@@ -48,7 +56,7 @@ class CollectTests(unittest.TestCase):
 
         def company_concept(self, cik: str, concept: str) -> dict:
             self.asked.append(concept)
-            if concept not in self.answers: raise RuntimeError("no such concept")
+            if concept not in self.answers: raise _absent()
             return self.answers[concept]
 
     def test_the_first_revenue_tag_that_answers_wins_and_the_later_fallbacks_are_not_asked(self):
@@ -119,8 +127,8 @@ class CollectTests(unittest.TestCase):
         missing = ValueError("SEC request failed")
         missing.__cause__ = HTTPError("u", 404, "Not Found", None, None)
         self.assertFalse(could_not_ask(missing))
-        self.assertFalse(could_not_ask(RuntimeError("no such concept")))
         self.assertTrue(could_not_ask(TimeoutError()))
+        self.assertTrue(could_not_ask(ValueError("SEC response is not valid JSON")))      # an answer that cannot be read is not "no such tag"
 
     def test_every_other_metric_still_stops_at_the_first_tag_that_answers(self):
         cash = {"start": None, "end": "2025-09-27", "val": 5, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2025-11-01"}

@@ -1033,6 +1033,8 @@ _REASONS = {
     "xbrl_403": "SEC 拒绝了取财务数字的请求",
     "xbrl_401": "SEC 拒绝了取财务数字的请求",
     "xbrl_timeout": "取财务数字超时",
+    "xbrl_500": "SEC 服务出错，财务数字没取到", "xbrl_502": "SEC 服务出错，财务数字没取到", "xbrl_503": "SEC 服务出错，财务数字没取到",
+    "xbrl_504": "SEC 服务出错，财务数字没取到",
     "unavailable": "部分公告取不到",
     "sec_unavailable": "SEC 暂时取不到",
     "deadline": "超过了 5 分钟的时限",

@@ -165,7 +165,7 @@ def _check_bounds(facts):
                 fact['status'], fact['reason'] = 'check_failed', f"gross_profit {int(fact['value'])} exceeds revenue {int(revenue['value'])}"
 
 
-INCOME_ABOVE_REVENUE = '同期净利润（{income}）高于营收（{revenue}），这很少见：营收可能只取到了一部分口径，引用前请对照申报原文的利润表。'
+INCOME_ABOVE_REVENUE = '同期净利润（{income}）高于营收（{revenue}），这很少见：可能有大额一次性收益，也可能营收只取到了一部分口径，引用前请对照申报原文的利润表。'
 
 
 def _caution_income_above_revenue(facts):

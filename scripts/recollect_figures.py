@@ -39,6 +39,18 @@ def changes(old: list | None, new: list | None) -> list[str]:
             for metric in sorted(set(before) | set(after)) if before.get(metric) != after.get(metric)]
 
 
+def _failed(symbol: str) -> list[str]:
+    """The symbol's facts that fail a check now, one line each: printed before a write, to tell what the rebuild added or cleared."""
+    from sqlalchemy import select
+
+    from app.database import SessionLocal
+    from app.models import CompanyFact
+    with SessionLocal() as db:
+        rows = db.scalars(select(CompanyFact).where(CompanyFact.symbol == symbol, CompanyFact.status == "check_failed")
+                          .order_by(CompanyFact.period_end.desc(), CompanyFact.metric)).all()
+        return [f"{r.metric} {r.period_end} {r.span}" for r in rows]
+
+
 def recollect(symbol: str, *, write: bool, provider=None) -> dict:
     from sqlalchemy import select
 
@@ -71,6 +83,7 @@ def recollect(symbol: str, *, write: bool, provider=None) -> dict:
                     filing.content_financials = payload
         if write:
             db.commit()
+    out["checks_before"] = _failed(symbol)
     if write:
         done = company_facts.refresh(symbol)
         out["facts"] = {k: done[k] for k in ("facts", "ratios", "check_failures", "cautions")}
@@ -90,9 +103,13 @@ def main(argv: list[str]) -> int:
             print(f"  {item['form']} {item['filed_at']}")
             for line in item["changes"]:
                 print(f"    {line}")
+        print(f"  failed checks before: {result['checks_before'] or 'none'}")
         if args.write:
             facts = result["facts"]
             print(f"  facts rebuilt: {facts['facts']} facts, {facts['ratios']} ratios, {len(facts['check_failures'])} failed checks, {len(facts['cautions'])} marks")
+            for kind in ("check_failures", "cautions"):
+                for item in facts[kind]:
+                    print(f"    {'failed check' if kind == 'check_failures' else 'mark'}: {item['metric']} {item['period_end']} {item['span']}: {item['reason']}")
     return 0
 
 

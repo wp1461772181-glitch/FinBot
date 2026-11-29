@@ -521,6 +521,14 @@ def test_a_skipped_comparison_leaves_a_note_on_the_stated_quarter(world):
 
 # --- the cross-check mark (11-29: GPRE's revenue was stored at a tenth of the total and nothing said so) ---------------------------
 
+def absent_tag():
+    """What the provider raises for a tag the company does not use: its error, caused by SEC's 404."""
+    from urllib.error import HTTPError
+    error = ValueError("SEC request failed")
+    error.__cause__ = HTTPError("u", 404, "Not Found", None, None)
+    return error
+
+
 def gpre_like(revenue):
     return [{'form': '10-Q', 'filed': date(2026, 11, 6), 'figures': [
         figure('revenue', 'Revenue', [p('2026-07-01', '2026-09-30', revenue, 2026, 'Q3')]),
@@ -573,7 +581,7 @@ def test_recollecting_a_companys_figures_previews_then_stores_and_rebuilds(world
 
         def company_concept(self, cik, concept):
             if concept not in self.answers:
-                raise RuntimeError("no such concept")
+                raise absent_tag()
             return self.answers[concept]
 
     symbol = world(gpre_like(50_373_000))
@@ -609,10 +617,55 @@ def test_recollecting_never_replaces_stored_figures_with_a_partial_answer(world)
                     raise HTTPError("u", 429, "Too Many Requests", None, None)
                 except HTTPError as exc:
                     raise ValueError("SEC request failed") from exc
-            raise RuntimeError("no such concept")
+            raise absent_tag()
 
     symbol = world(gpre_like(50_373_000))
     cf.refresh(symbol)
     done = tool.recollect(symbol, write=True, provider=Partial())
     assert done["unanswered"] == 1 and done["changed"] == []
     assert int(facts(symbol)[('net_income', '2026-09-30', 'quarter')].value) == 85_436_000 and int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 50_373_000
+
+
+def test_a_real_one_off_gain_is_one_of_the_two_readings_the_mark_gives():
+    assert '一次性收益' in cf.INCOME_ABOVE_REVENUE and '一部分口径' in cf.INCOME_ABOVE_REVENUE
+
+
+def _limited(error_code=429):
+    from urllib.error import HTTPError
+
+    class Limited:
+        asked = 0
+
+        def company_concept(self, cik, concept):
+            Limited.asked += 1
+            try:
+                raise HTTPError("u", error_code, "x", None, None)
+            except HTTPError as exc:
+                raise ValueError("SEC request failed") from exc
+    return Limited
+
+
+def test_recent_reports_stored_without_figures_are_asked_again_and_old_ones_are_not(world):
+    """A built company's new 10-Q fetched during a rate limit keeps no figures (collect returns none); nothing else asks again, so the
+    facts sweep does (sec_filings.store_missing_figures)."""
+    from app import sec_filings
+    from app.models import SecFilingInventory
+    recent = {'form': '10-Q', 'filed': date(2026, 11, 6), 'figures': None}
+    old = {'form': '10-Q', 'filed': date(2025, 11, 6), 'figures': None}
+    symbol = world([recent, old])
+
+    def entry(value):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": value, "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-06"}
+
+    class Sec:
+        def company_concept(self, cik, concept):
+            if concept in ("Revenues", "NetIncomeLoss"):
+                return {"units": {"USD": [entry(495_990_000 if concept == "Revenues" else 85_436_000)]}}
+            raise absent_tag()
+
+    done = sec_filings.store_missing_figures(provider=Sec(), today=date(2026, 11, 29), symbol=symbol)
+    assert done == {"asked": 1, "stored": 1, "symbols": [symbol]}
+    cf.refresh(symbol)
+    assert int(facts(symbol)[('revenue', '2026-09-30', 'quarter')].value) == 495_990_000
+    # The recent one has its figures now; the one from a year ago is past the window: nothing is asked.
+    assert sec_filings.store_missing_figures(provider=_limited()(), today=date(2026, 11, 29), symbol=symbol) == {"asked": 0, "stored": 0, "symbols": []}
