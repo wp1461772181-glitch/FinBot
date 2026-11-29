@@ -664,7 +664,7 @@ async def _scene(run, context, owner: bool) -> str | None:
     from ..agent_workflow.fp_flags import flag
     if not flag("FINBOT_KERNEL_SCENE", True):
         return None
-    parts = [prompt.scene_line(getattr(context, "via", None))]
+    parts = []
     if owner:
         try:
             since = await asyncio.to_thread(_since_last, getattr(context, "owner_hash", ""), getattr(context, "conversation_id", ""), run.turn_id)
@@ -676,7 +676,7 @@ async def _scene(run, context, owner: bool) -> str | None:
         kept = await asyncio.to_thread(follow_ups.open_lines, getattr(context, "owner_hash", ""))
         if kept:
             parts.append(kept)
-    return "\n".join(parts)
+    return prompt.scene_line(getattr(context, "via", None), extra=parts)
 
 
 GAP_HOURS = 6
