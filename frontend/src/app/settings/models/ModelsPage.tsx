@@ -18,6 +18,7 @@ import { SettingsCard } from "../SettingsCard";
 import { SettingsGuestNote } from "../SettingsGuestNote";
 import { ModelCard } from "./ModelCard";
 import { RoleTable, type RoleKey } from "./RoleTable";
+import { SidePrices } from "./SidePrices";
 import { blankEntry, editEntry } from "./model-entry";
 
 const ModelDialog = lazy(() => import("./ModelDialog"));
@@ -94,6 +95,7 @@ function ModelsBody() {
       {(rolesLoad.error != null || analysisLoad.error != null) && <ErrorBar error={rolesLoad.error ?? analysisLoad.error} onRetry={() => { void rolesLoad.reload(); void analysisLoad.reload(); }} />}
       {roleFailure && <ErrorBar message={roleFailure} />}
       <RoleTable catalog={catalog} roles={roles} analysis={analysis} busy={roleBusy} onChange={(key, value) => void changeRole(key, value)} />
+      <SidePrices />
     </>}
     {dialog && <Suspense fallback={null}><ModelDialog initial={dialog.initial} taken={taken} onClose={() => setDialog(null)} onSaved={(entry) => void saved(entry)} returnFocus={returnFocus} /></Suspense>}
   </div>;

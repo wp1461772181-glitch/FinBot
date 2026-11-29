@@ -36,7 +36,7 @@ export function FollowUpsSection() {
   if (items.length === 0) return null;
   return <section data-testid="memory-follow-ups" aria-labelledby="memory-follow-ups-title" className="flex min-w-0 flex-col gap-2">
     <h2 id="memory-follow-ups-title" className="text-title-s text-ink">{t("它记着要回头看的事")}<span className="ml-2 font-mono text-caption font-normal text-muted-foreground">{items.length}</span></h2>
-    <p className="m-0 max-w-3xl text-small text-muted-foreground">{t("它在对话里答应过回头再看的事。到时间它会去查，有新东西才告诉你；一天最多一条，夜里不打扰。")}</p>
+    <p className="m-0 max-w-3xl text-small text-muted-foreground">{t("它在对话里答应过回头再看的事。到了约好的时间或价位它会去查，有新东西才告诉你；一天最多一条，夜里不打扰。")}</p>
     <ul className="m-0 flex list-none flex-col gap-2 p-0">{items.map(item => <li key={item.id} data-testid="memory-follow-up" data-id={item.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-line bg-surface p-3">
       <span data-testid="memory-follow-up-due" className="font-mono text-caption text-muted-foreground">{item.due_label}</span>
       {item.symbol && <span className="font-mono text-caption text-ink-2">{item.symbol}</span>}

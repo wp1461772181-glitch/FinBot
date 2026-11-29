@@ -140,12 +140,19 @@ def clean_owner(disposable_database):
     from app.agent_chat_models import AgentBot, AgentConversation, AgentMessage
     from app.database import Base, engine
     from app.memory_events import MemoryEvent
+    from sqlalchemy import select
+
+    from app.agent_chat_models import AgentConversationTitle
     Base.metadata.create_all(engine, tables=[AgentProfileItem.__table__, AgentBot.__table__, AgentConversation.__table__,
-                                             AgentMessage.__table__, MemoryEvent.__table__])
+                                             AgentMessage.__table__, MemoryEvent.__table__, AgentConversationTitle.__table__])
 
     def wipe():
         with SessionLocal() as db:
             db.query(AgentProfileItem).filter(AgentProfileItem.owner_hash == OWNER).delete()
+            mine = select(AgentConversation.id).where(AgentConversation.owner_hash == OWNER)
+            db.query(AgentConversationTitle).filter(AgentConversationTitle.conversation_id.in_(mine)).delete(synchronize_session=False)
+            db.query(AgentMessage).filter(AgentMessage.conversation_id.in_(mine)).delete(synchronize_session=False)
+            db.query(AgentConversation).filter(AgentConversation.owner_hash == OWNER).delete(synchronize_session=False)
             db.commit()
     wipe()
     yield OWNER
@@ -188,7 +195,46 @@ def test_a_standing_instruction_carries_his_words(clean_owner):
     profile.add_item(clean_owner, kind="instruction", text="找新闻默认最近 7 天", quote="找新闻没说时间就默认最近7天", message="以后找新闻没说时间就默认最近7天",
                      origin="explicit")
     block, _ = profile.render_block(clean_owner)
-    assert "[长期指令] 找新闻默认最近 7 天（他的原话：「找新闻没说时间就默认最近7天」）" in block
+    assert "[长期指令] 找新闻默认最近 7 天（原话：「找新闻没说时间就默认最近7天」）" in block
+
+
+def _said_in(owner, words, *, first=None, title=None, at=None):
+    """His message ``words`` in a new conversation (opened by ``first`` when given, named ``title`` when given); returns its id."""
+    import uuid
+    from app.agent_chat_models import AgentConversation, AgentConversationTitle, AgentMessage
+    at = at or datetime(2026, 11, 21, 3, 0, tzinfo=ZoneInfo("UTC"))
+    with SessionLocal() as db:
+        conversation = AgentConversation(owner_hash=owner)
+        db.add(conversation)
+        db.flush()
+        if title:
+            db.add(AgentConversationTitle(conversation_id=conversation.id, title=title))
+        if first:
+            db.add(AgentMessage(conversation_id=conversation.id, turn_id=uuid.uuid4(), sequence=1, role="user", content=first, created_at=at))
+        message = AgentMessage(conversation_id=conversation.id, turn_id=uuid.uuid4(), sequence=3, role="user", content=words, created_at=at)
+        db.add(message)
+        db.commit()
+        return str(message.id)
+
+
+def test_a_standing_instruction_says_when_and_over_what_he_said_it(clean_owner):
+    words = "以后回答前先上网搜索"
+    message = _said_in(clean_owner, words, first="英伟达这季财报到底怎么样，毛利率是不是见顶了")
+    profile.add_item(clean_owner, kind="instruction", text="回答前先上网搜索", quote=words, message=words, origin="explicit", source_message_id=message)
+    block, _ = profile.render_block(clean_owner)
+    assert "[长期指令] 回答前先上网搜索（11-21 聊「英伟达这季财报到底怎么样，毛利率是不是见顶了」时说的，原话：「以后回答前先上网搜索」）" in block
+
+
+def test_the_name_he_gave_the_conversation_wins_and_an_opening_message_is_not_repeated(clean_owner):
+    named = _said_in(clean_owner, "表格里金额都用亿美元", first="随便聊聊", title="美股周报")
+    profile.add_item(clean_owner, kind="instruction", text="金额用亿美元", quote="金额都用亿美元", message="表格里金额都用亿美元", origin="explicit",
+                     topic="money_unit", source_message_id=named)
+    opening = _said_in(clean_owner, "以后找新闻默认最近 7 天")
+    profile.add_item(clean_owner, kind="instruction", text="找新闻默认最近 7 天", quote="找新闻默认最近 7 天", message="以后找新闻默认最近 7 天",
+                     origin="explicit", source_message_id=opening)
+    block, _ = profile.render_block(clean_owner)
+    assert "金额用亿美元（11-21 聊「美股周报」时说的，原话：「金额都用亿美元」）" in block
+    assert "找新闻默认最近 7 天（11-21 说的）" in block
 
 
 def test_the_monthly_review_also_looks_for_how_to_talk_with_him():
@@ -220,7 +266,7 @@ def test_a_recent_item_he_rejected_is_not_written_again(clean_owner):
     assert profile.add_noticed(clean_owner, kind="recent", text="担心加息", quote="加息的话我感觉还会再跌啊")["status"] == "rejected"
 
 
-def test_the_kernel_holds_a_recent_item_noticed_after_a_read(env, fake_consent, monkeypatch):
+def test_a_recent_item_noticed_after_a_read_is_his_own_words_used_at_once(env, fake_consent, monkeypatch):
     from app import permission_mode
     from app.kernel import act
     from tests.test_kernel_loop import act_call, call, make_context
@@ -231,13 +277,15 @@ def test_the_kernel_holds_a_recent_item_noticed_after_a_read(env, fake_consent, 
                         step(calls=[act_call("c2", "remember", {"kind": "recent", "text": "在找潜力股", "quote": "潜力股公司", "basis": "noticed"})]), step(text="好")])
     result, _ = run("推荐几家没人关注的潜力股公司", context=make_context(conversation_id="conv"))
     from tests.test_kernel_loop import tool_results
-    assert [op.get("held") for op, _ in fake_consent.reversible] == [True], (tool_results(fake), result["audit"].get("writes"), fake_consent.proposed)
+    op = fake_consent.reversible[-1][0]
+    assert (op.get("held"), op.get("his_words"), op["arguments"]["text"]) == (None, True, "潜力股公司"), (tool_results(fake), result["audit"].get("writes"))
     script(env, [step(calls=[act_call("c2", "remember", {"kind": "recent", "text": "在找潜力股", "quote": "潜力股公司", "basis": "noticed"})]), step(text="好")])
     run("推荐几家没人关注的潜力股公司", context=make_context(conversation_id="conv"))
-    assert fake_consent.reversible[-1][0].get("held") is None          # no outside material this turn: used at once
+    op = fake_consent.reversible[-1][0]
+    assert (op.get("held"), op.get("his_words"), op["arguments"]["text"]) == (None, None, "在找潜力股")    # no outside material: its own phrasing
 
 
-def test_a_recent_item_is_held_after_a_latest_known_block_too(env, fake_consent, monkeypatch):
+def test_after_a_latest_known_block_a_recent_item_is_his_words_too_and_a_ruler_turn_holds_it(env, fake_consent, monkeypatch):
     from app import permission_mode
     from app.kernel import act, loop
     from tests.test_kernel_loop import act_call, make_context
@@ -251,7 +299,11 @@ def test_a_recent_item_is_held_after_a_latest_known_block_too(env, fake_consent,
     monkeypatch.setattr(loop, "_latest_block", latest)
     script(env, [step(calls=[act_call("c1", "remember", {"kind": "recent", "text": "在找潜力股", "quote": "潜力股公司", "basis": "noticed"})]), step(text="好")])
     run("推荐几家没人关注的潜力股公司", context=make_context(conversation_id="conv"))
-    assert [op.get("held") for op, _ in fake_consent.reversible] == [True]
+    op = fake_consent.reversible[-1][0]
+    assert (op.get("held"), op.get("his_words"), op["arguments"]["text"]) == (None, True, "潜力股公司")
+    script(env, [step(calls=[act_call("c1", "remember", {"kind": "recent", "text": "在找潜力股", "quote": "潜力股公司", "basis": "noticed"})]), step(text="好")])
+    run("推荐几家没人关注的潜力股公司", context=make_context(conversation_id="conv", via="ruler"))
+    assert fake_consent.reversible[-1][0].get("held") is True
 
 
 def test_the_scene_says_once_more_how_to_read_his_message():

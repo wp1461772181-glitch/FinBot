@@ -712,7 +712,14 @@ def _since_last(owner_hash: str, conversation_id: str, turn_id: str) -> str | No
             AgentTelegramMessage.source.notin_(("reply", "sentinel")))) or 0)
     gap = f"{int(hours // 24)} 天" if hours >= 48 else f"{int(hours)} 小时"
     told = f"这期间你主动发给过他 {sent} 条消息（异动解读、简报这类）。" if sent else ""
-    return f"他上次在这个对话里说话是 {gap}前。{told}觉得值得就自然地接上（比如之前聊的事有了变化），不用强行寒暄。"
+    line = f"他上次在这个对话里说话是 {gap}前。{told}觉得值得就自然地接上（比如之前聊的事有了变化），不用强行寒暄。"
+    from . import away
+    try:
+        changed = away.lines(owner_hash, last, now)
+    except Exception:  # noqa: BLE001 - the gap is still said without what moved
+        logger.exception("kernel scene: what changed while he was away could not be read")
+        changed = []
+    return "\n".join([line, *changed])
 
 
 def note_latest(run: "_Run", symbols: list[str]) -> None:

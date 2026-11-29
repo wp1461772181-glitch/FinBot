@@ -22,11 +22,12 @@ import hashlib
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text as sql, update
 
 from . import memory_events
-from .agent_chat_models import AgentBot, AgentMessage, AgentProfileItem
+from .agent_chat_models import AgentBot, AgentConversationTitle, AgentMessage, AgentProfileItem
 from .database import SessionLocal
 from .agent_workflow.fp_flags import flag
 
@@ -523,17 +524,54 @@ def visible_texts(owner_hash: str, bot_id: str | None = None) -> list[str]:
     return [r.text for r in sorted(rows, key=lambda r: (r.created_at or floor, str(r.id)))]
 
 
-def _line(row: AgentProfileItem, layer: str = "") -> str:
+TOPIC_CHARS = 24
+BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+def _line(row: AgentProfileItem, layer: str = "", when: str = "") -> str:
     origin = "" if row.origin in OWNER_ORIGINS else ("·你确认的推测" if row.origin == "pattern" else "·推断")
     settled = "·" + SETTLED_LABEL if row.settled_at else ""
     chosen = f"·模板「{_template_label(row.template)}」" if row.template else ""    # he chose that template: true information for the model
     seen = f"·{(row.last_seen_at or row.created_at):%m-%d}" if row.kind == "recent" and (row.last_seen_at or row.created_at) else ""
-    # 11-28 (plan C): a standing instruction carries his words, so it is read as what he meant then, not as a rule a word sets off.
-    said = ""
+    # 11-28 (plan C): a standing instruction carries his words and when and over what he said them (``when``, from ``_said_when``), so it
+    # is read as what he meant then, not as a rule a word sets off.
+    said = []
     quote = " ".join(str(row.quote or "").split())
-    if row.kind == "instruction" and row.origin in OWNER_ORIGINS and quote and _plain(quote) != _plain(row.text):
-        said = f"（他的原话：「{quote[:80]}」）"
-    return f"- {handle(row.id)} [{KIND_LABELS[row.kind]}{seen}{chosen}{origin}{settled}{layer}] {row.text}{said}"
+    if row.kind == "instruction" and row.origin in OWNER_ORIGINS:
+        if when:
+            said.append(when)
+        if quote and _plain(quote) != _plain(row.text):
+            said.append(f"原话：「{quote[:80]}」")
+    shown = f"（{'，'.join(said)}）" if said else ""
+    return f"- {handle(row.id)} [{KIND_LABELS[row.kind]}{seen}{chosen}{origin}{settled}{layer}] {row.text}{shown}"
+
+
+def _said_when(db, rows) -> dict:
+    """When and over what he said each of his standing instructions: 「11-21 聊「英伟达财报怎么样」时说的」 from the message the item
+    came from and its conversation (the name he gave it, else its first question).  Only his own words: the date, his title, his question.
+    Items typed on the memory page, or whose message is gone, get nothing."""
+    wanted = {r.source_message_id: r.id for r in rows if r.kind == "instruction" and r.origin in OWNER_ORIGINS and r.source_message_id}
+    if not wanted:
+        return {}
+    messages = db.execute(select(AgentMessage.id, AgentMessage.conversation_id, AgentMessage.created_at, AgentMessage.content)
+                          .where(AgentMessage.id.in_(list(wanted)))).all()
+    conversations = {m.conversation_id for m in messages}
+    titles = dict(db.execute(select(AgentConversationTitle.conversation_id, AgentConversationTitle.title)
+                             .where(AgentConversationTitle.conversation_id.in_(conversations))).all()) if conversations else {}
+    first = {}
+    for conversation in conversations - set(titles):
+        first[conversation] = db.scalar(select(AgentMessage.content).where(AgentMessage.conversation_id == conversation, AgentMessage.role == "user")
+                                        .order_by(AgentMessage.created_at, AgentMessage.sequence).limit(1))
+    found = {}
+    for message_id, conversation, at, content in messages:
+        topic = " ".join(str(titles.get(conversation) or first.get(conversation) or "").split())
+        if topic and _plain(topic) == _plain(" ".join(str(content or "").split())):
+            topic = ""          # the conversation opened with this very message: its question says nothing more
+        if len(topic) > TOPIC_CHARS:
+            topic = topic[:TOPIC_CHARS] + "…"
+        day = f"{(at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(BEIJING):%m-%d}" if at else ""
+        found[wanted[message_id]] = (f"{day} 聊「{topic}」时说的" if topic else f"{day} 说的") if day else ""
+    return found
 
 
 def _fresh(row: AgentProfileItem, now: datetime) -> bool:
@@ -575,13 +613,17 @@ def render_block(owner_hash: str, bot_id: str | None = None, *, every_bot: bool 
         active = [r for r in _active(db, owner_hash) if _fresh(r, now)]
         proposed = _visible(_proposed(db, owner_hash), bot, every_bot)
         names = _bot_names(db, owner_hash)
+        try:
+            when = _said_when(db, active)
+        except Exception:      # noqa: BLE001 - the block goes out without the dates rather than not at all
+            when = {}
     guesses = _proposed_lines(proposed)
     own = [r for r in active if r.bot_id is None or (bot is not None and r.bot_id == bot)]
     others = [r for r in active if every_bot and r.bot_id is not None and r.bot_id != bot and r.bot_id in names]
     if not own and not others and not guesses[0]:
         return None, []
-    lines = {r.id: _line(r, "·本 bot" if r.bot_id else "") for r in own}
-    lines.update({r.id: _line(r, f"·bot「{names[r.bot_id]}」") for r in others})
+    lines = {r.id: _line(r, "·本 bot" if r.bot_id else "", when.get(r.id, "")) for r in own}
+    lines.update({r.id: _line(r, f"·bot「{names[r.bot_id]}」", when.get(r.id, "")) for r in others})
     notes = [BLOCK_LABEL, BLOCK_NOTE]
     if any(r.bot_id for r in own):
         notes.append(BOT_NOTE)

@@ -12,6 +12,7 @@ import copy
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import logging
 
@@ -70,7 +71,9 @@ SUMMARIES = {
     "remove_from_research_queue": "把一只股票移出研究队列",
     "rate_alert": "记下用户对某条提醒、值班消息或早间简报的『有用／没用』（他这轮亲口说的；不写股票就是最近一条）。不用先查提醒列表：代码会自己找到最近 48 小时里对得上的那条，并在结果里写明是哪一条。记下后照工具返回的那句告诉他对上的是哪一条，对错了他会说。他想顺便调提醒的门槛，记下之后再问。",
     "rate_answer": "记下用户对这段对话里上一条回答的『好／不好』（他这轮亲口说的；说的是你之前那条回答，不是正在写的这条），不好时可以带上他说的原因。他评价你上一条回答本身（不好、答错了、没说清、没用）时，就是在给它评价：先记下『不好』（原因用他的话；哪怕你觉得他说得不对，这也是他的评价，照记，再解释），再照常改正或补充；他夸上一条答得好，就记『好』。他只是回答你的提问（你问「是指苹果吗」，他说「不对，是微软」）、纠正他自己的问题、或者接着往下问，都不是评价，不要记。这些评价进质量统计，用来改进你。代码会自己找到那条回答，并在结果里写明是哪一条（第一句和时间）；记下后照工具返回的那句告诉他。",
-    "follow_up": "答应他回头再看的事，记下来真的做到：你在回答里说「过两天再看一眼」「财报出来后我再看」时，记下看什么、北京时间什么时候。到时系统叫你回来看，有新东西才告诉他。不改他的任何东西；同时最多 5 件，一天最多发一次",
+    "follow_up": ("答应他回头再看的事，记下来真的做到：你在回答里说「过两天再看一眼」「财报出来后我再看」「跌破 90 我再看看」时，记下看什么，"
+                  "和北京时间什么时候（due）或到什么价位（price_below / price_above，要带 symbol）；过了某天就没意义的，用 until 写那天。"
+                  "到时或价位到了，系统叫你回来看，有新东西才告诉他。不改他的任何东西；同时最多 5 件，一天最多发一次"),
     "cancel_follow_up": "取消一件记着要回头看的事（他说不用了，或已经没意义了）",
     "report_missed": "记下用户说的『这事怎么没告诉我』：他认为该告诉他、但没告诉的一件事（他这轮亲口说的）。只是记进漏报记录，用来以后改进提醒，不改任何设置。记下后用 query_alerts 查一下当时为什么没提醒，如实告诉他；他自己的一条规则能盯住的，再用 set_watch_rule 提议一条。",
     "record_view": "记下用户对某家公司的看法（他自己的话，一家一条；新的覆盖旧的，旧的留在历史里；不是证据，也不授权任何操作）。记下后在回答里告诉他「我记下了：……」",
@@ -303,6 +306,8 @@ NOTICED_REASONS = {"already_noticed": "已经有这条推测了。", "rejected_b
 NOTICED_KINDS = ("preference", "about_me", "style", "recent")     # a standing instruction is his to state; it is not guessed
 # A 近况 is used at once and fades by itself (agent_profile.RECENT_DAYS): nothing for him to confirm, so nothing to announce.
 RECENT_NOTE = "记下了他的近况（直接生效，30 天没再提就不再用）。不用特意告诉他，接着聊就行；他说『忘掉』就删。"
+RECENT_AS_SAID_NOTE = ("记下了他的近况，用的是他的原话（这一轮读过外部资料，近况只记他自己说的话；直接生效，30 天没再提就不再用）。"
+                       "不用特意告诉他，接着聊就行；他说『忘掉』就删。")
 NOTICED_PER_TURN = 2                             # the system text says one or two; the code keeps it to that
 NOTICED_HINTS = {"noticed_kind": "推测只记偏好（preference）、关于他的背景（about_me）、相处方式（style）或近况（recent）；长期指令要他自己明说。",
                  "noticed_quote_too_short": "推测的引用要是他原话里完整的一句或半句（至少 4 个字）。",
@@ -340,10 +345,13 @@ async def _remember(run, args: dict, operation: dict) -> dict:
         return _failure("quote_not_owners", reason=REMEMBER_HINTS["quote_not_owners"], hint=REMEMBER_HINTS["quote_not_owners"])
     if noticed:
         run.noticed_count = getattr(run, "noticed_count", 0) + 1
-        if args.get("kind") == "recent" and (getattr(run, "read_results", 0) or getattr(run, "outside_in_prompt", False)
-                                             or getattr(run.context, "via", None) == "ruler"):     # a test turn's 近况 is not used at once
-            # after outside material (read this turn, or a latest-known block or a skill's text) a 近况 waits for him like any guess
+        if args.get("kind") == "recent" and getattr(run.context, "via", None) == "ruler":     # a test turn's 近况 is not used at once
             operation["held"] = True
+        elif args.get("kind") == "recent" and (getattr(run, "read_results", 0) or getattr(run, "outside_in_prompt", False)):
+            # After outside material (read this turn, or a latest-known block or a skill's text) the 近况 is his own words and nothing else:
+            # it is used at once as the plan says, and no text from a page or a headline can ride into his memory on it (11-28 review).
+            args["text"] = operation["arguments"]["text"] = quote
+            operation["his_words"] = True
     return await _remember_write(run, args, operation, quote, noticed=noticed)
 
 
@@ -376,7 +384,12 @@ async def _forget(run, args: dict) -> dict:
 
 FOLLOW_UP_HINTS = {"due_too_soon": "至少要在 30 分钟以后：现在就能看的，现在就看。", "due_too_far": "最多记 30 天以内的事。",
                    "too_many_follow_ups": "已经记着 5 件要回头看的事了：先取消一件，或者不记这件。", "invalid_due": "due 写成北京时间 YYYY-MM-DD HH:MM。",
-                   "follow_up_not_found": "没有这件记着的事（可能已经做过或取消了）。"}
+                   "follow_up_not_found": "没有这件记着的事（可能已经做过或取消了）。",
+                   "invalid_until": "until 写成北京时间 YYYY-MM-DD。", "until_out_of_range": "until 要在回来看的时间之后，最多 30 天以内。",
+                   "condition_needs_symbol": "按价位跟进要写 symbol（哪只股票）。", "invalid_condition": "price_below 要比 price_above 低。",
+                   "due_or_condition": "写一个时间（due），或一个价位（price_below / price_above）。",
+                   "no_price": "系统现在拿不到这只股票的行情，按价位跟进不了：改成按时间（due）。",
+                   "condition_met_now": "现在的价格已经到了这个价位：现在就能看，不用记。"}
 
 
 async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
@@ -390,17 +403,38 @@ async def _follow_up(run, name: str, args: dict, operation: dict) -> dict:
             return _failure("follow_up_not_found", reason=FOLLOW_UP_HINTS["follow_up_not_found"], hint=FOLLOW_UP_HINTS["follow_up_not_found"])
         return {"title": "取消跟进", "targets": [{"title": found["what"], **({"symbol": found["symbol"]} if found.get("symbol") else {})}],
                 "alternative": UNDO["cancel_follow_up"]}
+    below, above = args.get("price_below"), args.get("price_above")
+    symbol = (args.get("symbol") or "").upper() or None
     try:
-        due = follow_ups.parse_due(args["due"])
-        await asyncio.to_thread(follow_ups.check, owner, due)
+        due, expires = follow_ups.plan(args.get("due"), args.get("until"), symbol, below, above)
+        await asyncio.to_thread(follow_ups.check, owner, due, expires_at=expires)
+        if below or above:
+            # A price it can never see would wait in silence, and one already reached is for now: both are said in this turn.
+            price = (await asyncio.to_thread(_price_now, symbol)).get(symbol)
+            if price is None:
+                raise ValueError("no_price")
+            if (below and price <= below) or (above and price >= above):
+                raise ValueError("condition_met_now")
     except ValueError as exc:
         code = str(exc)
         return _failure(code, reason=FOLLOW_UP_HINTS.get(code, code), hint=FOLLOW_UP_HINTS.get(code, code))
     operation["conversation_id"], operation["turn_id"] = str(run.context.conversation_id or ""), getattr(run, "turn_id", "")
     operation["quote"] = str(getattr(run, "question", "") or "")[:500]
     operation["bot_id"] = getattr(run.context, "bot_id", None)
-    return {"title": "记下要回头看的事", "targets": [{"title": args["what"], **({"symbol": args["symbol"].upper()} if args.get("symbol") else {})}],
-            "alternative": f"北京时间 {follow_ups.due_label(due)} 回来看；有新东西才告诉他。{UNDO['follow_up']}"}
+    condition = follow_ups.condition_label(symbol, below, above)
+    when = (f"{condition}回来看（北京时间 {follow_ups.due_label(expires)} 前）" if condition
+            else f"北京时间 {follow_ups.due_label(due)} 回来看")
+    return {"title": "记下要回头看的事", "targets": [{"title": args["what"], **({"symbol": symbol} if symbol else {})}],
+            "alternative": f"{when}；有新东西才告诉他。{UNDO['follow_up']}"}
+
+
+def _price_now(symbol: str | None) -> dict:
+    from .. import follow_ups
+    from ..database import SessionLocal
+    if not symbol:
+        return {}
+    with SessionLocal() as db:
+        return follow_ups.prices_now(db, [symbol], datetime.now(UTC))
 
 
 VIEW_OPERATIONS = ("record_view", "drop_view")
@@ -1041,7 +1075,8 @@ async def _run_at_once_now(run, prepared: Prepared) -> tuple[dict, str]:
         return {"ok": False, "data": [{**facts, **reason, "status": "failed", "title": title}]}, f"failed:{code}"
     undo = UNDO.get(operation["name"], UNDO_OTHER).replace("{company}", owner_views.display_name(operation["arguments"].get("symbol") or ""))
     if operation["name"] == "remember" and operation["arguments"].get("basis") == "noticed":
-        undo = RECENT_NOTE if operation["arguments"].get("kind") == "recent" and not operation.get("held") else NOTICED_NOTE
+        undo = NOTICED_NOTE if operation["arguments"].get("kind") != "recent" or operation.get("held") else (
+            RECENT_AS_SAID_NOTE if operation.get("his_words") else RECENT_NOTE)
     recorded = {"recorded": operation["arguments"]["text"]} if operation["name"] == "record_view" else {}
     if operation["name"] == "rate_alert":      # the line the tool wrote names the message it matched
         row = next(iter(texts.execution_rows(value)), {})

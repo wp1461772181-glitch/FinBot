@@ -301,8 +301,18 @@ class ReportMissedArgs(Args):
     symbol:str|None=Field(default=None,min_length=1,max_length=12,description='The stock it is about, when he names one or it is plain from the conversation.')
 class FollowUpArgs(Args):
     what:str=Field(min_length=1,max_length=200,description="What you will look at again, in one line, as you would say it to yourself (看 ARDT 财报后的股价反应; 看英伟达新 CEO 人选有没有公布).")
-    due:str=Field(pattern=r'^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2})?$',description='When to look again, Beijing time: YYYY-MM-DD HH:MM, or YYYY-MM-DD for 09:00. At least 30 minutes and at most 30 days ahead.')
-    symbol:str|None=Field(default=None,min_length=1,max_length=12,description='The stock it is about, if any.')
+    due:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2})?$',description='When to look again, Beijing time: YYYY-MM-DD HH:MM, or YYYY-MM-DD for 09:00. At least 30 minutes and at most 30 days ahead. Omit it when you wait on a price instead; with a price too, it is the earliest time.')
+    symbol:str|None=Field(default=None,min_length=1,max_length=12,description='The stock it is about, if any. Needed with a price.')
+    price_below:float|None=Field(default=None,gt=0,description='Look again when the stock is at or below this price in US dollars (跌破 90 再看). Checked every few minutes on the sentinel price or the latest close.')
+    price_above:float|None=Field(default=None,gt=0,description='Look again when the stock is at or above this price in US dollars (涨回 120 再看).')
+    until:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}$',description='The last day it is worth keeping, Beijing date YYYY-MM-DD (财报会后就没意义了). Default: 7 days after the time, or 30 days for a price.')
+    @model_validator(mode='after')
+    def _time_or_price(self):
+        if not self.due and not (self.price_below or self.price_above):
+            raise ValueError('give a time (due) or a price (price_below / price_above)')
+        if (self.price_below or self.price_above) and not self.symbol:
+            raise ValueError('a price needs the stock (symbol)')
+        return self
 class CancelFollowUpArgs(Args):
     follow_up_id:int=Field(ge=1,description='The #number of one of the things you are keeping to look at again (listed each turn).')
 class WatchLevelArgs(Args):
@@ -520,7 +530,7 @@ EXTRA=(
  ('drop_view',DropViewArgs,'reversible',"Withdraw the owner's recorded view of one company when the USER asks (撤回我对英伟达的看法, 那个看法不算了). The view stays in the history as withdrawn."),
  ('rate_alert',RateAlertArgs,'reversible',"Record the owner's verdict (useful or not useful) on an alert, a duty message or the morning brief that he states in this turn (刚才英特尔那条没用, 今天的简报挺有用). symbol is the stock he names; leave it out when he names none (the newest one is meant). about is brief only when he speaks of the morning brief. The result names the message it matched: tell him which one in one line, and if he says it is the wrong one, call again with the symbol."),
  ('rate_answer',RateAnswerArgs,'reversible',"Record the owner's verdict (good or bad) on your previous answer in this conversation that he states in this turn (刚才那个回答不好，数据太旧了; 上一条答得不错; 那条改成好的). It is always the answer before this turn, never the one you are writing now: the code finds it. reason only with bad, when he says why. The result names the answer it matched (its first line and time): tell him in one line which one you recorded."),
- ('follow_up',FollowUpArgs,'reversible',"Keep a promise to come back to something: when you tell the owner you will look at it again later (过两天再看一眼, 财报出来后我再看), record what and when. At that time the system wakes you with it; you look again and tell him only if there is something new. It changes nothing of his. At most 5 open, one fired a day."),
+ ('follow_up',FollowUpArgs,'reversible',"Keep a promise to come back to something: when you tell the owner you will look at it again later (过两天再看一眼, 财报出来后我再看, 跌破 90 我再看看), record what and when: a time (due), or a price on the stock (price_below / price_above), and if it stops being worth it after some day, until. When the time comes or the price is reached, the system wakes you with it; you look again and tell him only if there is something new. It changes nothing of his. At most 5 open, one fired a day."),
  ('cancel_follow_up',CancelFollowUpArgs,'reversible',"Drop one of the things you are keeping to look at again, when the owner says it is not needed (不用跟进了) or it no longer makes sense."),
  ('report_missed',ReportMissedArgs,'reversible',"Record that the owner says he was not told something he should have been (这事怎么没告诉我, 英伟达跌这么多你怎么没说, 那份公告你没提醒我) when the USER says so in this turn. It only adds to the record of misses the system learns from (design 7.3: what is missed once becomes a rule or a test, so it is not missed twice); nothing else changes. After recording, look up why it was not told (query_alerts for what was sent around then) and tell him plainly; when a rule of his would catch it next time, propose one with set_watch_rule."),
  ('set_watch_rule',SetWatchRuleArgs,'reversible',"Propose one rule for when the owner wants to be told about a stock (「英特尔涨跌 10% 提醒我，20% 加急」, 「跌破 90 叫我」, 「成交量放大到平时 3 倍告诉我」), or change one of his rules with rule_id. You fill the fields only: the system writes the plain-language reading and a 30-day dry run on the card, so do not describe the rule yourself; tell him to check the card. The sentinel checks the rule every minute without a model. Only conditions that are numbers on price, volume or his holding are rules: a condition that needs reading content (news, policy, 「出利空」) is not, remember it as an instruction instead. Options, short interest and analyst ratings have no data here: say the system cannot watch them. Owner confirmation card."),

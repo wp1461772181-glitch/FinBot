@@ -1906,7 +1906,7 @@
   "核验中": "Verifying",
   "正在听你说…": "Listening to you…",
   "等你确认：要把这条加入自选吗？": "Waiting for you: add this to your watchlist?",
-  "这一轮没有完成。": "This turn did not finish.",
+  "这次没能答完。": "I could not finish this one.",
   "点上面的状态按钮，看它怎么演。": "Press a state button above to see it played.",
   "性格与试演台": "Personality and rehearsal",
   "这个 bot 用的是 emoji 头像；试演台用机器人形象演示它的性格。": "This bot uses an emoji avatar; the rehearsal shows its personality on the robot body.",
@@ -2803,6 +2803,13 @@
   "它记着要回头看的事": "Things it will look at again",
   "已取消，它不会再回来看这件事。": "Cancelled. It will not come back to this.",
   "取消失败，请重试。": "Couldn't cancel. Please try again.",
-  "它在对话里答应过回头再看的事。到时间它会去查，有新东西才告诉你；一天最多一条，夜里不打扰。": "Things it promised in a chat to look at again. When the time comes it checks and tells you only if there is something new: at most one a day, never at night.",
-  "不属于任何模型条目的调用（保存模型前的连接测试、知识库向量化），没有地方填价格": "calls that belong to no model entry (the test before saving one, the knowledge index's embedding), so there is nowhere to price them"
+  "它在对话里答应过回头再看的事。到了约好的时间或价位它会去查，有新东西才告诉你；一天最多一条，夜里不打扰。": "Things it said in a conversation it would look at again. When the time or the price comes it looks, and tells you only if there is something new; at most one a day, never at night.",
+  "其他调用的价格": "Other calls' prices",
+  "这些调用不属于任何模型条目（保存模型前的连接测试、知识库向量化）。在这里填价格（美元 / 百万 token），从保存起的调用按它算花费，之前的不补算。": "These calls belong to no model entry (the connection test before saving a model, the knowledge index's embedding). Give them a price here (USD per million tokens); calls from then on are costed with it, earlier ones are not recomputed.",
+  "最近 90 天 {n} 次": "{n} calls in the last 90 days",
+  "输入价和输出价都要填（0 到 10000 之间的数，可以是 0），或者都清空。": "Fill in both the input and the output price (a number from 0 to 10000; 0 is fine), or clear both.",
+  "已清除这个价格。": "Price cleared.",
+  "已保存，从现在起的调用按这个价格算。": "Saved: calls from now on are costed at this price.",
+  "不属于任何模型条目的调用（保存模型前的连接测试、知识库向量化）：在「设置 → 模型」的「其他调用的价格」里填": "calls that belong to no model entry (the test before saving one, the knowledge index's embedding): price them under “Other calls' prices” in Settings → Models",
+  "其他调用的价格暂时无法读取。": "Other calls' prices cannot be read right now."
 }

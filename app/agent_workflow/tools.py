@@ -510,8 +510,11 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
                 row=await asyncio.to_thread(follow_ups.cancel,context.owner_hash,args['follow_up_id'])
                 if row is None:return error('follow_up_not_found')
                 return result([{'status':'cancelled','id':row['id'],'what':row['what']}],'follow-ups')
-            row=await asyncio.to_thread(follow_ups.add,context.owner_hash,args['what'],follow_ups.parse_due(args['due']),symbol=args.get('symbol'),
-                                        bot_id=args.get('_bot_id'),conversation_id=args.get('_conversation_id'),turn_id=args.get('_turn_id'),quote=args.get('_quote'))
+            # Planned when it is written (a card may be pressed later): a price-only one may fire from 30 minutes after this.
+            due,expires=follow_ups.plan(args.get('due'),args.get('until'),args.get('symbol'),args.get('price_below'),args.get('price_above'))
+            row=await asyncio.to_thread(follow_ups.add,context.owner_hash,args['what'],due,symbol=args.get('symbol'),
+                                        bot_id=args.get('_bot_id'),conversation_id=args.get('_conversation_id'),turn_id=args.get('_turn_id'),quote=args.get('_quote'),
+                                        price_below=args.get('price_below'),price_above=args.get('price_above'),expires_at=expires)
         except ValueError as exc:return error(str(exc))
         return result([{'status':'kept','id':row['id'],'what':row['what'],'due':row['due_label']}],'follow-ups')
     if name=='report_missed':

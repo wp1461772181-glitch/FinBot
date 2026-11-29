@@ -15,3 +15,8 @@ export type ModelRoles = { roles: Record<string, string | null> };
 export async function getModelRoles(signal?:AbortSignal):Promise<ModelRoles>{ return await botJson("model-roles",{signal},"模型目录暂时无法读取。"); }
 export async function setModelRole(role:string,model:string|null):Promise<void>{ await botJson(`model-roles/${encodeURIComponent(role)}`,{method:"PUT",body:{model}},"保存失败。"); }
 export async function setDefaultCatalogModel(name:string):Promise<CatalogModel>{ return (await botJson<{model:CatalogModel}>("model-catalog/default",{method:"PUT",body:{name}},"保存失败。")).model; }
+/** 其他调用的价格 (11-29): a model called outside any catalog entry (the connection test before saving one, the knowledge index's embedding) and the
+ *  price he gave it, USD per million tokens (null: none).  A price counts from when it is saved. */
+export type SidePrice = { model: string; purposes: string[]; calls: number; price_input: number | null; price_output: number | null };
+export async function listSidePrices(signal?:AbortSignal):Promise<{items:SidePrice[]}>{ return await botJson("model-catalog/side-prices",{signal},"其他调用的价格暂时无法读取。"); }
+export async function saveSidePrice(value:{model:string;price_input:number|null;price_output:number|null}):Promise<SidePrice>{ return await botJson("model-catalog/side-prices",{method:"PUT",body:value},"保存失败。"); }

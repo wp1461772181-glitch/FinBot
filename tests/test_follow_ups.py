@@ -111,7 +111,7 @@ def test_the_page_route_is_his(table, monkeypatch):
 def test_the_kernel_refuses_a_follow_up_too_soon_and_says_why(monkeypatch):
     from app.kernel import act
     from tests.test_kernel_act import make_run
-    monkeypatch.setattr(follow_ups, "check", lambda owner, due, now=None: (_ for _ in ()).throw(ValueError("due_too_soon")))
+    monkeypatch.setattr(follow_ups, "check", lambda owner, due, now=None, **k: (_ for _ in ()).throw(ValueError("due_too_soon")))
     out = asyncio.run(act.prepare(make_run(question="过两天再看"), "follow_up", {"what": "看一眼", "due": "2026-11-29 10:10"}))
     assert not isinstance(out, act.Prepared) and out["error_code"] == "due_too_soon" and "30 分钟" in out["hint"]
 
@@ -199,3 +199,92 @@ def test_a_follow_up_waits_after_a_latest_known_block_and_its_wake_knows_no_aler
     monkeypatch.setattr(wake.alert_feedback, "recent", lambda *a, **k: [])
     relation, *_ = wake._facts("o" * 64, {"alert_id": 1, "symbol": "—", "kind": "follow_up", "text": "【跟进】看一眼"})
     assert relation.get("no_alert") is True and "already_sent" not in relation
+
+
+@pytest.fixture
+def priced(table, monkeypatch):
+    """The follow-ups table and the daily bars; no sentinel price unless a test gives one."""
+    from app import latest_known
+    from app.models import MarketPrice
+    Base.metadata.create_all(engine, tables=[MarketPrice.__table__])
+    monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {})
+    with SessionLocal() as db:
+        db.query(MarketPrice).delete()
+        db.commit()
+    yield MarketPrice
+    with SessionLocal() as db:
+        db.query(MarketPrice).delete()
+        db.commit()
+
+
+def _close(model, symbol, day, close, fetched):
+    with SessionLocal() as db:
+        db.add(model(symbol=symbol, trading_date=day, open=close, high=close, low=close, close=close, volume=1, source="t", fetched_at=fetched))
+        db.commit()
+
+
+def test_a_time_or_a_price_and_the_day_it_is_kept_to():
+    due, expires = follow_ups.plan(None, None, "NVDA", 90.0, None, now=NOW)
+    assert due == NOW + timedelta(minutes=follow_ups.MIN_MINUTES + 1) and expires == NOW + timedelta(days=follow_ups.CONDITION_DAYS)
+    due, expires = follow_ups.plan("2026-11-30 09:30", "2026-12-02", None, None, None, now=NOW)
+    assert due == datetime(2026, 11, 30, 1, 30, tzinfo=UTC) and expires == datetime(2026, 12, 2, 15, 59, tzinfo=UTC)
+    assert follow_ups.plan("2026-11-30", None, None, None, None, now=NOW)[1] is None          # a time alone: 7 days past it, as before
+    for args, code in (((None, None, None, None, None), "due_or_condition"), ((None, None, None, 90.0, None), "condition_needs_symbol"),
+                       ((None, None, "NVDA", 120.0, 90.0), "invalid_condition"), ((None, "12-02", "NVDA", 90.0, None), "invalid_until")):
+        with pytest.raises(ValueError, match=code):
+            follow_ups.plan(*args, now=NOW)
+    from app.agent_tool_catalog import validate
+    with pytest.raises(Exception):
+        validate("follow_up", {"what": "看一眼"})
+    assert validate("follow_up", {"what": "跌破 90 再看", "symbol": "NVDA", "price_below": 90})["price_below"] == 90
+
+
+def test_a_price_one_fires_when_the_price_is_reached_and_not_before(priced):
+    due, expires = follow_ups.plan(None, None, "NVDA", 90.0, None, now=NOW)
+    item = follow_ups.add(OWNER, "跌破 90 再看看要不要加仓", due, symbol="NVDA", price_below=90.0, expires_at=expires, now=NOW)
+    assert item["due_label"] == "NVDA 跌到 90 美元时（到 12-29 为止）" and item["condition"] == "NVDA 跌到 90 美元时"
+    assert "#%d NVDA 跌到 90 美元时（到 12-29 为止）：跌破 90 再看看要不要加仓" % item["id"] in follow_ups.open_lines(OWNER)
+    later = NOW + timedelta(hours=2)
+    _close(priced, "NVDA", datetime(2026, 11, 27).date(), 85.0, NOW - timedelta(days=1))      # a close fetched before it was made: not news
+    assert follow_ups.take_due(OWNER, later) == []
+    _close(priced, "NVDA", datetime(2026, 11, 30).date(), 95.0, later)
+    assert follow_ups.take_due(OWNER, later + timedelta(minutes=5)) == []                   # above 90: keeps waiting
+    _close(priced, "NVDA", datetime(2026, 12, 1).date(), 89.5, later + timedelta(days=1))
+    taken = follow_ups.take_due(OWNER, later + timedelta(days=1, minutes=5))
+    assert [t["id"] for t in taken] == [item["id"]] and taken[0]["met_price"] == 89.5
+    event = follow_ups.wake_event(taken[0])
+    assert event["text"] == "【跟进】跌破 90 再看看要不要加仓（条件到了：NVDA 跌到 90 美元时，现价 89.5）"
+    assert event["follow_up"]["condition"] == "NVDA 跌到 90 美元时" and event["follow_up"]["price_now"] == 89.5
+
+
+def test_the_sentinel_price_is_read_first(priced, monkeypatch):
+    from app import latest_known
+    item = follow_ups.add(OWNER, "涨回 120 看看", NOW + timedelta(minutes=31), symbol="NVDA", price_above=120.0,
+                          expires_at=NOW + timedelta(days=3), now=NOW)
+    monkeypatch.setattr(latest_known, "_sentinel_prices", lambda symbols, now: {"NVDA": (121.0, now)})
+    assert [t["id"] for t in follow_ups.take_due(OWNER, NOW + timedelta(hours=1))] == [item["id"]]
+
+
+def test_a_price_never_reached_expires_on_its_day(priced):
+    item = follow_ups.add(OWNER, "跌破 90 再看", NOW + timedelta(minutes=31), symbol="NVDA", price_below=90.0,
+                          expires_at=NOW + timedelta(days=2), now=NOW)
+    timed = follow_ups.add(OWNER, "财报会后看一眼", NOW + timedelta(hours=1), now=NOW, expires_at=NOW + timedelta(hours=2))
+    follow_ups.take_due(OWNER, NOW + timedelta(days=3))
+    with SessionLocal() as db:
+        assert db.get(follow_ups.FollowUp, item["id"]).status == "expired" and db.get(follow_ups.FollowUp, timed["id"]).status == "expired"
+
+
+def test_the_kernel_says_now_when_a_price_cannot_be_watched_or_is_already_there(monkeypatch):
+    from app.kernel import act
+    from tests.test_kernel_act import make_run
+    monkeypatch.setattr(follow_ups, "check", lambda *a, **k: None)
+    args = {"what": "跌破 90 再看", "symbol": "NVDA", "price_below": 90}
+    monkeypatch.setattr(act, "_price_now", lambda symbol: {})
+    out = asyncio.run(act.prepare(make_run(question="跌破 90 再看看"), "follow_up", dict(args)))
+    assert out["error_code"] == "no_price" and "按时间" in out["hint"]
+    monkeypatch.setattr(act, "_price_now", lambda symbol: {"NVDA": 88.0})
+    out = asyncio.run(act.prepare(make_run(question="跌破 90 再看看"), "follow_up", dict(args)))
+    assert out["error_code"] == "condition_met_now"
+    monkeypatch.setattr(act, "_price_now", lambda symbol: {"NVDA": 95.0})
+    out = asyncio.run(act.prepare(make_run(question="跌破 90 再看看"), "follow_up", dict(args)))
+    assert isinstance(out, act.Prepared) and out.display["alternative"].startswith("NVDA 跌到 90 美元时回来看（北京时间")

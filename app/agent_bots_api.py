@@ -242,6 +242,32 @@ async def discover_catalog_models_endpoint(body: ModelProbeBody, x_chat_session:
     return await discover_models(request)
 
 
+class SidePriceBody(BaseModel):
+    model: str = Field(min_length=1, max_length=160)
+    price_input: float | None
+    price_output: float | None
+
+
+@router.get("/model-catalog/side-prices")
+async def side_prices_endpoint(x_chat_session: str | None = Header(default=None)):
+    """其他调用的价格: the models called outside any catalog entry lately (the test before saving one, the knowledge index's embedding), with
+    the price he gave each.  A price counts from when it is saved."""
+    from . import model_side_prices
+    credential = _owner_only(x_chat_session)
+    return {"items": await asyncio.to_thread(model_side_prices.listing, owner_hash(credential))}
+
+
+@router.put("/model-catalog/side-prices")
+async def save_side_price_endpoint(body: SidePriceBody, x_chat_session: str | None = Header(default=None)):
+    """One model's price (USD per million tokens), both null to clear it."""
+    from . import model_side_prices
+    _owner_only(x_chat_session)
+    try:
+        return await asyncio.to_thread(model_side_prices.save, body.model, body.price_input, body.price_output)
+    except model_side_prices.SidePriceError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @router.patch("/model-catalog/{name}")
 async def update_model_endpoint(name: str, body: ModelEntryBody, x_chat_session: str | None = Header(default=None)):
     _owner_only(x_chat_session)

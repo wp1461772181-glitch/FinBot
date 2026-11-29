@@ -207,6 +207,7 @@ def create_tables() -> None:
     create_evidence_revision_tables()
     from .agent_chat_store import ensure_conversation_archive_column
     ensure_conversation_archive_column()
+    follow_ups.ensure_columns()          # a follow-up's price condition and the day it is kept to (11-29)
     from .agent_model_catalog import ensure_price_columns, ensure_window_column
     ensure_window_column()
     ensure_price_columns()
