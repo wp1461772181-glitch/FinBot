@@ -889,7 +889,9 @@ def filing_sections(body: str) -> list[dict]:
     for index,(start,item,title) in enumerate(found):
         following=found[index+1][0] if index+1<len(found) else len(body)
         chapter=following-start>TOC_GAP
-        if item not in best or (chapter and not best[item][3]):best[item]=(start,item,title,chapter)
+        # The first heading with text under it; a chapter of a few lines (「Item 1B. Unresolved Staff Comments. None.」) never has
+        # that much, and then the last place it is named is the chapter (the table of contents comes first).
+        if item not in best or not best[item][3]:best[item]=(start,item,title,chapter)
     return [{"item":item,"title":title[:90],"offset":start} for start,item,title,_chapter in sorted(best.values())][:FILING_SECTIONS_MAX]
 
 

@@ -91,6 +91,7 @@ class _Run:
     start_tier: str = "low"            # where the turn began (``tiers.start_tier``); "gone up" means above it
     permission_mode: str | None = None
     typed_this_turn: str = ""
+    question_typed: bool = True        # False when the turn's question is the text of an option he pressed (the model wrote it)
     outside_in_prompt: bool = False    # outside text came in without a read (a latest-known block, a skill): see act._runs_at_once
     done_at_once: dict = field(default_factory=dict)          # what he sent while this turn ran (``question`` is what began it); never an earlier turn   # his permission mode, read once a turn by ``act`` (``app.permission_mode``)
     started: float = field(default_factory=time.monotonic)
@@ -783,6 +784,7 @@ async def _run_turn(question: str, context, emit, messages: list[dict] | None = 
                 # An ordinary turn whose question is the option's text.  The model wrote that text, perhaps from a page it
                 # had read: like the turn after a write press, nothing runs at once in it.
                 question = run.question = settled.reply
+                run.question_typed = False
                 run.read_results = 1
             else:
                 run.audit["write_request_id"] = pressed.request_id

@@ -37,6 +37,14 @@ def test_the_chapters_are_the_headings_with_text_under_them_not_the_table_of_con
     assert filing_sections("no headings here") == []
 
 
+def test_a_chapter_of_a_few_lines_is_where_it_is_named_last_not_its_line_in_the_table_of_contents():
+    body = ("TABLE OF CONTENTS\nItem 1. Business 3\nItem 1B. Unresolved Staff Comments 20\nItem 2. Properties 21\n\n"
+            + "Item 1. Business\n" + "We make things. " * 100 + "\nItem 1B. Unresolved Staff Comments.\nNone.\nItem 2. Properties\n" + "We own plants. " * 100)
+    by_item = {s["item"]: s["offset"] for s in filing_sections(body)}
+    assert by_item["1B"] == body.index("Item 1B. Unresolved Staff Comments.\nNone.") and by_item["1"] == body.index("Item 1. Business\nWe make")
+    assert [s["item"] for s in filing_sections(body)] == ["1", "1B", "2"]
+
+
 def test_a_chapter_by_number_or_by_words_of_its_heading():
     by_number = filing_page(BODY, None, "Item 1")
     assert by_number["section_found"] is True and by_number["excerpt"].startswith("Item 1. Business\nWe produce ethanol at nine plants")

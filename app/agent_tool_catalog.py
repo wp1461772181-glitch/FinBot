@@ -304,11 +304,11 @@ class ReportMissedArgs(Args):
     symbol:str|None=Field(default=None,min_length=1,max_length=12,description='The stock it is about, when he names one or it is plain from the conversation.')
 class FollowUpArgs(Args):
     what:str=Field(min_length=1,max_length=200,description="What you will look at again, in one line, as you would say it to yourself (看 ARDT 财报后的股价反应; 看英伟达新 CEO 人选有没有公布).")
-    due:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2})?$',description='When to look again, Beijing time: YYYY-MM-DD HH:MM, or YYYY-MM-DD for 09:00. At least 30 minutes and at most 30 days ahead. Omit it when you wait on a price instead; with a price too, it is the earliest time.')
+    due:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}:?\d{2})?)?$',description='When to look again: YYYY-MM-DD HH:MM in Beijing time (a full timestamp with its zone is taken too), or YYYY-MM-DD for 09:00. At least 30 minutes and at most 120 days ahead. Omit it when you wait on a price instead; with a price too, it is the earliest time.')
     symbol:str|None=Field(default=None,min_length=1,max_length=12,description='The stock it is about, if any. Needed with a price.')
     price_below:float|None=Field(default=None,gt=0,description='Look again when the stock is at or below this price in US dollars (跌破 90 再看). Checked every few minutes on the sentinel price or the latest close.')
     price_above:float|None=Field(default=None,gt=0,description='Look again when the stock is at or above this price in US dollars (涨回 120 再看).')
-    until:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}$',description='The last day it is worth keeping, Beijing date YYYY-MM-DD (财报会后就没意义了). Default: 7 days after the time, or 30 days for a price.')
+    until:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}$',description='The last day it is worth keeping, Beijing date YYYY-MM-DD (财报会后就没意义了). Default: 7 days after the time, or 30 days for a price; at most 120 days ahead.')
     @model_validator(mode='after')
     def _time_or_price(self):
         if not self.due and not (self.price_below or self.price_above):
