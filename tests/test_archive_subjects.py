@@ -817,6 +817,8 @@ def test_the_six_hour_sweep_syncs_the_owner_and_survives_a_sync_failure(monkeypa
     monkeypatch.setattr(sentinel_bridge, "owner_hash_from_login_config", lambda: "o" * 64)
     monkeypatch.setattr(subjects, "sync_owner_subjects", lambda owner: seen.append(owner) or {"held": 0})
     monkeypatch.setattr(company_facts, "refresh_all", lambda: {"symbols": 0, "facts": 0, "ratios": 0, "check_failures": [], "errors": {}})
+    from app import sec_filings
+    monkeypatch.setattr(sec_filings, "store_missing_figures", lambda: {"asked": 0, "stored": 0, "symbols": []})      # never SEC from a test
     background.run_company_facts()
     assert seen == ["o" * 64]
     monkeypatch.setattr(subjects, "sync_owner_subjects", lambda owner: (_ for _ in ()).throw(RuntimeError("db down")))

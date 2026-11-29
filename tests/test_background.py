@@ -64,7 +64,22 @@ def test_background_refresh_is_skipped_while_another_refresh_runs(monkeypatch):
 
 def test_the_company_facts_sweep_refreshes_every_symbol_and_logs_one_line(monkeypatch, caplog):
     from app import company_facts
-    monkeypatch.setattr(company_facts, "refresh_all", lambda: {"symbols": 3, "facts": 40, "ratios": 20, "check_failures": [], "errors": {"XYZ": "boom"}})
+    from app import sec_filings
+    asked = []
+    monkeypatch.setattr(sec_filings, "store_missing_figures", lambda: asked.append(1) or {"asked": 2, "stored": 1, "symbols": ["ABC"]})      # never SEC from a test
+    monkeypatch.setattr(company_facts, "refresh_all", lambda: asked.append(2) or {"symbols": 3, "facts": 40, "ratios": 20, "check_failures": [],
+                                                                                 "cautions": [{"symbol": "ABC"}], "errors": {"XYZ": "boom"}})
     with caplog.at_level("INFO", logger="app.background"):
         background.run_company_facts()
-    assert [r.getMessage() for r in caplog.records if "company facts" in r.getMessage()] == ["company facts: symbols=3 facts=40 ratios=20 errors=['XYZ']"]
+    assert asked == [1, 2]          # reports stored without figures are asked again before the facts are rebuilt
+    assert [r.getMessage() for r in caplog.records if "company facts" in r.getMessage()] == ["company facts: symbols=3 facts=40 ratios=20 errors=['XYZ'] marks=1"]
+    assert [r.getMessage() for r in caplog.records if "missing figures" in r.getMessage()] == ["missing figures: asked=2 stored=1 symbols=['ABC']"]
+
+
+def test_a_missing_figures_pass_that_fails_does_not_stop_the_facts_sweep(monkeypatch):
+    from app import company_facts, sec_filings
+    ran = []
+    monkeypatch.setattr(sec_filings, "store_missing_figures", lambda: (_ for _ in ()).throw(RuntimeError("sec down")))
+    monkeypatch.setattr(company_facts, "refresh_all", lambda: ran.append(1) or {"symbols": 0, "facts": 0, "ratios": 0, "check_failures": [], "errors": {}})
+    background.run_company_facts()
+    assert ran == [1]

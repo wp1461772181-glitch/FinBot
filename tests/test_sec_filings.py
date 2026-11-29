@@ -763,3 +763,32 @@ def test_a_filing_without_figures_does_not_trigger_a_refresh(monkeypatch):
         filing = next(row for row in rows if row.form == "10-Q")
         fetch_inventory_content(symbol="AAPL", accession_number=filing.accession_number, db=db, provider=provider)
     assert calls == []
+
+
+def test_new_figures_replace_stored_ones_only_when_they_hold_every_metric_the_stored_ones_do():
+    revenue, income = {"metric": "revenue"}, {"metric": "net_income"}
+    assert sec_filings._covers([revenue, income], [revenue, income]) and sec_filings._covers([revenue, income], [revenue])
+    assert sec_filings._covers([revenue], None) and sec_filings._covers(None, None) and sec_filings._covers(None, [])
+    assert not sec_filings._covers([revenue], [revenue, income])          # net income was rate-limited this time
+    assert not sec_filings._covers(None, [revenue])
+
+
+def test_the_missing_figures_pass_asks_the_ones_it_has_not_asked_before_the_ones_it_has(monkeypatch):
+    create_sec_filing_inventory_table()
+    _clear_inventory()
+    opener, _ = _responses()
+    with SessionLocal() as db:
+        rows, _, _ = scan_sec_filings(symbol="AAPL", db=db, provider=_provider(opener))
+        periodic = [row for row in rows if row.form in ("10-K", "10-Q")][:2]
+        for row in periodic:
+            row.content_status, row.content_financials = "fetched", None
+        db.commit()
+        accessions = [row.accession_number for row in periodic]
+        today = max(row.filed_at for row in periodic)
+    asked = []
+    monkeypatch.setattr(sec_filings, "MISSING_FIGURES_PER_PASS", 1)
+    monkeypatch.setattr(sec_filings, "_ASKED_AT", {})
+    monkeypatch.setattr(sec_filings, "store_inventory_figures", lambda *, symbol, accession_number, db, provider: asked.append(accession_number) or False)
+    for _ in range(2):
+        sec_filings.store_missing_figures(provider=object(), today=today, symbol="AAPL")
+    assert sorted(asked) == sorted(accessions)          # the second pass took the other one
