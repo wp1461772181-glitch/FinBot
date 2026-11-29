@@ -124,7 +124,7 @@ def test_a_bridge_without_file_handling_keeps_the_old_reply():
     ilink = Ilink()
     b = bridge.Bridge(ilink, _state(), owner="owner-hash", route=_route, ask=ask)
     _run(b, _message(items=[_picture()]))
-    assert asked == [] and ilink.sent[-1][1] == bridge.NON_TEXT_TEXT
+    assert asked == [] and ilink.sent[-1][1] == bridge.TEXT_ONLY_TEXT
 
 
 # --- the protocol pieces -----------------------------------------------------------------------------------------------------
@@ -141,12 +141,29 @@ class _Response:
     def raise_for_status(self):
         return None
 
+    async def aiter_bytes(self):
+        for start in range(0, len(self.content), 7):
+            yield self.content[start:start + 7]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _Cdn:
+    """Serves ``get`` answers as streams too (``wx.download`` streams)."""
+
+    def stream(self, method, url, timeout=None):
+        return self._answer(url)
+
 
 def test_an_inbound_picture_and_file_are_downloaded_and_decrypted():
     picture, document = b"\x89PNG\r\n\x1a\n" + b"1" * 30, b"%PDF-1.4 x"
 
-    class Http:
-        async def get(self, url, timeout=None):
+    class Http(_Cdn):
+        def _answer(self, url):
             return _Response(content=wx.encrypt(picture if url.endswith("/p") else document, KEY))
     media = wx.inbound_media({"item_list": [_picture(), _file(), {"type": 1, "text_item": {"text": "x"}}]})
     assert [(m["kind"], m["name"], m["size"]) for m in media] == [("image", "", 1000), ("file", "报告.pdf", 2000)]
@@ -181,11 +198,11 @@ def test_take_media_downloads_decrypts_and_uploads_as_the_web_page_does():
     picture = b"\xff\xd8\xff\xe0" + b"2" * 40
     uploads = []
 
-    class Http:
+    class Http(_Cdn):
         def __init__(self, status=201, body=None):
             self.status, self.body = status, body
 
-        async def get(self, url, timeout=None):
+        def _answer(self, url):
             return _Response(content=wx.encrypt(picture, KEY))
 
         async def post(self, url, files=None, headers=None, timeout=None):
@@ -250,3 +267,42 @@ def test_the_ruler_asks_through_the_wechat_bridge_with_wechat_stood_in(monkeypat
     assert calls[0] == ("upload", "持仓.csv", upload.read_bytes())          # decrypted from the stand-in CDN
     assert calls[1][1]["attachments"] == ["att-1"] and calls[1][1]["via"] == "wechat" and calls[1][1]["message"] == bridge.FILE_ONLY_TEXT
     assert sent[0] == ("message", "做好了") and sent[1][0] == "file" and (tmp_path / "out" / "持仓.xlsx").read_bytes() == b"PK made"
+
+
+
+def test_a_question_typed_right_after_a_file_waits_for_the_file():
+    """Review 11-29: the file is fetched first, then the question goes; the model never gets the question without the file."""
+    order = []
+    release = asyncio.Event()
+
+    async def take(media):
+        order.append("take started")
+        await release.wait()
+        order.append("take done")
+        return "att-1", None
+
+    async def ask(bot_id, text, on_event=None, **kw):
+        order.append(("ask", text, kw.get("attachments")))
+        return "好", [], "c-1"
+    b = bridge.Bridge(Ilink(), _state(), owner="owner-hash", route=_route, ask=ask, take=take)
+
+    async def go():
+        await b.handle(_message(items=[_file()]))
+        await b.handle(_message("分析一下这份"))
+        await asyncio.sleep(0.01)
+        assert not any(isinstance(o, tuple) for o in order)          # nothing reached the API while the file was being fetched
+        release.set()
+        while b.tasks:
+            await asyncio.gather(*list(b.tasks))
+    asyncio.run(go())
+    asks = [o for o in order if isinstance(o, tuple)]
+    assert asks[0] == ("ask", bridge.FILE_ONLY_TEXT, ["att-1"]) and asks[1][1] == "分析一下这份"
+
+
+def test_a_huge_cdn_answer_is_stopped_as_it_streams():
+    class Http(_Cdn):
+        def _answer(self, url):
+            return _Response(content=b"x" * 200)
+    media = wx.inbound_media({"item_list": [_file()]})[0]
+    with pytest.raises(wx.MediaError, match="too_large"):
+        asyncio.run(wx.download(Http(), media["item"], limit=40))

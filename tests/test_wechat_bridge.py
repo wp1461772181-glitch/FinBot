@@ -152,7 +152,7 @@ def test_non_text_message_gets_one_notice_and_no_turn():
         await _drain(b)
         return ilink
 
-    assert [text for _, text, _ in run(go()).sent] == [bridge.NON_TEXT_TEXT]
+    assert [text for _, text, _ in run(go()).sent] == [bridge.TEXT_ONLY_TEXT]
 
 
 def test_card_answer_points_to_the_page():

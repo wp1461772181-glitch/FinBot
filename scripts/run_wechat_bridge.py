@@ -48,6 +48,7 @@ MERGED_TEXT = "已并入上一个回答。"
 STOPPED_TEXT = "已停下。"
 QUOTE_CHARS = 30
 NON_TEXT_TEXT = "语音和视频我还读不了；文字、图片和文件（txt、md、csv、pdf、docx、xlsx）可以直接发给我。"
+TEXT_ONLY_TEXT = "目前我只能读文字消息，请把内容打成文字发给我。"      # a bridge started without file handling
 # Files (docs/finbot-files-plan-2026-11-29, step 5): what he sends is uploaded to the API as the web page uploads it; what the bot makes goes
 # back as a file after the answer, under the same context token (a send long after his last message is refused: "prepare failed").
 FILE_ONLY_TEXT = "看一下我发的文件"          # the web page's words for a message that is only files
@@ -133,6 +134,9 @@ class Bridge:
         ``made_bytes(file)`` is the content of a file the bot made, or None.  Without them files are not handled."""
         self.ilink, self.state, self.owner, self.route, self.ask, self.save = ilink, state, owner, route, ask, save
         self.take, self.made_bytes = take, made_bytes
+        # Per bot, the files of messages still being fetched: a later message of his waits for them, so a file and the question he types
+        # right after it reach the API in the order he sent them (review 11-29: the question would otherwise overtake the file).
+        self.preparing: dict[str, set[asyncio.Task]] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.active: dict[str, int] = {}  # turns handed to the lock path per bot (running or waiting for the old engine)
         self.tasks: set[asyncio.Task] = set()
@@ -235,13 +239,21 @@ class Bridge:
         text = wx.inbound_text(message)
         media = wx.inbound_media(message) if self.take is not None else []
         if not text and not media:
-            await self.reply(uid, token, NON_TEXT_TEXT)
+            await self.reply(uid, token, NON_TEXT_TEXT if self.take is not None else TEXT_ONLY_TEXT)
             return
         target = await asyncio.to_thread(self.route, self.owner, text, None)
         if media:
             target = {**target, "text": target.get("text") or FILE_ONLY_TEXT, "media": media}
         if not target.get("text"):
             return
+        # What this message must wait for: the files of his earlier messages to this bot that are still being fetched; and its own.
+        earlier = self.preparing.setdefault(target["bot_id"], set())
+        target["after"] = list(earlier)
+        if media:
+            prep = asyncio.create_task(self._take_media(uid, token, target))
+            earlier.add(prep)
+            prep.add_done_callback(earlier.discard)
+            target["prep"] = prep
         _log("inbound", chars=len(text), bot=target.get("bot_name"), has_context_token=bool(token), fields=sorted(str(k) for k in message)[:40])
         bot = target["bot_id"]
         if self.active.get(bot):
@@ -259,7 +271,7 @@ class Bridge:
         """One turn on the lock path (one at a time per bot).  The caller has counted it in ``active``."""
         try:
             async with self.locks.setdefault(target["bot_id"], asyncio.Lock()):
-                if not await self._take_media(uid, token, target):
+                if not await self._prepared(target):
                     return
                 progress = _Progress(lambda text: self._send_progress(uid, token, text))
                 seen: dict = {}
@@ -317,6 +329,19 @@ class Bridge:
         for item in seen.get("made") or []:
             await self._send_made(uid, token, item)
 
+    async def _prepared(self, target: dict) -> bool:
+        """Wait for the files of his earlier messages still being fetched, then for this message's own.  False when this message was only
+        files and none could be taken (he has been told)."""
+        if target.get("after"):
+            await asyncio.gather(*target["after"], return_exceptions=True)
+        if "prep" in target:
+            try:
+                return bool(await target["prep"])
+            except Exception as exc:  # noqa: BLE001
+                _log("media_failed", error=type(exc).__name__)
+                return target.get("text") != FILE_ONLY_TEXT
+        return True
+
     async def _take_media(self, uid: str, token: str | None, target: dict) -> bool:
         """Turn his pictures and files into attachment ids (once: a message put in line after a busy answer comes here again).  The
         sentence for each one not taken is sent to him.  False when the message was only files and none could be taken."""
@@ -363,7 +388,7 @@ class Bridge:
 
     async def _interject(self, uid: str, token: str | None, target: dict) -> None:
         """A message sent while the bot's answer is running: posted at once, no lock, no local queue."""
-        if not await self._take_media(uid, token, target):
+        if not await self._prepared(target):
             return
         progress = _Progress(lambda text: self._send_progress(uid, token, text))
         seen: dict = {}

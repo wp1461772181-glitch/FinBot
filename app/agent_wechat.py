@@ -200,15 +200,22 @@ async def download(http, item: dict, limit: int = MEDIA_MAX_BYTES) -> bytes:
                                     if media.get("encrypt_query_param") else None)
     if not url:
         raise MediaError("no_url")
+    cap = padded_size(limit)
     try:
-        response = await http.get(url, timeout=60)
+        async with http.stream("GET", url, timeout=60) as response:
+            if response.status_code != 200:
+                raise MediaError(f"download_http_{response.status_code}")
+            chunks, length = [], 0
+            async for chunk in response.aiter_bytes():          # counted as it comes: a huge answer is never held whole
+                length += len(chunk)
+                if length > cap:
+                    raise MediaError("too_large")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+    except MediaError:
+        raise
     except Exception as exc:  # noqa: BLE001 - the URL is never part of what is reported
         raise MediaError("download_failed") from exc
-    if response.status_code != 200:
-        raise MediaError(f"download_http_{response.status_code}")
-    data = response.content
-    if len(data) > padded_size(limit):
-        raise MediaError("too_large")
     hex_key = body.get("aeskey") if kind == "image" else None
     if hex_key or media.get("aes_key"):
         data = await asyncio.to_thread(decrypt, data, _key(media.get("aes_key"), hex_key))

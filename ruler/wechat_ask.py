@@ -17,6 +17,15 @@ class _Got:
     def __init__(self, content: bytes):
         self.status_code, self.content, self.headers = 200, content, {}
 
+    async def aiter_bytes(self):
+        yield self.content
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
 
 class StandInHttp:
     """An httpx client whose stand-in CDN downloads are answered here; every other call goes to the real client."""
@@ -28,6 +37,11 @@ class StandInHttp:
         if url in self.served:
             return _Got(self.served[url])
         return await self.real.get(url, **kwargs)
+
+    def stream(self, method, url, **kwargs):
+        if url in self.served:
+            return _Got(self.served[url])
+        return self.real.stream(method, url, **kwargs)
 
     async def post(self, url, **kwargs):
         return await self.real.post(url, **kwargs)
