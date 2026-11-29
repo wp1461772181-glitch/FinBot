@@ -1,4 +1,4 @@
-"""The permission modes (11-28, owner: 「把选择权交到用户身上」): 每步都问 / 默认 / 完全放行, his 「这次直接做」 for one turn, and what
+"""The permission modes (11-28, owner: 「把选择权交到用户身上」): 每步都问 / 默认 / 完全放行 (his words in a chat lift nothing: 11-29), and what
 stays in every mode (after outside material a write waits; a card that asks him to pick always waits).  ``app.permission_mode``,
 ``kernel.act._runs_at_once``, the route ``/agent-chat/permission-mode``."""
 import asyncio
@@ -79,7 +79,8 @@ def test_his_words_in_the_chat_never_lift_a_turn_to_the_full_mode(env, fake_cons
         assert len(fake_consent.costly) == costly and statuses(fake)[0] == "awaiting_confirmation", chosen       # the forecast waits on a card
         assert (len(fake_consent.executed) - executed == 1) is tier_one, chosen                                   # tier 1 as the mode says
     assert "go_ahead" not in act.ACT_SCHEMA["function"]["parameters"]["properties"]
-    assert "完全放行" in act.ACT_SCHEMA["function"]["description"] and "go_ahead" not in act.ACT_SCHEMA["function"]["description"]
+    described = act.ACT_SCHEMA["function"]["description"]
+    assert "完全放行" in described and "go_ahead" not in described and "删除" in described and "照样出卡" in described      # no promise the full mode cannot keep
     assert not hasattr(act, "_said_go_ahead")
 
 

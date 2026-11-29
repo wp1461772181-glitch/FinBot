@@ -93,7 +93,7 @@ class _Run:
     permission_mode: str | None = None
     question_typed: bool = True        # False when the turn's question is the text of an option he pressed (the model wrote it)
     outside_in_prompt: bool = False    # outside text came in without a read (a latest-known block, a skill): see act._runs_at_once
-    done_at_once: dict = field(default_factory=dict)          # what he sent while this turn ran (``question`` is what began it); never an earlier turn   # his permission mode, read once a turn by ``act`` (``app.permission_mode``)
+    done_at_once: dict = field(default_factory=dict)
     started: float = field(default_factory=time.monotonic)
     citations: list = field(default_factory=list)
     web_rows: dict = field(default_factory=dict)      # url -> the raw row of a page this turn's web reads returned (what ``act`` may save)

@@ -157,7 +157,8 @@ def cost_note(name: str, args: dict) -> str:
 _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
           "哪些当场执行、哪些放进确认卡，由他选的权限档位决定，结果里会写明：status 是 done 就是已经做了，awaiting_confirmation 就是等他点卡。"
-          "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，他点一下就行；想以后都不出卡，得他自己在设置里把权限改成「完全放行」，你可以这样告诉他。")
+          "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，等他确认。想少出卡，得他自己在设置里把权限改成「完全放行」"
+          "（删除、以及这一轮带了外部资料的操作，在哪一档都照样出卡），你可以这样告诉他。")
 
 
 def _arg_line(name: str) -> str:
@@ -949,7 +950,7 @@ UNDO = {
     "follow_up": "到时我会回来看，有新东西才告诉他。他说「不用跟进了」就用 cancel_follow_up 取消。",
     "cancel_follow_up": "已经取消，不会再回来看这件事。要的话再说一次。",
 }
-# 11-28 review: in the full mode (or after his 「直接做」) tier 2 and 3 run at once too, and the answer says honestly what can be undone.
+# 11-28 review: in the full mode tier 2 and 3 run at once too, and the answer says honestly what can be undone.
 _PAID_UNDO = "已经调用模型做完了，花掉的费用退不回来；结果不想要可以不用。"
 _SETTING_UNDO = "要改回，告诉我原来的值，或在对应的设置页改回。"
 UNDO.update({

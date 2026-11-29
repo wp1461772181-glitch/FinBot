@@ -43,3 +43,5 @@ config/models.yaml
 .claude/settings.local.json
 # Hand-off briefs and their run logs written at the repository root: never part of the public repository.
 /.local-*
+# Machine-local files (connection strings, tailnet addresses, worktrees): never part of the public repository.
+/.local/
