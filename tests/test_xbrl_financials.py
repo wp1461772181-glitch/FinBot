@@ -51,12 +51,53 @@ class CollectTests(unittest.TestCase):
             if concept not in self.answers: raise RuntimeError("no such concept")
             return self.answers[concept]
 
-    def test_the_first_revenue_tag_that_answers_wins(self):
+    def test_revenue_asks_every_tag_and_one_that_answers_alone_is_taken(self):
         provider = self._Provider({"Revenues": _payload(_entry(391_035_000_000, "2025-09-27"))})
         figures = collect(provider, "0000320193", form="10-K", filed_at=date(2025, 11, 1), concepts=("revenue",))
-        self.assertEqual(provider.asked, ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"])
+        self.assertEqual(provider.asked, ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+                                          "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"])
         self.assertEqual(figures[0]["metric"], "revenue")
         self.assertEqual(figures[0]["label"], "Revenue")
+        self.assertEqual(figures[0]["concept"], "Revenues")
+
+    def test_when_two_revenue_tags_state_the_same_period_the_total_is_taken(self):
+        """GPRE, 10-Q filed 2026-11-06: the contract tag holds the ASC 606 part (50.4 M, 138.9 M year to date), ``Revenues`` the income
+        statement's total (496.0 M, 1,388.0 M).  The first tag that answered used to win: revenue was stored ten times too small."""
+        q, filed = dict(form="10-Q", filed="2026-11-06"), date(2026, 11, 6)
+        provider = self._Provider({
+            "RevenueFromContractWithCustomerExcludingAssessedTax": _payload(_entry(50_373_000, "2026-09-30", start="2026-07-01", **q),
+                                                                            _entry(138_941_000, "2026-09-30", start="2026-01-01", **q)),
+            "Revenues": _payload(_entry(495_990_000, "2026-09-30", start="2026-07-01", **q), _entry(1_388_018_000, "2026-09-30", start="2026-01-01", **q))})
+        figures = collect(provider, "1309402", form="10-Q", filed_at=filed, concepts=("revenue",))
+        self.assertEqual(figures[0]["concept"], "Revenues")
+        self.assertEqual(sorted(p["value"] for p in figures[0]["periods"]), [495_990_000, 1_388_018_000])
+
+    def test_two_revenue_tags_that_agree_keep_the_first(self):
+        same = _entry(28_046_000_000, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-10-23")
+        provider = self._Provider({"RevenueFromContractWithCustomerExcludingAssessedTax": _payload(same), "Revenues": _payload(dict(same))})
+        figures = collect(provider, "1318605", form="10-Q", filed_at=date(2026, 10, 23), concepts=("revenue",))
+        self.assertEqual(figures[0]["concept"], "RevenueFromContractWithCustomerExcludingAssessedTax")
+
+    def test_a_later_tag_that_is_smaller_or_shares_no_period_never_replaces_the_first(self):
+        first = _payload(_entry(900, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-11-01"))
+        smaller = _payload(_entry(100, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-11-01"))
+        elsewhere = _payload(_entry(5_000, "2026-09-30", start="2026-01-01", form="10-Q", filed="2026-11-01"))
+        mixed = _payload(_entry(950, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-11-01"),
+                         _entry(10, "2026-06-30", start="2026-04-01", form="10-Q", filed="2026-11-01"))
+        both = _payload(_entry(900, "2026-09-30", start="2026-07-01", form="10-Q", filed="2026-11-01"),
+                        _entry(800, "2026-06-30", start="2026-04-01", form="10-Q", filed="2026-11-01"))
+        for later, base in ((smaller, first), (elsewhere, first), (mixed, both)):     # mixed: larger for one period, smaller for another
+            provider = self._Provider({"RevenueFromContractWithCustomerExcludingAssessedTax": base, "Revenues": later})
+            figures = collect(provider, "1", form="10-Q", filed_at=date(2026, 11, 1), concepts=("revenue",))
+            self.assertEqual(figures[0]["concept"], "RevenueFromContractWithCustomerExcludingAssessedTax")
+
+    def test_every_other_metric_still_stops_at_the_first_tag_that_answers(self):
+        cash = {"start": None, "end": "2025-09-27", "val": 5, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2025-11-01"}
+        provider = self._Provider({"CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [cash]}},
+                                   "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": {"units": {"USD": [dict(cash, val=9)]}}})
+        figures = collect(provider, "1", form="10-K", filed_at=date(2025, 11, 1), concepts=("cash_and_equivalents",))
+        self.assertEqual(provider.asked, ["CashAndCashEquivalentsAtCarryingValue"])
+        self.assertEqual(figures[0]["periods"][0]["value"], 5)
 
     def test_a_registrant_without_xbrl_yields_nothing_rather_than_raising(self):
         provider = self._Provider({})

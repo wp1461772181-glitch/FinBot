@@ -11,7 +11,13 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Iterable
 
-# Ordered fallbacks: companies report revenue under different tags.
+# Ordered fallbacks: companies report a figure under different tags.
+#
+# Revenue is the exception to "the first tag that answers" (``collect``): the contract-with-customer tags and ``Revenues`` are not always
+# names of one number.  A company whose sales are mostly not ASC 606 contracts (GPRE: commodity sales accounted for as derivatives) reports
+# both in one filing, the contract tag holding a part and ``Revenues`` the income statement's total (11-29: 50.4 M stored for a 496.0 M quarter).
+# TEMPORARY REPAIR: when two of these tags state the same period in the same filing, the larger is the total.  The root fix is to read which
+# tag the filing's own income statement uses (its presentation), for every metric, instead of guessing from a list of tag names.
 CONCEPTS: dict[str, tuple[str, ...]] = {
     "revenue": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
                 "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"),
@@ -78,6 +84,7 @@ def collect(provider, cik: str, *, form: str, filed_at: date,
     (a list the exceptions are appended to, a missing concept included) and decides which of them matter."""
     findings: list[dict[str, Any]] = []
     for metric in (concepts or CONCEPTS):
+        answered: list[tuple[str, list[dict[str, Any]]]] = []
         for concept in CONCEPTS.get(metric, ()):
             try:
                 payload = provider.company_concept(cik, concept)
@@ -87,10 +94,28 @@ def collect(provider, cik: str, *, form: str, filed_at: date,
                 continue
             figures = reported_figures(payload, form=form, filed_at=filed_at)
             if not figures: continue
-            findings.append({"metric": metric, "label": LABELS.get(metric, metric),
-                             "concept": concept, "unit": figures[0]["unit"], "periods": figures})
-            break
+            answered.append((concept, figures))
+            if metric not in TOTAL_OF_SEVERAL: break          # the first tag that answers; revenue asks them all
+        if not answered: continue
+        concept, figures = _the_total(answered) if metric in TOTAL_OF_SEVERAL else answered[0]
+        findings.append({"metric": metric, "label": LABELS.get(metric, metric),
+                         "concept": concept, "unit": figures[0]["unit"], "periods": figures})
     return findings
+
+
+TOTAL_OF_SEVERAL = frozenset({"revenue"})
+
+
+def _the_total(answered: list[tuple[str, list[dict[str, Any]]]]) -> tuple[str, list[dict[str, Any]]]:
+    """Of the tags that answered for this filing, the one holding the total: the first in the list, unless a later one states a LARGER value
+    for a period both state (same start, end and unit).  Tags that share no period are not compared: the first stays."""
+    chosen = answered[0]
+    for candidate in answered[1:]:
+        ours = {(p["start"], p["end"], p["unit"]): p["value"] for p in chosen[1]}
+        shared = [(p["value"], ours[(p["start"], p["end"], p["unit"])]) for p in candidate[1] if (p["start"], p["end"], p["unit"]) in ours]
+        if shared and all(theirs >= mine for theirs, mine in shared) and any(theirs > mine for theirs, mine in shared):
+            chosen = candidate
+    return chosen
 
 
 def _amount(value: Any) -> str:

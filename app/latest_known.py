@@ -759,7 +759,8 @@ def _fit(*variants: str) -> str | None:
 
 def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[str]:
     """At most six lines: the quarter's heading, then revenue (with quarter-on-quarter), revenue year-on-year, gross margin, net income and
-    operating cash flow, each as far as the code-built facts hold it.  A company without a quarter with revenue gets nothing."""
+    operating cash flow, each as far as the code-built facts hold it; and one more when the facts' cross-check marked the revenue (its
+    sentence, beside the number).  A company without a quarter with revenue gets nothing."""
     if not quarter:
         return []
     cites = _Cites(symbol, quarter, rows)
@@ -783,6 +784,8 @@ def _facts_lines(quarter: dict | None, symbol: str, rows: list | None) -> list[s
     yoy = cites.growth(ratios.get("revenue_yoy"), "同比", "去年同期")
     if yoy:
         lines.append(_fit(f"  营收{yoy[0]}{yoy[1]}", f"  营收{yoy[0]}"))
+    if top["revenue"].get("caution"):      # a mark from the facts' own cross-check (company_facts): said beside the number, the number stays
+        lines.append(_cap(f"  （注意：{top['revenue']['caution']}）"))
 
     margin = ratios.get("gross_margin")
     if margin and margin.get("status") == "ok" and margin.get("value") is not None and len(margin["parents"]) == 2:
