@@ -138,7 +138,7 @@ def test_make_file_is_offered_only_where_the_file_reaches_him():
     try:
         names = lambda **extra: {s["function"]["name"] for s in loop._tool_schemas(make_context(**extra))}
         assert "make_file" in names() and "make_file" in names(via="web")
-        assert "make_file" not in names(via="telegram") and "make_file" not in names(via="wechat") and "make_file" not in names(unattended=True)
+        assert "make_file" in names(via="telegram") and "make_file" not in names(via="wechat") and "make_file" not in names(unattended=True)
         assert "make_file" not in {s["function"]["name"] for s in loop._wake_schemas(make_context())}
     finally:
         module.owner_credential_matches = original
