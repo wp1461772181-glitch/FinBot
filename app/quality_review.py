@@ -100,7 +100,8 @@ def _turn_tools(db, conversation_id, turn_id) -> tuple[list[str], list[str]]:
         if role == "assistant" and isinstance(record, dict):
             for call in record.get("calls") or []:
                 function = (call or {}).get("function") or {}
-                name = str(function.get("name") or "")
+                from .kernel.lazy import effective_name
+                name = str(effective_name(function) or "")      # a call through more_tools is the tool it names
                 if name and name not in KERNEL_OWN_TOOLS:
                     used.append(name)
                     names[str(call.get("id") or "")] = name

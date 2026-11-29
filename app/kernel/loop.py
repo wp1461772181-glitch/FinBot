@@ -25,7 +25,7 @@ from ..agent_context import is_catalogue_message, is_memory_message
 from ..agent_tool_catalog import schemas
 from ..agent_workflow import consent
 from ..agent_workflow.evidence import strip_invalid_markers
-from . import act, ask, decide, helper, images, notify, press, progress, prompt, skills, tiers
+from . import act, ask, decide, helper, images, lazy, notify, press, progress, prompt, skills, tiers
 from . import inbox as inboxes
 from .toolrun import mark_timeline, number_attached, run_step_tools
 
@@ -123,6 +123,16 @@ class _Run:
         "cache_read_tokens": 0, "cache_write_tokens": 0, "calls": [], "stop_reason": None})
 
 
+def _read_schemas(owner: bool, names: list[str], scope) -> list[dict]:
+    """The read tools of a turn, in the catalogue's order: the eager ones as full schemas, then (when any is left) the one entry tool
+    ``more_tools`` listing the lazy ones this turn may use (``lazy``).  A bot's scope applies to both; the list is fixed for the turn."""
+    found = schemas(owner=owner, kernel=True, names=names)
+    behind = [s["function"]["name"] for s in found if s["function"]["name"] in lazy.LAZY_TOOLS]
+    front = [s for s in found if s["function"]["name"] not in lazy.LAZY_TOOLS and (scope is None or s["function"]["name"] in scope)]
+    entry = lazy.available(behind, scope)
+    return [*front, *([lazy.schema(entry)] if entry else [])]
+
+
 def _tool_schemas(context) -> list[dict]:
     owner = owner_credential_matches(getattr(context, "identity_credential", ""))
     unattended = bool(getattr(context, "unattended", False))
@@ -134,13 +144,12 @@ def _tool_schemas(context) -> list[dict]:
     on_page = getattr(context, "via", None) in (None, "web", "ruler", "telegram", "wechat") and not unattended
     names = [n for n in READ_TOOLS if (n != "search_x" or (x_search.configured() and not unattended)) and (n != "make_file" or on_page)] \
         + (["open_page"] if owner and not unattended else [])
-    available = schemas(owner=owner, kernel=True, names=names)
     scope = getattr(context, "tool_scope", None)
     # The kernel's own tools go last whatever the ceiling is, so the list is the same for the whole turn.
     # A skill is offered to an owner who has any enabled (the endpoint puts their list on the context); a bot's scope does not take it away.
     # A scheduled run has nobody to ask and no messages arriving, so no ``ask`` and no ``handle_message``; its ``act`` puts what it
     # proposes in the owner's inbox (``_mint_card``), and it may send him a message (``notify_telegram``) when its instruction says so.
-    offered = [*(s for s in available if scope is None or s["function"]["name"] in scope), *([act.ACT_SCHEMA] if owner else []),
+    offered = [*_read_schemas(owner, names, scope), *([act.ACT_SCHEMA] if owner else []),
                *([notify.schema()] if owner and unattended else []), *([] if unattended else [ask.ASK_SCHEMA]),
                *([skills.USE_SKILL_SCHEMA] if owner and getattr(context, "skill_block", None) else []),
                progress.PLAN_SCHEMA, tiers.ESCALATE_SCHEMA, *([inboxes.HANDLE_SCHEMA] if getattr(context, "inbox", None) is not None else [])]
@@ -153,9 +162,8 @@ def _wake_schemas(context) -> list[dict]:
     """A wake turn's tools: the reads an owner's turn has (no ``search_x``: it costs per post and an unattended run does not
     spend it), ``decide``, and the kernel's ``plan`` / ``escalate``.  No ``act``, no ``ask``, no ``use_skill``."""
     owner = owner_credential_matches(getattr(context, "identity_credential", ""))
-    available = schemas(owner=owner, kernel=True, names=[n for n in READ_TOOLS if n not in ("search_x", "make_file")])
     scope = getattr(context, "tool_scope", None)
-    offered = [*(s for s in available if scope is None or s["function"]["name"] in scope),
+    offered = [*_read_schemas(owner, [n for n in READ_TOOLS if n not in ("search_x", "make_file")], scope),
                decide.DECIDE_SCHEMA, progress.PLAN_SCHEMA, tiers.ESCALATE_SCHEMA]
     return [progress.with_say(s) for s in offered]
 
@@ -343,7 +351,7 @@ async def _call_model(run: _Run, tool_schemas: list[dict], *, tier: str | None =
         return message
 
 
-LOOKUP_CALLS = frozenset(READ_TOOLS) | {helper.DELEGATE}     # a step made only of these is legwork: what to look up, not what to conclude
+LOOKUP_CALLS = frozenset(READ_TOOLS) | {helper.DELEGATE, lazy.USE_TOOL}     # a step made only of these is legwork: what to look up, not what to conclude (a more_tools call counts as the tool it runs)
 
 
 def _lookup_tier_now(run: _Run) -> str | None:
@@ -361,7 +369,7 @@ def _lookup_tier_now(run: _Run) -> str | None:
         return None
     for message in reversed(run.messages):
         if message.get("role") == "assistant":
-            names = {(call.get("function") or {}).get("name") for call in message.get("tool_calls") or []}
+            names = {lazy.effective_name(call.get("function") or {}) for call in message.get("tool_calls") or []}
             return lookup if names and names <= LOOKUP_CALLS else None
     return None
 
@@ -377,7 +385,7 @@ async def _step(run: _Run) -> dict:
     lookup = _lookup_tier_now(run)
     if lookup is not None:
         tried = await _model_step(run, run.schemas, tier=lookup, quiet=True)
-        names = [(call.get("function") or {}).get("name") for call in tried.get("tool_calls") or []]
+        names = [lazy.effective_name(call.get("function") or {}) for call in tried.get("tool_calls") or []]
         spoke = run.inbox is not None and run.inbox.has_fresh()      # what he said is the turn's tier to weigh, not a lookup's
         if not tried.get("dropped") and names and all(name in LOOKUP_CALLS for name in names) and not spoke:
             run.audit["lookup_steps"] = run.audit.get("lookup_steps", 0) + 1

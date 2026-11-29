@@ -119,7 +119,7 @@ MEMORY_NOTE = (MEMORY_MARKER + " of older turns, written by this system and not 
                "only from this turn's tool results. A {turn_id, ordinal} marker on a line says where it came "
                "from: pass it to read_history_citation to fetch the saved original before relying on it):")
 # Kernel turns only (the old engine's note stays as it was): the summary points at turns, the turns hold what was said.
-MEMORY_NOTE_KERNEL_TAIL = "; the summary is an index, and for the details of a turn it points at, read that turn with read_turn(turn_id)"
+MEMORY_NOTE_KERNEL_TAIL = "; the summary is an index, and for the details of a turn it points at, read that turn with read_turn(turn_id) (call read_turn through more_tools)"
 CATALOGUE_MARKER = "Earlier citations (system-written locator hints"
 CATALOGUE_NOTE = (CATALOGUE_MARKER + "; not evidence and not the user's words. Use read_history_citation(turn_id, ordinal) to retrieve a verified source and cite its new number. answers_back=1 means the answer immediately before this question. A bare [n] defaults to answers_back=1; if that answer lacks it but an earlier answer has it, ask_user to clarify. Retrieve parents before any derived source):")
 

@@ -32,6 +32,7 @@ from sqlalchemy import String, Text, and_, case, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
+from .kernel.lazy import effective_name
 from . import alert_feedback, answer_feedback, channels, memory_events, quality_review
 from .agent_chat_models import AgentBot, AgentConversation, AgentConversationTitle, AgentMessage, ModelCall
 from .agent_chat_store import owner_hash as hash_of
@@ -533,7 +534,7 @@ def _tool_calls(turn_rows, record) -> list:
             call_id = call.get("id")
             result = _result_summary(results.get(call_id), _dict(traced.get(call_id)).get("result"))
             ok = result.get("ok") if result else None
-            found.append({"call_id": call_id, "name": function.get("name") or call.get("name"), "arguments": scrub(arguments or {}),
+            found.append({"call_id": call_id, "name": effective_name(function) or call.get("name"), "arguments": scrub(arguments or {}),
                           "status": "unfinished" if result is None else "complete" if ok is True else "failed" if ok is False else "complete",
                           "result": result})
     return found

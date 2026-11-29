@@ -404,7 +404,7 @@ def test_the_label_exists_in_the_frontend():
 from tests.test_kernel_loop import Script, call, make_context, run as run_kernel, step  # noqa: E402
 import app.agent_chat_provider as provider  # noqa: E402
 from app.agent_workflow import tools  # noqa: E402
-from app.kernel import act, loop, prompt, progress, toolrun  # noqa: E402
+from app.kernel import act, lazy, loop, prompt, progress, toolrun  # noqa: E402
 
 
 @pytest.fixture
@@ -445,20 +445,22 @@ def test_kernel_offers_search_x_only_when_configured(monkeypatch, no_token):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: bool(value))
     assert "search_x" in loop.READ_TOOLS
     assert loop.READ_TOOLS.index("search_x") == loop.READ_TOOLS.index("search_configured_news") + 1
-    names = [s["function"]["name"] for s in loop._tool_schemas(make_context())]
+    # 11-29: search_x is one of the reads behind ``more_tools`` (kernel/lazy.py): offered, as before, only where a token is set
+    names = lazy.offered_names(loop._tool_schemas(make_context()))
     assert "search_x" not in names
     monkeypatch.setenv("X_BEARER_TOKEN", TOKEN)
-    configured = [s["function"]["name"] for s in loop._tool_schemas(make_context())]
-    assert configured.index("search_x") == names.index("search_configured_news") + 1
-    assert [n for n in configured if n != "search_x"] == names
-    assert configured[-4:] == ["act", "ask", "plan", "escalate"]
+    schemas_ = loop._tool_schemas(make_context())
+    configured = lazy.offered_names(schemas_)
+    assert "search_x" in lazy.names_in(schemas_) and "search_x" not in [s["function"]["name"] for s in schemas_]
+    assert sorted(n for n in configured if n != "search_x") == sorted(names)
+    assert [s["function"]["name"] for s in schemas_][-4:] == ["act", "ask", "plan", "escalate"]
 
 
 def test_kernel_does_not_offer_it_to_a_guest_or_a_narrow_bot(monkeypatch, token):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: bool(value))
-    assert "search_x" not in [s["function"]["name"] for s in loop._tool_schemas(make_context(identity_credential=""))]
+    assert "search_x" not in lazy.offered_names(loop._tool_schemas(make_context(identity_credential="")))
     narrow = make_context(tool_scope=frozenset({"web_research", "search_configured_news"}))
-    assert "search_x" not in [s["function"]["name"] for s in loop._tool_schemas(narrow)]
+    assert "search_x" not in lazy.offered_names(loop._tool_schemas(narrow))
 
 
 def test_kernel_refuses_a_call_nobody_may_make(kernel, token):

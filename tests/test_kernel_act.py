@@ -61,13 +61,16 @@ def test_act_schema_lists_each_operation_under_its_heading():
         if stripped in headings:
             current = stripped
             sections[current] = []
+        elif current and line.startswith(("另有", "（")):
+            sections[current].extend(line.split("：", 1)[1].split("、"))      # the rest: names only, under the tier's heading
+        elif current and line.startswith("选哪个"):
+            current = None          # the choice note after the last section
         elif current and "：" in line:
             sections[current].append(line.split("：", 1)[0].strip())
-    assert sections[headings[0]] == list(act.TIER1)
-    assert sections[headings[1]] == list(act.TIER2)
-    assert sections[headings[2]] == list(act.TIER3)
+    for heading, tier in zip(headings, (act.TIER1, act.TIER2, act.TIER3)):
+        assert sections[heading] == [n for n in tier if n in act.COMMON] + [n for n in tier if n not in act.COMMON]
     for name in act.OPERATIONS:
-        assert text.count(f"\n{name}：") == 1
+        assert text.count(name) >= 1 and (text.count(f"\n{name}：") == 1) is (name in act.COMMON), name
 
 
 def test_describe_returns_schema_tier_and_cost():
