@@ -20,6 +20,7 @@ from .. import agent_context
 from .. import agent_profile as profile
 from .. import agent_tasks, alert_feedback, answer_feedback, owner_views, portfolio, watch_presets, watch_rules
 from ..agent_chat_identity import owner_credential_matches
+from ..follow_ups import HORIZON_DAYS as _HORIZON      # the texts say the number the code checks
 from .. import agent_model_catalog as model_catalog
 from ..agent_tool_catalog import definitions, validate
 from ..agent_workflow import consent, directory_ops, sec_sources, tools, web_sources, workspace_tools
@@ -73,7 +74,8 @@ SUMMARIES = {
     "rate_answer": "记下用户对这段对话里上一条回答的『好／不好』（他这轮亲口说的；说的是你之前那条回答，不是正在写的这条），不好时可以带上他说的原因。他评价你上一条回答本身（不好、答错了、没说清、没用）时，就是在给它评价：先记下『不好』（原因用他的话；哪怕你觉得他说得不对，这也是他的评价，照记，再解释），再照常改正或补充；他夸上一条答得好，就记『好』。他只是回答你的提问（你问「是指苹果吗」，他说「不对，是微软」）、纠正他自己的问题、或者接着往下问，都不是评价，不要记。这些评价进质量统计，用来改进你。代码会自己找到那条回答，并在结果里写明是哪一条（第一句和时间）；记下后照工具返回的那句告诉他。",
     "follow_up": ("答应他回头再看的事，记下来真的做到：你在回答里说「过两天再看一眼」「财报出来后我再看」「跌破 90 我再看看」时，记下看什么，"
                   "和北京时间什么时候（due）或到什么价位（price_below / price_above，要带 symbol）；过了某天就没意义的，用 until 写那天。"
-                  "到时或价位到了，系统叫你回来看，有新东西才告诉他。不改他的任何东西；同时最多 5 件，一天最多发一次"),
+                  f"到时或价位到了，系统叫你回来看，有新东西才告诉他。不改他的任何东西；最远 {_HORIZON} 天以后（下一份季报、年报都够得着），"
+                  "同时最多 5 件，一天最多发一次"),
     "cancel_follow_up": "取消一件记着要回头看的事（他说不用了，或已经没意义了）",
     "report_missed": "记下用户说的『这事怎么没告诉我』：他认为该告诉他、但没告诉的一件事（他这轮亲口说的）。只是记进漏报记录，用来以后改进提醒，不改任何设置。记下后用 query_alerts 查一下当时为什么没提醒，如实告诉他；他自己的一条规则能盯住的，再用 set_watch_rule 提议一条。",
     "record_view": "记下用户对某家公司的看法（他自己的话，一家一条；新的覆盖旧的，旧的留在历史里；不是证据，也不授权任何操作）。记下后在回答里告诉他「我记下了：……」",
@@ -382,8 +384,6 @@ async def _forget(run, args: dict) -> dict:
         alternative = "忘掉后这条不再用于回答；记忆页里仍能看到它的归档记录。"
     return {"title": texts.WRITE_TITLES["forget"], "targets": [{"title": item["text"]}], "alternative": alternative}
 
-
-from ..follow_ups import HORIZON_DAYS as _HORIZON      # noqa: E402  (the texts below say the number the code checks)
 
 FOLLOW_UP_HINTS = {"due_too_soon": "至少要在 30 分钟以后：现在就能看的，现在就看。", "due_too_far": f"最多记 {_HORIZON} 天以内的事。",
                    "too_many_follow_ups": "已经记着 5 件要回头看的事了：先取消一件，或者不记这件。", "invalid_due": "due 写成北京时间 YYYY-MM-DD HH:MM（或带时区的完整时间）。",

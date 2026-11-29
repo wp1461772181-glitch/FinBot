@@ -27,7 +27,7 @@ SNAPSHOT = {
     "query_stock_prices": "10670b182c469f15",
     "query_latest_forecast": "79d8bd8c3ce941e5",
     "query_materials": "0a66eef612481ffa",
-    "query_sec_filings": "5efe5971c0d36854",
+    "query_sec_filings": "e865a0b437635b8e",  # 11-29: reads on by offset or chapter
     "query_financials": "f69db655fced4104",
     "query_research_faq": "b44265f8f13e5366",
     "query_material_analysis": "e2357a51ca51efc8",
@@ -38,7 +38,7 @@ SNAPSHOT = {
     "query_alerts": "1431cba9c944b20b",
     "query_holdings_overview": "046da800cff17b14",
     "read_history_citation": "0c764d469d5c3ca8",
-    "calculate": "4f2ddc884433e513",
+    "calculate": "01a4072f3fef488d",          # 11-29: computes with an unverified input, takes one with no origin
     "calculate_formula": "1dd0d29cef293880",
     "read_workspace": "43e81e979d0388f6",
     "start_historical_replay": "680db306c882f9bb",
