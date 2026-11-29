@@ -106,3 +106,39 @@ def test_a_guest_cannot_make_a_file(env, store, monkeypatch):
     fake = script(env, [step(calls=[call("c1", "make_file", {"kind": "markdown", "filename": "x", "content": "y"})]), step(text="好")])
     result, events = run("存成文件", context=make_context(owner_hash=OWNER, conversation_id=str(uuid.uuid4())))
     assert not [e for e in events if e.get("event") == "file"]
+
+
+def test_sheet_names_that_clash_are_renamed_with_a_counter_and_never_loop():
+    long = "长" * 29 + "_2"
+    sheets = [{"name": long, "rows": [["a"]]}, {"name": long, "rows": [["b"]]}, {"name": long, "rows": [["c"]]}, {"name": "来源", "rows": [["d"]]}]
+    _, _, info = attachment_output.workbook(sheets, CITES)
+    names = [s["name"] for s in info["sheets"]]
+    assert len(set(n.casefold() for n in names)) == 4 and all(len(n) <= 31 for n in names) and names[3] == "来源_2"
+
+
+def test_control_characters_never_stop_a_file_and_a_cut_or_a_nan_is_handled():
+    import openpyxl
+    cites = [{"ordinal": 1, "title": "Revenue\x0bnote\nline two", "url": "https://e.com/\x01x"}]
+    content, text, info = attachment_output.workbook([{"name": "表\x01一", "rows": [["a\x00b", float("nan"), "x" * 2500, "[1]"]]}], cites)
+    book = openpyxl.load_workbook(io.BytesIO(content))
+    first = book.worksheets[0]
+    assert first.title == "表一" and first["A1"].value == "ab" and first["B1"].value is None and len(first["C1"].value) == attachment_output.CELL_CHARS
+    assert book["来源"]["B2"].value == "Revenuenote line two" and "有 1 个单元格超过" in info["note"]
+    md = attachment_output.markdown("正文 [1]", cites)[1]
+    assert "- [1] Revenuenote line two https://e.com/x" in md
+    assert attachment_output.markdown("正文 [1]\n\n## 来源\n- 我自己写的", cites)[1].count("## 来源") == 1
+
+
+def test_make_file_is_offered_only_where_the_file_reaches_him():
+    from app.kernel import loop
+    from tests.test_kernel_loop import make_context
+    import app.kernel.loop as module
+    original = module.owner_credential_matches
+    module.owner_credential_matches = lambda value: True
+    try:
+        names = lambda **extra: {s["function"]["name"] for s in loop._tool_schemas(make_context(**extra))}
+        assert "make_file" in names() and "make_file" in names(via="web")
+        assert "make_file" not in names(via="telegram") and "make_file" not in names(via="wechat") and "make_file" not in names(unattended=True)
+        assert "make_file" not in {s["function"]["name"] for s in loop._wake_schemas(make_context())}
+    finally:
+        module.owner_credential_matches = original

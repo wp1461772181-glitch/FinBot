@@ -36,7 +36,8 @@ BRIEF_MAX = 4000
 FAILED_HINT = "小助手没有做成，可以自己查。"
 NARRATION_PREFIX = "小助手："
 # The kernel's own tools: none of them is the helper's (it reads, calculates and reports; it writes, asks, notifies and delegates nothing).
-OWN_TOOLS = frozenset({act.ACT, ask.ASK, skills.USE_SKILL, progress.PLAN, tiers.ESCALATE, decide.DECIDE, DELEGATE, inboxes.HANDLE, notify.NOTIFY})
+OWN_TOOLS = frozenset({act.ACT, ask.ASK, skills.USE_SKILL, progress.PLAN, tiers.ESCALATE, decide.DECIDE, DELEGATE, inboxes.HANDLE, notify.NOTIFY,
+                       "make_file"})       # a file is the turn's to make (its card is shown by the turn's own stream)
 _CALCULATIONS = frozenset({"calculate", "calculate_formula"})
 _ORDINAL = re.compile(r"\[(\d+)\]")
 logger = logging.getLogger(__name__)

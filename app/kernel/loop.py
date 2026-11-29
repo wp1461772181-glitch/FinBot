@@ -130,7 +130,11 @@ def _tool_schemas(context) -> list[dict]:
     # search_x costs the owner money per post and needs his token: it is offered only where the server has one, and a scheduled run
     # (nobody watching) does not spend it, as the old turn's scheduled runs did not.
     # open_page changes nothing: it opens a page of the web app for him, or hands back its link on a bridge (design 4.2); a scheduled run has no page.
-    names = [n for n in READ_TOOLS if n != "search_x" or (x_search.configured() and not unattended)] + (["open_page"] if owner and not unattended else [])
+    # make_file (11-29): only where the file reaches him, the web page; a chat channel cannot show it yet (files plan step 3) and an
+    # unattended run has nobody to give it to.
+    on_page = getattr(context, "via", None) in (None, "web", "ruler") and not unattended
+    names = [n for n in READ_TOOLS if (n != "search_x" or (x_search.configured() and not unattended)) and (n != "make_file" or on_page)] \
+        + (["open_page"] if owner and not unattended else [])
     available = schemas(owner=owner, kernel=True, names=names)
     scope = getattr(context, "tool_scope", None)
     # The kernel's own tools go last whatever the ceiling is, so the list is the same for the whole turn.
@@ -150,7 +154,7 @@ def _wake_schemas(context) -> list[dict]:
     """A wake turn's tools: the reads an owner's turn has (no ``search_x``: it costs per post and an unattended run does not
     spend it), ``decide``, and the kernel's ``plan`` / ``escalate``.  No ``act``, no ``ask``, no ``use_skill``."""
     owner = owner_credential_matches(getattr(context, "identity_credential", ""))
-    available = schemas(owner=owner, kernel=True, names=[n for n in READ_TOOLS if n != "search_x"])
+    available = schemas(owner=owner, kernel=True, names=[n for n in READ_TOOLS if n not in ("search_x", "make_file")])
     scope = getattr(context, "tool_scope", None)
     offered = [*(s for s in available if scope is None or s["function"]["name"] in scope),
                decide.DECIDE_SCHEMA, progress.PLAN_SCHEMA, tiers.ESCALATE_SCHEMA]

@@ -286,7 +286,7 @@ def test_the_helper_is_offered_the_parents_reads_and_calculations_without_the_ke
     run_turn()
     offered = model.helper_calls()[0]["tools"]
     parent = model.parent_calls()[0]["tools"]
-    banned = {"act", "ask", "use_skill", "plan", "escalate", "handle_message", "delegate", "decide"}
+    banned = {"act", "ask", "use_skill", "plan", "escalate", "handle_message", "delegate", "decide", "make_file"}      # a file is the turn's to make
     assert offered and not banned & set(offered) and set(offered) == set(parent) - banned
     assert "calculate" in offered and "query_financials" in offered
 

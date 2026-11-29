@@ -40,10 +40,17 @@ def cited(texts, citations: list[dict], sources=None) -> list[dict]:
     return [c for c in sorted(citations or [], key=lambda c: c.get("ordinal") or 0) if c.get("ordinal") in wanted]
 
 
+def _clean(text) -> str:
+    """Text a cell, a sheet name or a line may hold: no control characters (openpyxl refuses them, and a source's title from a page or a
+    PDF can carry one the model cannot see or change), no line breaks."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    return " ".join(ILLEGAL_CHARACTERS_RE.sub("", str(text or "")).split())
+
+
 def _source_row(citation: dict) -> list[str]:
-    when = str(citation.get("published_at") or citation.get("filed_at") or citation.get("trading_date") or "")[:10]
-    where = str(citation.get("source_url") or citation.get("url") or "")
-    return [f"[{citation.get('ordinal')}]", str(citation.get("title") or "")[:300], when, where]
+    when = _clean(citation.get("published_at") or citation.get("filed_at") or citation.get("trading_date") or "")[:10]
+    where = _clean(citation.get("source_url") or citation.get("url") or "")
+    return [f"[{citation.get('ordinal')}]", _clean(citation.get("title"))[:300], when, where]
 
 
 def markdown(content: str, citations: list[dict], sources=None) -> tuple[bytes, str]:
@@ -53,7 +60,7 @@ def markdown(content: str, citations: list[dict], sources=None) -> tuple[bytes, 
     if len(text) > MAX_MARKDOWN_CHARS:
         raise OutputError("file_too_long")
     used = cited([text], citations, sources)
-    if used:
+    if used and not re.search(r"(?m)^#{1,6}\s*来源\s*$", text):          # a 来源 section it wrote itself is kept, not doubled
         lines = ["", "", "## 来源", ""]
         for c in used:
             number, title, when, where = _source_row(c)
@@ -63,10 +70,18 @@ def markdown(content: str, citations: list[dict], sources=None) -> tuple[bytes, 
     return text.encode("utf-8"), text
 
 
-def _value(value):
-    if value is None or isinstance(value, bool) or isinstance(value, (int, float)):
+def _value(value, cut: list):
+    import math
+    if value is None or isinstance(value, bool) or isinstance(value, int):
         return value
-    return str(value)[:CELL_CHARS]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None          # NaN or infinity: an empty cell (Excel cannot open one)
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    text = ILLEGAL_CHARACTERS_RE.sub("", str(value))
+    if len(text) > CELL_CHARS:
+        cut.append(1)
+        text = text[:CELL_CHARS]
+    return text
 
 
 def workbook(sheets: list[dict], citations: list[dict], sources=None) -> tuple[bytes, str, dict]:
@@ -82,21 +97,25 @@ def workbook(sheets: list[dict], citations: list[dict], sources=None) -> tuple[b
         raise OutputError("file_too_long")
     book = openpyxl.Workbook()
     book.remove(book.active)
-    texts, shown, info_sheets, length = [], [], [], 0
+    texts, shown, info_sheets, length, cut = [], [], [], 0, []
     taken = set()
     for index, sheet in enumerate(sheets, 1):
         rows = sheet.get("rows") or []
         if len(rows) > MAX_ROWS or any(len(r) > MAX_COLS for r in rows):
             raise OutputError("file_too_long")
-        name = re.sub(r"[\[\]:*?/\\]", "_", str(sheet.get("name") or f"表{index}")).strip()[:31] or f"表{index}"
-        while name.casefold() in taken or name == "来源":
-            name = f"{name[:28]}_{index}"
+        base = re.sub(r"[\[\]:*?/\\]", "_", _clean(sheet.get("name") or f"表{index}")).strip().strip("'")[:31] or f"表{index}"
+        name, n = base, 1
+        while name.casefold() in taken or name.casefold() in ("来源", "history"):     # a counter: each try is a new name
+            n += 1
+            if n > 100:
+                raise OutputError("too_many_sheets")
+            name = f"{base[: 31 - len(str(n)) - 1]}_{n}"
         taken.add(name.casefold())
         target = book.create_sheet(name)
         widths: dict[int, int] = {}
         for r, row in enumerate(rows, 1):
             for c, raw in enumerate(row, 1):
-                value = _value(raw)
+                value = _value(raw, cut)
                 cell = target.cell(row=r, column=c, value=value)
                 if isinstance(value, str):
                     cell.data_type = "s"          # never a formula, whatever the text begins with
@@ -131,7 +150,10 @@ def workbook(sheets: list[dict], citations: list[dict], sources=None) -> tuple[b
         shown.append(block)
     out = io.BytesIO()
     book.save(out)
-    return out.getvalue(), "".join(shown), {"sheets": info_sheets}
+    info = {"sheets": info_sheets}
+    if cut:
+        info["note"] = f"有 {len(cut)} 个单元格超过 {CELL_CHARS} 字，只保留了前 {CELL_CHARS} 字。"
+    return out.getvalue(), "".join(shown), info
 
 
 def make(owner_hash: str, conversation_id, turn_id, args: dict, citations: list[dict]) -> dict:
