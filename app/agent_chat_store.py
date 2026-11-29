@@ -294,11 +294,20 @@ async def owned_message_page(conversation_id: str, credential: str, *, before_se
     try:
         from . import attachments
         import asyncio as _asyncio
-        files=await _asyncio.to_thread(attachments.of_turns,owner_hash(credential),{str(m.turn_id) for group in selected for m in group if m.role=="user"})
+        files=await _asyncio.to_thread(attachments.of_turns,owner_hash(credential),{str(m.turn_id) for group in selected for m in group})
     except Exception:
         files={}
+    # His files on his message; the files it made (step 2) on the turn's final answer.
+    sent={t:[f for f in items if f.get("origin")=="upload"] for t,items in files.items()}
+    made={t:[f for f in items if f.get("origin")=="output"] for t,items in files.items()}
+    final={str(group[-1].id) for group in selected if group and group[-1].role=="assistant" and getattr(group[-1],"id",None)}
+    def extra(m):
+        key=str(m.turn_id)
+        if m.role=="user" and sent.get(key):return {"attachments":sent[key]}
+        if m.role=="assistant" and str(getattr(m,"id",""))in final and made.get(key):return {"files":made[key]}
+        return {}
     return {"messages":[{**({"id":str(m.id)} if getattr(m,"id",None) else {}),"role":m.role,"content":m.content,"tool_calls":m.tool_calls,"tool_call_id":m.tool_call_id,
-                         "status":m.status,"turn_id":str(m.turn_id),**({"attachments":files[str(m.turn_id)]} if m.role=="user" and files.get(str(m.turn_id)) else {})}
+                         "status":m.status,"turn_id":str(m.turn_id),**extra(m)}
                 for group in selected for m in group],
             "has_more":has_more,"next_before":next_before,
             "compactions":compaction_notices(rows,versions)}

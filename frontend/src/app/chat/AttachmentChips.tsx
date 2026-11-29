@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FileText, LoaderCircle, X } from "lucide-react";
+import { Download, FileSpreadsheet, FileText, LoaderCircle, X } from "lucide-react";
 import { notify } from "@/components/state/notify";
 import { downloadAttachment, sizeText, type Attachment } from "../../api/attachments";
 import { useLocale } from "../../i18n";
@@ -29,20 +29,22 @@ export function PendingChips({ files, onRemove }: { files: PendingFile[]; onRemo
 }
 
 /** The files a message was sent with, under its bubble; a click saves one. */
-export function SentChips({ items }: { items: Attachment[] | undefined }) {
+export function SentChips({ items, made = false }: { items: Attachment[] | undefined; made?: boolean }) {
   const { t } = useLocale();
   if (!items?.length) return null;
   async function save(item: Attachment) {
     try { await downloadAttachment(item); } catch (error) { notify.error(error instanceof Error ? error.message : t("下载失败，请重试。"), { id: "chat:attachment" }); }
   }
-  return <ul data-testid="message-files" aria-label={t("随消息发的文件")} className="m-0 flex max-w-[85%] list-none flex-wrap justify-end gap-1.5 p-0 max-md:max-w-[92%]">
+  return <ul data-testid={made ? "answer-files" : "message-files"} aria-label={made ? t("它做的文件") : t("随消息发的文件")}
+    className={`m-0 flex max-w-[85%] list-none flex-wrap gap-1.5 p-0 max-md:max-w-[92%] ${made ? "justify-start pt-1" : "justify-end"}`}>
     {items.map(item => {
       const Icon = icon(item.kind);
-      return <li key={item.id}><button type="button" data-testid="message-file" onClick={event => { event.stopPropagation(); void save(item); }} title={t("保存这个文件")}
+      return <li key={item.id}><button type="button" data-testid={made ? "answer-file" : "message-file"} onClick={event => { event.stopPropagation(); void save(item); }} title={t("保存这个文件")}
         className={`${chip} outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring`}>
         <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate">{item.filename}</span>
         <span className="shrink-0 font-mono text-muted-foreground">{item.pages ? `${item.pages} ${t("页")}` : sizeText(item.size)}</span>
+        {made && <Download aria-hidden="true" className="size-3.5 shrink-0 text-action" />}
       </button></li>;
     })}
   </ul>;
