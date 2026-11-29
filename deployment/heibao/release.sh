@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Release a merged commit to the heibao box by archive-swap, in one command (docs/finbot-humanlike-plan-2026-11-28, section 8 item 2).
 #
-#   deployment/heibao/release.sh [<git ref>]      # default origin/main; run from a checkout of this repository
+#   deployment/heibao/release.sh [<git ref>] [--force-busy]     # default origin/main; run from a checkout of this repository
 #
 # What it does, in order, stopping at the first failure:
+#   0. no chat turn may be working (scripts/running_turns.py): it waits up to WAIT_MINUTES (20) for them to finish, then gives up
+#      and changes nothing, unless --force-busy (11-29: a release cut a 14-minute research turn in the middle);
 #   1. the ref must be on origin/main (only merged code is released) and the box must answer;
 #   2. back up the database (/opt/finbot/bin/finbot-db-backup.sh with /opt/finbot/backup.env);
 #   3. upload `git archive <ref>` to /opt/finbot/incoming-<sha>.tar.gz and unpack it into /opt/finbot/src-new;
@@ -13,8 +15,14 @@
 # It never touches boot settings, mounts, the network or Tailscale.  Stopping is by service name (systemctl), never pkill.
 set -euo pipefail
 
-REF="${1:-origin/main}"
+FORCE_BUSY=0
+ARGS=()
+for arg in "$@"; do
+  if [ "$arg" = "--force-busy" ]; then FORCE_BUSY=1; else ARGS+=("$arg"); fi
+done
+REF="${ARGS[0]:-origin/main}"
 HOST="${HEIBAO_HOST:-heibao-ts}"
+WAIT_MINUTES="${WAIT_MINUTES:-20}"
 ROOT=/opt/finbot
 OTHERS="finbot-telegram finbot-wechat finbot-sentinel"
 
@@ -23,6 +31,26 @@ SHA="$(git rev-parse --short "$REF")"
 git merge-base --is-ancestor "$SHA" origin/main || { echo "release: $SHA is not on origin/main" >&2; exit 1; }
 ssh -n -o ConnectTimeout=10 "$HOST" true || { echo "release: $HOST does not answer" >&2; exit 1; }
 echo "release: $SHA to $HOST"
+
+# Nobody's turn is cut: wait for the working ones (read from the live database by the live code), or stop here.
+# This checkout's scripts/running_turns.py is sent on stdin (the live tree may not have it yet) and runs with the live code and database.
+busy() { ssh "$HOST" "cd $ROOT/src && sudo bash -c 'set -a; . $ROOT/src/.env; set +a; PYTHONPATH=$ROOT/src timeout 60 $ROOT/venv/bin/python -'" \
+           < "$(git rev-parse --show-toplevel)/scripts/running_turns.py" 2>/dev/null | head -1; }
+if [ "$FORCE_BUSY" = 1 ]; then
+  echo "release: --force-busy: not waiting for working turns"
+else
+  waited=0
+  while :; do
+    n="$(busy || true)"
+    case "$n" in ''|*[!0-9]*) echo "release: cannot tell whether a turn is working (running_turns said: ${n:-nothing}); nothing was changed" >&2; exit 1 ;; esac
+    [ "$n" -eq 0 ] && break
+    if [ "$waited" -ge $((WAIT_MINUTES * 60)) ]; then
+      echo "release: $n turn(s) still working after $WAIT_MINUTES minutes; nothing was changed (--force-busy to release anyway)" >&2; exit 1
+    fi
+    echo "release: $n turn(s) working; waiting (${waited}s so far)"
+    sleep 15; waited=$((waited + 15))
+  done
+fi
 
 # The backup must succeed and be fresh (written in the last 15 minutes): a failed one stops the release before anything is touched.
 ssh -n "$HOST" "sudo bash -o pipefail -c 'set -a; . $ROOT/backup.env; set +a; $ROOT/bin/finbot-db-backup.sh > /tmp/finbot-release-backup.log 2>&1' || { tail -3 /tmp/finbot-release-backup.log; exit 1; }" \

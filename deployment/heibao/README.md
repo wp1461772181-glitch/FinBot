@@ -150,6 +150,8 @@ set -a; . /opt/finbot/ruler.env; set +a; export RULER_DATABASE_URL="$DATABASE_UR
 
 ```bash
 deployment/heibao/release.sh            # 默认发布 origin/main；也可以写某个已合并的提交
+# 重启前先看有没有对话回合正在跑（scripts/running_turns.py，只读）：有就每 15 秒看一次，最多等 20 分钟（WAIT_MINUTES），
+# 还没跑完就放弃发布、什么都不动；确实要马上发，加 --force-busy
 ```
 
 脚本按顺序做六件事，任何一步失败就停下：
