@@ -89,9 +89,12 @@ up() {
   # The copied .env may carry an absolute live path (CLAIM_JUDGE_SHADOW_DIR), tracing keys and the sentinel token;
   # override them all here.
   mkdir -p "$SHADOW_SRC/judge-shadow"; chmod 700 "$SHADOW_SRC/judge-shadow"
+  # The conversation files (FINBOT_ATTACHMENTS_DIR, 11-29): the shadow's own directory, never the live one.
+  mkdir -p "$SHADOW_SRC/data/attachments"; chmod 700 "$SHADOW_SRC/data/attachments"
   ( umask 077
     printf 'DATABASE_URL=%s\nBACKGROUND_LOOPS=false\nDB_POOL_SIZE=3\nDB_MAX_OVERFLOW=2\n' "$shadow_url"
     printf 'CLAIM_JUDGE_SHADOW_DIR=%s\n' "$SHADOW_SRC/judge-shadow"
+    printf 'FINBOT_ATTACHMENTS_DIR=%s\n' "$SHADOW_SRC/data/attachments"
     # The claim judge calls a paid model once per settled turn on the owner's key; an evaluation run would make
     # hundreds of those calls for records nobody reads.  Off here; the live service keeps its own setting.
     printf 'CLAIM_JUDGE_SHADOW=off\n'
