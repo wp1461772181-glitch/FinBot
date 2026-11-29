@@ -550,7 +550,10 @@ def _said_when(db, rows) -> dict:
     """When and over what he said each of his standing instructions: 「11-21 聊「英伟达财报怎么样」时说的」 from the message the item
     came from and its conversation (the name he gave it, else its first question).  Only his own words: the date, his title, his question.
     Items typed on the memory page, or whose message is gone, get nothing."""
-    wanted = {r.source_message_id: r.id for r in rows if r.kind == "instruction" and r.origin in OWNER_ORIGINS and r.source_message_id}
+    wanted: dict = {}       # one message can be the source of several instructions (「以后用中文，金额按美元」)
+    for r in rows:
+        if r.kind == "instruction" and r.origin in OWNER_ORIGINS and r.source_message_id:
+            wanted.setdefault(r.source_message_id, []).append(r.id)
     if not wanted:
         return {}
     messages = db.execute(select(AgentMessage.id, AgentMessage.conversation_id, AgentMessage.created_at, AgentMessage.content)
@@ -559,9 +562,13 @@ def _said_when(db, rows) -> dict:
     titles = dict(db.execute(select(AgentConversationTitle.conversation_id, AgentConversationTitle.title)
                              .where(AgentConversationTitle.conversation_id.in_(conversations))).all()) if conversations else {}
     first = {}
-    for conversation in conversations - set(titles):
-        first[conversation] = db.scalar(select(AgentMessage.content).where(AgentMessage.conversation_id == conversation, AgentMessage.role == "user")
-                                        .order_by(AgentMessage.created_at, AgentMessage.sequence).limit(1))
+    untitled = conversations - set(titles)
+    if untitled:        # each untitled conversation's first question, in one read
+        opened = (select(AgentMessage.conversation_id, AgentMessage.content,
+                         func.row_number().over(partition_by=AgentMessage.conversation_id,
+                                                order_by=(AgentMessage.created_at, AgentMessage.sequence)).label("n"))
+                  .where(AgentMessage.conversation_id.in_(untitled), AgentMessage.role == "user").subquery())
+        first = dict(db.execute(select(opened.c.conversation_id, opened.c.content).where(opened.c.n == 1)).all())
     found = {}
     for message_id, conversation, at, content in messages:
         topic = " ".join(str(titles.get(conversation) or first.get(conversation) or "").split())
@@ -570,7 +577,8 @@ def _said_when(db, rows) -> dict:
         if len(topic) > TOPIC_CHARS:
             topic = topic[:TOPIC_CHARS] + "…"
         day = f"{(at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(BEIJING):%m-%d}" if at else ""
-        found[wanted[message_id]] = (f"{day} 聊「{topic}」时说的" if topic else f"{day} 说的") if day else ""
+        for item in wanted[message_id]:
+            found[item] = (f"{day} 聊「{topic}」时说的" if topic else f"{day} 说的") if day else ""
     return found
 
 

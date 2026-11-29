@@ -1,8 +1,9 @@
 """「这段时间」 (docs/finbot-humanlike-plan-2026-11-28, D2): what changed for his things while he was away.
 
 When he comes back to a conversation after ``loop.GAP_HOURS`` or more, the scene says how long it has been; this adds what moved meanwhile
-among his holdings and his research queue (a price move of at least ``MOVE_PCT``), the filings that came in for them, and the trades he
-recorded.  Everything here is the system's own data (prices, form codes, his ledger): no headline or page text, so it is not outside text.
+among his holdings and his research queue (a price move of at least ``MOVE_PCT``) and the filings that came in for them.  (Not the
+trades he recorded: he made them himself, telling him again is noise.)  Everything here is the system's own data (prices, form codes):
+no headline or page text, so it is not outside text.
 Each part that cannot be read is left out; none may stop a turn.
 """
 from __future__ import annotations
@@ -11,7 +12,7 @@ import logging
 from datetime import UTC, date, datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 log = logging.getLogger(__name__)
 
@@ -46,29 +47,39 @@ def _closed_by(at: datetime) -> date:
     return day
 
 
+def _closes(db, symbols: list[str], *, upto: date | None = None, after: date | None = None) -> dict[str, float]:
+    """symbol -> its newest close on or before ``upto`` / after ``after``, for all of ``symbols`` in one read."""
+    from ..models import MarketPrice
+    ranked = select(MarketPrice.symbol, MarketPrice.close, func.row_number().over(
+        partition_by=MarketPrice.symbol, order_by=(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc())).label("n")
+    ).where(MarketPrice.symbol.in_(symbols))
+    if upto is not None:
+        ranked = ranked.where(MarketPrice.trading_date <= upto)
+    if after is not None:
+        ranked = ranked.where(MarketPrice.trading_date > after)
+    ranked = ranked.subquery()
+    return {s: float(c) for s, c in db.execute(select(ranked.c.symbol, ranked.c.close).where(ranked.c.n == 1)).all() if c}
+
+
 def _moves(db, symbols: list[str], since: datetime, now: datetime) -> dict[str, tuple[float, float, float]]:
     """symbol -> (price then, price now, percent): then is the last close known when he last wrote, now the sentinel's intraday price
-    (30 minutes at most) or else the newest close.  Moves under ``MOVE_PCT`` are left out."""
+    (30 minutes at most) or else the newest close.  Moves under ``MOVE_PCT`` are left out.  Two reads whatever the number of stocks."""
     from .. import latest_known
-    from ..models import MarketPrice
     if not symbols:
         return {}
     intraday = latest_known._sentinel_prices(symbols, now)
     base_day = _closed_by(since)
+    before = _closes(db, symbols, upto=base_day)
+    later = _closes(db, [s for s in symbols if s not in intraday], after=base_day)
     found = {}
     for symbol in symbols:
-        then = db.scalar(select(MarketPrice.close).where(MarketPrice.symbol == symbol, MarketPrice.trading_date <= base_day)
-                         .order_by(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc()).limit(1))
-        if symbol in intraday:
-            latest = intraday[symbol][0]
-        else:
-            latest = db.scalar(select(MarketPrice.close).where(MarketPrice.symbol == symbol, MarketPrice.trading_date > base_day)
-                               .order_by(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc()).limit(1))
+        then = before.get(symbol)
+        latest = intraday[symbol][0] if symbol in intraday else later.get(symbol)
         if not then or not latest:
             continue
-        pct = (float(latest) - float(then)) / float(then) * 100
+        pct = (float(latest) - then) / then * 100
         if abs(pct) >= MOVE_PCT:
-            found[symbol] = (float(then), float(latest), pct)
+            found[symbol] = (then, float(latest), pct)
     return found
 
 
@@ -86,13 +97,6 @@ def _filings(db, symbols: list[str], since: datetime) -> list[str]:
                              SecFilingInventory.review_status != "rejected")
                       .order_by(SecFilingInventory.observed_at.desc()).limit(MAX_FILINGS)).all()
     return [f"{symbol} {form}（{filed:%m-%d}）" for symbol, form, filed in rows]
-
-
-def _trades(db, owner_hash: str, since: datetime) -> tuple[list[str], int]:
-    from ..agent_chat_models import PortfolioTransaction
-    rows = db.execute(select(PortfolioTransaction.symbol, PortfolioTransaction.kind)
-                      .where(PortfolioTransaction.owner_hash == owner_hash, PortfolioTransaction.created_at > since)).all()
-    return sorted({s for s, _ in rows if s}), len(rows)
 
 
 def lines(owner_hash: str, since: datetime, now: datetime | None = None) -> list[str]:
@@ -123,12 +127,6 @@ def lines(owner_hash: str, since: datetime, now: datetime | None = None) -> list
         except Exception:  # noqa: BLE001
             log.info("away: filings unreadable", exc_info=True)
             db.rollback()
-        try:
-            symbols, count = _trades(db, owner_hash, since)
-            if count:
-                out.append(f"- 他记了 {count} 笔账" + (f"（{'、'.join(symbols)}）" if symbols else ""))
-        except Exception:  # noqa: BLE001
-            log.info("away: ledger unreadable", exc_info=True)
     if out:
         out.insert(0, f"这段时间他的东西有这些变化（涨跌从他上次说话时已知的收盘价算起，只列 {MOVE_PCT:g}% 以上的）：")
     return out

@@ -587,7 +587,7 @@ def test_anthropic_is_a_known_provider():
 
 def test_refusal_has_a_user_notice():
     from app.agent_chat_stream import _FAILURE_NOTICES
-    assert "拒绝" in _FAILURE_NOTICES["provider_refusal"] and "FINBOT_ANTHROPIC_WORKSPACE_ID" in _FAILURE_NOTICES["provider_workspace_required"]
+    assert "拦下" in _FAILURE_NOTICES["provider_refusal"] and "FINBOT_ANTHROPIC_WORKSPACE_ID" in _FAILURE_NOTICES["provider_workspace_required"]
 
 
 # ==== acceptance rework (Opus review, 2026-11-21) ===========================================================================

@@ -222,9 +222,9 @@ def _fired_today(db, owner_hash: str, now: datetime) -> int:
     return int(db.scalar(select(func.count()).select_from(FollowUp).where(FollowUp.owner_hash == owner_hash, FollowUp.fired_at >= start)) or 0)
 
 
-def prices_now(db, symbols: list[str], now: datetime, since: dict[str, datetime] | None = None) -> dict[str, float]:
-    """symbol -> the price to test a condition on: the sentinel's intraday price (30 minutes at most), else the newest close fetched after
-    ``since[symbol]`` (the moment the follow-up was made: an older close says nothing new).  A symbol with neither is left out."""
+def prices_now(db, symbols: list[str], now: datetime) -> dict[str, float]:
+    """symbol -> its price now as far as the system knows: the sentinel's intraday price (30 minutes at most), else the newest close.
+    A symbol with neither is left out.  (``act`` asks it before keeping a price follow-up.)"""
     from . import latest_known
     from .models import MarketPrice
     symbols = sorted(set(symbols))
@@ -232,12 +232,28 @@ def prices_now(db, symbols: list[str], now: datetime, since: dict[str, datetime]
     for symbol in symbols:
         if symbol in found:
             continue
-        query = select(MarketPrice.close).where(MarketPrice.symbol == symbol)
-        if since and since.get(symbol):
-            query = query.where(MarketPrice.fetched_at > since[symbol])
-        close = db.scalar(query.order_by(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc()).limit(1))
+        close = db.scalar(select(MarketPrice.close).where(MarketPrice.symbol == symbol)
+                          .order_by(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc()).limit(1))
         if close:
             found[symbol] = float(close)
+    return found
+
+
+def _row_prices(db, rows, now: datetime) -> dict[int, float]:
+    """follow-up id -> the price to test it on: the sentinel's intraday price for its stock, else the newest close fetched after that
+    follow-up was made (each its own moment: two on one stock made on different days do not share one)."""
+    from . import latest_known
+    from .models import MarketPrice
+    intraday = {s: v for s, (v, _at) in latest_known._sentinel_prices(sorted({r.symbol for r in rows if r.symbol}), now).items()}
+    found = {}
+    for row in rows:
+        if row.symbol in intraday:
+            found[row.id] = intraday[row.symbol]
+            continue
+        close = db.scalar(select(MarketPrice.close).where(MarketPrice.symbol == row.symbol, MarketPrice.fetched_at > _aware(row.created_at))
+                          .order_by(MarketPrice.trading_date.desc(), MarketPrice.fetched_at.desc()).limit(1))
+        if close:
+            found[row.id] = float(close)
     return found
 
 
@@ -264,20 +280,21 @@ def take_due(owner_hash: str, now: datetime | None = None) -> list[dict]:
             return []
         candidates = list(db.scalars(select(FollowUp).where(FollowUp.owner_hash == owner_hash, FollowUp.status == "open", FollowUp.due_at <= now)
                                      .order_by(FollowUp.due_at)))
-        waiting = [r for r in candidates if r.price_below or r.price_above]
+        # A condition once met stays met: a wake that failed after it is tried again even if the price has moved back (met_price is kept).
+        waiting = [r for r in candidates if (r.price_below or r.price_above) and r.met_price is None]
         prices = {}
         if waiting:
             try:
-                prices = prices_now(db, [r.symbol for r in waiting if r.symbol], now, {r.symbol: _aware(r.created_at) for r in waiting})
+                prices = _row_prices(db, waiting, now)
             except Exception:  # noqa: BLE001 - a price that cannot be read now is read again on the next pass
                 log.exception("follow-ups: prices could not be read")
                 db.rollback()
         rows = []
         for row in candidates:
-            if row.price_below or row.price_above:
-                if not met(row, prices.get(row.symbol)):
+            if (row.price_below or row.price_above) and row.met_price is None:
+                if not met(row, prices.get(row.id)):
                     continue
-                row.met_price = prices[row.symbol]
+                row.met_price = prices[row.id]
             rows.append(row)
             if len(rows) >= room:
                 break

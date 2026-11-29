@@ -288,3 +288,24 @@ def test_the_kernel_says_now_when_a_price_cannot_be_watched_or_is_already_there(
     monkeypatch.setattr(act, "_price_now", lambda symbol: {"NVDA": 95.0})
     out = asyncio.run(act.prepare(make_run(question="跌破 90 再看看"), "follow_up", dict(args)))
     assert isinstance(out, act.Prepared) and out.display["alternative"].startswith("NVDA 跌到 90 美元时回来看（北京时间")
+
+
+def test_two_on_one_stock_each_read_closes_from_their_own_moment(priced):
+    early = follow_ups.add(OWNER, "跌破 90 再看", NOW + timedelta(minutes=31), symbol="ARDT", price_below=90.0,
+                           expires_at=NOW + timedelta(days=5), now=NOW)
+    follow_ups.add(OWNER, "涨到 120 再看", NOW + timedelta(days=1, minutes=31), symbol="ARDT", price_above=120.0,
+                   expires_at=NOW + timedelta(days=5), now=NOW + timedelta(days=1))
+    _close(priced, "ARDT", datetime(2026, 11, 29).date(), 85.0, NOW + timedelta(hours=8))      # after the first, before the second
+    taken = follow_ups.take_due(OWNER, NOW + timedelta(days=1, hours=1))
+    assert [t["id"] for t in taken] == [early["id"]] and taken[0]["met_price"] == 85.0
+
+
+def test_a_met_price_one_whose_wake_failed_is_tried_again_though_the_price_moved_back(priced):
+    item = follow_ups.add(OWNER, "跌破 90 再看", NOW + timedelta(minutes=31), symbol="NVDA", price_below=90.0,
+                          expires_at=NOW + timedelta(days=5), now=NOW)
+    _close(priced, "NVDA", datetime(2026, 11, 29).date(), 89.0, NOW + timedelta(hours=1))
+    assert [t["id"] for t in follow_ups.take_due(OWNER, NOW + timedelta(hours=2))] == [item["id"]]
+    follow_ups.set_outcome(item["id"], "failed", again=True)
+    _close(priced, "NVDA", datetime(2026, 11, 30).date(), 95.0, NOW + timedelta(days=1))
+    again = follow_ups.take_due(OWNER, NOW + timedelta(days=1, hours=1))
+    assert [t["id"] for t in again] == [item["id"]] and again[0]["met_price"] == 89.0

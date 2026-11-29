@@ -1,5 +1,5 @@
 """「这段时间」 (docs/finbot-humanlike-plan-2026-11-28, D2): when he comes back after a while, what moved among his holdings and his research
-queue, the filings that came in for them, and the trades he recorded."""
+queue and the filings that came in for them."""
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -66,7 +66,7 @@ def test_what_moved_among_his_holdings_and_queue_since_he_last_wrote(world):
     assert "- 持仓里动得多的：NVDA 涨 6.5%（100.00 → 106.50 美元）" in lines          # AAPL moved 0.5%: not listed
     assert "- 研究队列里动得多的：ARDT 跌 15.0%（20.00 → 17.00 美元）" in lines        # NVDA is a holding, not listed twice
     assert "- 新到的公告：NVDA 8-K（11-24）" in lines
-    assert "- 他记了 1 笔账（NVDA）" in lines
+    assert not any("记了" in line for line in lines)            # his own trades are not told back to him
     assert not any("AAPL" in line for line in lines)
 
 

@@ -341,3 +341,14 @@ def test_an_edited_item_carries_its_new_text_as_his_words(clean_owner):
     profile.update_item(clean_owner, item["id"], {"text": "涉及最新消息和行情时先联网查"})
     block, _ = profile.render_block(clean_owner)
     assert "涉及最新消息和行情时先联网查" in block and "上网搜索" not in block
+
+
+def test_two_instructions_from_one_message_both_say_when(clean_owner):
+    words = "以后用中文回答，金额都按美元"
+    message = _said_in(clean_owner, words, first="苹果这季怎么样")
+    profile.add_item(clean_owner, kind="instruction", text="用中文回答", quote="以后用中文回答", message=words, origin="explicit",
+                     topic="answer_language", source_message_id=message)
+    profile.add_item(clean_owner, kind="instruction", text="金额按美元", quote="金额都按美元", message=words, origin="explicit",
+                     topic="money_unit", source_message_id=message)
+    block, _ = profile.render_block(clean_owner)
+    assert "用中文回答（11-21 聊「苹果这季怎么样」时说的" in block and "金额按美元（11-21 聊「苹果这季怎么样」时说的" in block

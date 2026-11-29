@@ -289,7 +289,7 @@ def faked(monkeypatch):
     monkeypatch.setattr(agent_tasks, "get_task", lambda *a: fake_preview("o", {}))
     monkeypatch.setattr(write_text, "source_display_title", lambda *a: "某材料")
     from app import follow_ups
-    monkeypatch.setattr(follow_ups, "check", lambda owner, due, now=None: None)
+    monkeypatch.setattr(follow_ups, "check", lambda owner, due, now=None, **k: None)
     monkeypatch.setattr(follow_ups, "open_items", lambda owner: [{"id": 7, "what": "看 ARDT 财报后的股价反应", "symbol": "ARDT"}])
     monkeypatch.setattr(portfolio, "describe_write", lambda *a: {"title": "t", "targets": [{"symbol": "AAPL"}], "alternative": "a"})
     monkeypatch.setattr(directory_ops, "describe", lambda owner, name, args: {"title": "t", "targets": [{"kind": "k"}], "alternative": "a"})
