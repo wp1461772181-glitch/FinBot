@@ -62,8 +62,10 @@ FILE_SEND_FAILED = "文件「{name}」没能发到微信，可以在网页这段
 CARD_TEXT = "（这一步需要你确认，请到网页或 Telegram 里点确认。）"     # a card this bridge cannot make a code for
 OPTIONS_TEXT = "（这一步要勾选材料，请到网页里确认。）"
 CODE_SECONDS = 600
-CODE_ANSWER = re.compile(r"(确认|取消)\s*([0-9]{4})")     # the WHOLE message, nothing before or after
+CODE_ANSWER = re.compile(r"(确认|取消|草稿)\s*([0-9]{4})")     # the WHOLE message, nothing before or after
 CODE_INSTRUCTION = "回复「确认 {code}」执行，回复「取消 {code}」放弃（10 分钟内有效）。"
+DRAFT_INSTRUCTION = "回复「确认 {code}」{confirm}，回复「草稿 {code}」{draft}，回复「取消 {code}」放弃（10 分钟内有效）。"
+NO_DRAFT_TEXT = "这张卡没有「草稿」这一项。"
 CODE_REFUSED_TEXT = "这个确认码不对或已经过期了（10 分钟内有效，桥重启后作废）。要做的话请再说一遍，或到网页里确认。"
 NO_CANCEL_TEXT = "这张卡没有「取消」这一项，请到网页里处理，或让它过期。"
 NO_CONFIRM_TEXT = "这张卡没有「确认」这一项。"
@@ -255,7 +257,8 @@ class Bridge:
             self.state.setdefault("context_tokens", {})[uid] = token
         text = wx.inbound_text(message)
         answer = CODE_ANSWER.fullmatch(text.strip())
-        if answer:
+        # 「确认 NNNN」 that carries files is an ordinary message (the files must not be dropped); only a bare one answers a card.
+        if answer and (self.take is None or not wx.inbound_media(message)):
             await self._card_answer(message, uid, token, answer.group(1), answer.group(2))
             return
         media = wx.inbound_media(message) if self.take is not None else []
@@ -303,8 +306,10 @@ class Bridge:
                 try:
                     answer, cards, cid = await self._ask_waiting(target, uid, token, progress, seen)
                 except BackendUnavailable:
+                    self._restore_code(target)
                     answer, cards, cid = BACKEND_DOWN_TEXT, [], None
                 except ConversationBusy:
+                    self._restore_code(target)
                     answer, cards, cid = BUSY_GIVEUP_TEXT, [], None
                 except Exception as exc:  # noqa: BLE001
                     _log("turn_failed", error=type(exc).__name__)
@@ -363,17 +368,27 @@ class Bridge:
         for card in cards:
             card = card if isinstance(card, dict) else {}
             choices = [c for c in card.get("choices") or [] if isinstance(c, dict)]
-            values = {str(c.get("value", "")).split(":", 1)[0]: str(c.get("value", "")) for c in choices}
+            values: dict = {}
+            for c in choices:       # the first of a kind wins: 「确认」 is the card's primary confirm, never a later variant
+                values.setdefault(str(c.get("value", "")).split(":", 1)[0], str(c.get("value", "")))
+            draft = next((c for c in choices if str(c.get("value", "")).startswith("confirm:") and str(c["value"]).endswith(":draft")), None)
+            primary = next((c for c in choices if str(c.get("value", "")).startswith("confirm:")), None)
+            if draft is not None and draft is primary:
+                draft = None
             card_id = card.get("id") or card.get("request_id")
             if card.get("options"):
                 blocks.append(OPTIONS_TEXT)
             elif "confirm" in values and card_id and cid:
                 code = self._new_code()
-                self.codes[code] = {"confirm": values["confirm"], "cancel": values.get("cancel"), "card_id": str(card_id),
+                self.codes[code] = {"confirm": values["confirm"], "cancel": values.get("cancel"), "draft": draft["value"] if draft else None, "card_id": str(card_id),
                                     "conversation_id": cid, "bot_id": target["bot_id"], "bot_name": target.get("bot_name"),
                                     "expires": now + CODE_SECONDS}
                 _log("card_code_issued", bot=target.get("bot_name"))
-                blocks.append(_card_block(card) + CODE_INSTRUCTION.format(code=code))
+                if draft is not None:
+                    line = DRAFT_INSTRUCTION.format(code=code, confirm=str(primary.get("label") or "执行"), draft=str(draft.get("label") or "存为草稿"))
+                else:
+                    line = CODE_INSTRUCTION.format(code=code)
+                blocks.append(_card_block(card) + line)
             elif "reply" in values and "confirm" not in values:
                 labels = [str(c.get("label") or c["value"].removeprefix("reply:")) for c in choices if str(c.get("value", "")).startswith("reply:")]
                 blocks.append("（直接回复你的选择：" + " / ".join(labels) + "）")
@@ -399,16 +414,25 @@ class Bridge:
             _log("card_code_rejected", reason="unknown_or_expired")
             await self.reply(uid, token, CODE_REFUSED_TEXT)
             return
-        value = entry["confirm"] if word == "确认" else entry["cancel"]
+        value = {"确认": entry["confirm"], "取消": entry["cancel"], "草稿": entry.get("draft")}[word]
         if not value:
             _log("card_code_rejected", reason="no_such_choice")
-            await self.reply(uid, token, NO_CANCEL_TEXT if word == "取消" else NO_CONFIRM_TEXT)
+            await self.reply(uid, token, {"取消": NO_CANCEL_TEXT, "草稿": NO_DRAFT_TEXT}.get(word, NO_CONFIRM_TEXT))
             return
         del self.codes[code]
-        _log("card_code_used", action="confirm" if word == "确认" else "cancel", bot=entry["bot_name"])
+        _log("card_code_used", action={"确认": "confirm", "取消": "cancel", "草稿": "draft"}[word], bot=entry["bot_name"])
         target = {"bot_id": entry["bot_id"], "bot_name": entry["bot_name"], "text": value, "shown": f"{word} {code}", "via": "card",
-                  "card": {"conversation_id": entry["conversation_id"], "pending_request_id": entry["card_id"], "display_message": word}}
+                  "card": {"conversation_id": entry["conversation_id"], "pending_request_id": entry["card_id"], "display_message": word},
+                  "code": (code, entry)}
         self._dispatch(uid, token, target)
+
+    def _restore_code(self, target: dict) -> None:
+        """The request of a card answer never reached the server's card (no connection, or the conversation stayed busy and we gave up), so
+        the card is still waiting: its code comes back with its original expiry and the same reply works again.  Nothing else restores it."""
+        pair = target.get("code")
+        if pair and pair[0] not in self.codes:
+            self.codes[pair[0]] = pair[1]
+            _log("card_code_restored", bot=pair[1].get("bot_name"))
 
     async def _prepared(self, target: dict) -> bool:
         """Wait for the files of his earlier messages still being fetched, then for this message's own.  False when this message was only
@@ -483,6 +507,7 @@ class Bridge:
             await self._turn(uid, token, target)
             return
         except BackendUnavailable:
+            self._restore_code(target)
             answer, cards, cid = BACKEND_DOWN_TEXT, [], None
         except Exception as exc:  # noqa: BLE001
             _log("turn_failed", error=type(exc).__name__)

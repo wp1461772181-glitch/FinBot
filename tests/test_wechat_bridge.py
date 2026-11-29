@@ -1090,3 +1090,135 @@ def test_the_log_never_holds_a_code(capsys):
     code = run(go())
     out = capsys.readouterr().out
     assert "card_code_issued" in out and "card_code_used" in out and code not in out
+
+
+# Review 11-29: the code is used up before the request; if the request never reached the server's card it comes back.
+class FailingSecondAsk(CardAsk):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    async def __call__(self, bot_id, text, on_event=None, **kw):
+        if self.calls:
+            self.calls.append((bot_id, text, kw))
+            raise self.error
+        return await super().__call__(bot_id, text, on_event, **kw)
+
+
+@pytest.mark.parametrize("error,text", [(lambda: bridge.BackendUnavailable(), "BACKEND_DOWN_TEXT"),
+                                        (lambda: bridge.ConversationBusy("other_busy"), "BUSY_GIVEUP_TEXT")])
+def test_a_code_comes_back_when_the_request_never_reached_the_card(error, text):
+    ask = FailingSecondAsk(error())
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        code = _code_of(ilink)
+        before = dict(b.codes[code])
+        await b.handle(_message(f"确认 {code}"))
+        await _drain(b)
+        return b, ilink, code, before
+
+    b, ilink, code, before = run(go())
+    assert ilink.sent[-1][1] == getattr(bridge, text)
+    assert b.codes[code] == before and b.codes[code]["expires"] == before["expires"]     # same entry, same expiry
+
+
+def test_a_restored_code_works_with_the_same_reply():
+    ask = FailingSecondAsk(bridge.BackendUnavailable())
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        code = _code_of(ilink)
+        await b.handle(_message(f"确认 {code}"))
+        await _drain(b)
+        ask.error = None
+
+        async def good(bot_id, text, on_event=None, **kw):
+            ask.calls.append((bot_id, text, kw))
+            return "已记下。", [], "cid-9"
+        b.ask = good
+        await b.handle(_message(f"确认 {code}"))
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    assert ilink.sent[-1][1] == "已记下。" and not b.codes
+
+
+def test_a_code_is_not_restored_after_success_or_a_generic_failure():
+    async def go(error):
+        ask = FailingSecondAsk(error) if error else CardAsk()
+        b, ilink = await _with_card(ask)
+        await b.handle(_message(f"确认 {_code_of(ilink)}"))
+        await _drain(b)
+        return b
+
+    assert not run(go(None)).codes
+    assert not run(go(RuntimeError("stream broke"))).codes
+
+
+def test_a_code_message_that_carries_a_file_is_an_ordinary_message():
+    ask = CardAsk()
+    taken = []
+
+    async def take(media):
+        taken.append(media)
+        return "att-1", None
+
+    async def go():
+        ilink = FakeIlink()
+        b = bridge.Bridge(ilink, _state(), owner="owner-hash", route=_route, ask=ask, now=Clock(), take=take)
+        await b.handle(_message("记一笔买入"))
+        await _drain(b)
+        code = _code_of(ilink)
+        await b.handle(_message(items=[{"type": 1, "text_item": {"text": f"确认 {code}"}},
+                                       {"type": 4, "file_item": {"file_name": "a.pdf", "len": "10"}}]))
+        await _drain(b)
+        return b
+
+    b = run(go())
+    assert len(taken) == 1 and len(b.codes) == 1                       # the file was taken, the card still waits
+    assert ask.calls[1][2].get("attachments") == ["att-1"] and "pending_request_id" not in ask.calls[1][2]
+
+
+SKILL_CARD = {"request_id": "card-2", "reason": "write_confirmation",
+              "display": {"title": "保存技能", "targets": [{"title": "晨报"}], "alternative": "可以撤回。"},
+              "choices": [{"label": "保存并启用", "value": "confirm:tok"}, {"label": "存为草稿", "value": "confirm:tok:draft"},
+                          {"label": "取消", "value": "cancel:cid"}]}
+
+
+def test_a_save_skill_card_names_each_option_and_confirm_is_the_primary():
+    ask = CardAsk([SKILL_CARD])
+
+    async def go(word):
+        b, ilink = await _with_card(ask)
+        shown = ilink.sent[0][1]
+        await b.handle(_message(f"{word} {_code_of(ilink)}"))
+        await _drain(b)
+        return shown
+
+    shown = run(go("确认"))
+    code = _code_of_text(shown)
+    assert shown.endswith(f"回复「确认 {code}」保存并启用，回复「草稿 {code}」存为草稿，回复「取消 {code}」放弃（10 分钟内有效）。")
+    assert ask.calls[1][1] == "confirm:tok" and ask.calls[1][2]["display_message"] == "确认"
+    ask.calls.clear()
+    run(go("草稿"))
+    assert ask.calls[1][1] == "confirm:tok:draft" and ask.calls[1][2]["display_message"] == "草稿"
+
+
+def _code_of_text(text):
+    import re
+    return re.search(r"确认 (\d{4})", text).group(1)
+
+
+def test_draft_on_a_normal_card_is_refused_and_forwards_nothing():
+    ask = CardAsk()
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        await b.handle(_message(f"草稿 {_code_of(ilink)}"))
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    assert len(ask.calls) == 1 and ilink.sent[-1][1] == bridge.NO_DRAFT_TEXT and len(b.codes) == 1
