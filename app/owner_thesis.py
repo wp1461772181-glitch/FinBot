@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
 
-from . import thesis_metrics as metrics
+from . import owner_views, thesis_metrics as metrics
 from .agent_chat_models import OwnerView, ViewAssumption, ViewAssumptionCheck
 from .database import SessionLocal
 from .owner_views import ACTIVE, _lock, _uuid, resolve_symbol
@@ -110,6 +110,12 @@ def _clean(spec: dict) -> dict:
     if len(fields["falsifier"]) > FALSIFIER_MAX_CHARS:
         raise ThesisError("invalid_falsifier")
     return fields
+
+
+def validate(spec: dict) -> dict:
+    """The public face of ``_clean``: the normalized fields of one assumption, or ``ThesisError`` with a code.  The kernel calls it before a card
+    exists, so a configuration that cannot run is turned back to the model while it can still fix it, and nothing is written."""
+    return _clean(spec)
 
 
 def _num(value):
@@ -356,3 +362,37 @@ def latest_check(owner_hash: str, assumption_id) -> dict | None:
         row = db.scalar(select(ViewAssumptionCheck).where(ViewAssumptionCheck.owner_hash == owner_hash, ViewAssumptionCheck.assumption_id == key)
                         .order_by(ViewAssumptionCheck.created_at.desc()).limit(1))
         return serialize_check(row) if row else None
+
+
+def record_thesis(owner_hash: str, symbol: str, text: str, quote: str, assumptions: list[dict], *, carry_over: dict | None = None,
+                  source_message_id=None, conversation_id=None, turn_id=None, by=None) -> dict:
+    """The one write behind ``record_thesis``: the view, then its assumptions.
+
+    The view goes through ``owner_views.record`` exactly as ``record_view`` does.  When that says ``unchanged`` (his words say what the current
+    version already says) the assumptions are attached to that existing version, and a ``carry_over`` is refused (they are already on it).
+    The assumptions the replaced version had and the model did not carry stay ``active`` on it, which is no longer the active view, so nothing
+    checks them; ``stopped`` lists them for the answer.
+
+    Everything is validated first.  Should the assumptions still fail after the view was written (two writers racing), the error says the view
+    is recorded: ``view_recorded_<code>``.
+
+    Returns ``{status, view, replaced_view, assumptions, replaced, stopped, active}``: ``assumptions`` the new rows, ``replaced`` the old rows
+    they carry on, ``stopped`` the old active ones not carried, ``active`` every active assumption of the view in its shown order."""
+    for spec in assumptions or ():
+        _clean(spec)
+    before = active_for_symbol(owner_hash, symbol)
+    result = owner_views.record(owner_hash, symbol, text, quote, source_message_id, conversation_id, turn_id, by=by)
+    view, unchanged = result["view"], result["status"] == "unchanged"
+    carry = dict(carry_over or {})
+    try:
+        if unchanged and carry:
+            raise ThesisError("carry_over_invalid")
+        written = record(owner_hash, view["id"], assumptions, carry_over=carry)
+    except ThesisError as failure:
+        if unchanged:
+            raise
+        raise ThesisError(f"view_recorded_{failure}") from None
+    carried = {row["id"] for row in written["replaced"]}
+    stopped = [] if unchanged else [row for row in before if row["id"] not in carried]
+    return {"status": result["status"], "view": view, "replaced_view": result["replaced"], "assumptions": written["assumptions"],
+            "replaced": written["replaced"], "stopped": stopped, "active": for_view(owner_hash, view["id"])}

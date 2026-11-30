@@ -39,8 +39,24 @@ def companies(owner: str, day: date) -> list[dict]:
     from .. import owner_views
     rows = earnings_calendar.reporting_next(earnings_calendar.tracked_symbols(owner), day)
     views = owner_views.current(owner, [row["symbol"] for row in rows]) if rows else {}
-    return [{"symbol": row["symbol"], "company": earnings_calendar._company(row["symbol"]), "calendar": earnings_calendar.line(row),
-             "out": earnings_calendar.beijing_release(row), "his_view": (views.get(row["symbol"]) or {}).get("text")} for row in rows]
+    items = [{"symbol": row["symbol"], "company": earnings_calendar._company(row["symbol"]), "calendar": earnings_calendar.line(row),
+              "out": earnings_calendar.beijing_release(row), "his_view": (views.get(row["symbol"]) or {}).get("text")} for row in rows]
+    for item in items:      # the assumptions under his view, as the 「系统最新掌握」 block shows them (his words, and how each is checked)
+        view = views.get(item["symbol"])
+        lines = _assumptions(owner, view) if view else []
+        if lines:
+            item["his_assumptions"] = lines
+    return items
+
+
+def _assumptions(owner: str, view: dict) -> list[str]:
+    """The active assumptions of his view as one sentence each; a failure costs the lines, never the preparation."""
+    try:
+        from .. import owner_thesis, thesis_text
+        return [thesis_text.assumption_line(None, row) for row in owner_thesis.for_view(owner, view["id"])]
+    except Exception:
+        logger.warning("earnings prep: the assumptions could not be read", exc_info=True)
+        return []
 
 
 def fallback_text(items: list[dict]) -> str:
@@ -50,6 +66,7 @@ def fallback_text(items: list[dict]) -> str:
         lines.append(f"  {item['calendar']}")
         if item.get("his_view"):
             lines.append(f"  你的看法：{item['his_view']}")
+            lines += [f"    依据：{line}" for line in item.get("his_assumptions") or []]
     return "\n".join(lines)
 
 

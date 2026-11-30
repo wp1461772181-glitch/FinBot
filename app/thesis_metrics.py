@@ -90,3 +90,25 @@ def default_text(metric: str, comparator: str, low, high=None) -> str:
     if comparator == "between":
         return f"{name}在 {format_value(metric, low)} 至 {format_value(metric, high)} 之间"
     return f"{name}{_HOLDS[comparator]} {format_value(metric, low)}"
+
+
+def check_line(metric: str, comparator: str, low, high=None) -> str:
+    """The sentence the card (and the answer after a write in the full mode) shows for a numeric assumption: which figure code takes, and when
+    it calls the assumption broken.  Written here from the validated fields, never by the model: it is the owner's chance to check that the
+    mapping from his words to a metric is the one he meant (design 3.2, ruling 2)."""
+    name = label_of(metric)
+    if comparator == "between":
+        return f"【代码查】取公司已算好的{name}，不在 {format_value(metric, low)} 至 {format_value(metric, high)} 之间 算不成立"
+    return f"【代码查】取公司已算好的{name}，{_NEGATION[comparator]} {format_value(metric, low)} 算不成立"
+
+
+# How the model writes a threshold, per unit kind (the lookup of record_thesis lists it next to each key).
+UNIT_HINTS = {USD: "美元，$10 亿写 1000000000", RATIO: "比率，写小数：70% 写 0.70", PP: "百分点，5 个点写 5"}
+# What the catalog does not have: the model writes these as textual assumptions (a model reads the filing and quotes it).
+NOT_CHECKABLE = "分部收入、每股收益 EPS、资本开支、自由现金流、股数、订单和积压"
+
+
+def catalog_text() -> str:
+    """The catalog for the tool text: every key with its label and how its threshold is written.  Generated, so it cannot drift from ``METRICS``."""
+    lines = [f"{key}（{label}；{UNIT_HINTS[unit]}）" for key, (unit, label) in METRICS.items()]
+    return "；".join(lines)

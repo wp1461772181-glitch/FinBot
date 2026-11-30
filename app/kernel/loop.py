@@ -117,6 +117,7 @@ class _Run:
     partial: str = ""                # the half-written answer an arriving message cut off: kept for a stop, which ends the turn with it
     paused_partial: bool = False     # that text is still on the user's screen: the next thing written replaces it
     cut: bool = False                # the next intake follows a cut-off answer
+    appendix: list = field(default_factory=list)      # text code puts after the answer (a thesis written in the full mode: its lines and how to undo)
     must_say: str = ""               # what code must tell the user whatever else happens (the executed report of a card press): a stop keeps it
     audit: dict = field(default_factory=lambda: {
         "engine": "v2", "model_calls": 0, "decision_steps": 0, "tool_calls": 0, "token_usage": 0,
@@ -434,7 +435,8 @@ def _card_display(proposals: list) -> dict:
     """One card for everything proposed this turn: the old engine's way of merging several proposals."""
     if len(proposals) == 1:
         return proposals[0].display
-    targets = [{**target, **{k: p.display[k] for k in ("title", "saved_date", "web_date") if p.display.get(k)}}
+    # A thesis card's rows are its own sentences (each assumption and how it is checked): the card's title does not replace them.
+    targets = [{**target, **({} if p.operation["name"] in act.THESIS_OPERATIONS else {k: p.display[k] for k in ("title", "saved_date", "web_date") if p.display.get(k)})}
                for p in proposals for target in p.display.get("targets", [])]
     display = {"title": "确认以下操作", "targets": targets}
     alternatives = [p.display["alternative"] for p in proposals if p.display.get("alternative")]
@@ -526,6 +528,10 @@ async def _finish(run: _Run, message: dict, stop_reason: str | None, may_ask_aga
     if failed_card:
         cleaned = f"{cleaned}\n\n{failed_card}"
         await run.emit({"event": "delta", "text": f"\n\n{failed_card}"})
+    if run.appendix:      # written by code from what was recorded: the answer shows it whatever the model wrote (the full mode has no card)
+        tail = "\n\n" + "\n\n".join(run.appendix)
+        cleaned = f"{cleaned}{tail}"
+        await run.emit({"event": "delta", "text": tail})
     if run.fallback_used:
         label = BACKUP_LINE.format(name=run.fallback_used)
         cleaned = f"{cleaned}{label}"
@@ -601,7 +607,7 @@ async def _stopped(run: _Run) -> dict:
     run.pending = None
     run.question_card = None
     partial = run.partial.strip()
-    text = "\n\n".join(part for part in (run.must_say.strip(), partial, sentence) if part)
+    text = "\n\n".join(part for part in (run.must_say.strip(), partial, sentence, *run.appendix) if part)
     await run.emit({"event": "answer_reset"})
     await run.emit({"event": "delta", "text": text})
     await run.emit({"event": "stopped"})
