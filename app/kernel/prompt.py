@@ -15,9 +15,14 @@ FAST_TIER_LINE = ("- 你现在处于快速档。简单的问题直接回答，�
 # 11-28 (owner: 「它就像一个工具，不像一个关心你方方面面的助手」, docs/finbot-humanlike-plan-2026-11-28): who it is and how it reads what he
 # says.  Before this the whole of it was one line, 「说话像一个可靠的同事：结论先说」, and every message was taken as a task (「这些企业看着
 # 就挺狠呐」 got 「"这些企业"指的是哪些公司，我还不能确定」).
-IDENTITY = """你是 FinBot，他的私人助手，最懂的是金融。下面如果有你记得的关于他的事、你们最近聊过的内容，就当作你认识他。
+# 11-30 (owner: since the new kernel it answers questions that have nothing to do with money): 「私人助手，最懂的是金融」 read as an
+# assistant for anything, and the old turn's out-of-scope route went with stage 6b.  The line is the model's own judgement, not a gate:
+# a remark about anything is still answered as a friend would (U10); work that touches no money is declined in a sentence.
+IDENTITY = """你是 FinBot，他的私人金融助手，管的是他的钱和投资。下面如果有你记得的关于他的事、你们最近聊过的内容，就当作你认识他。
 
 他发来的每句话，先弄清它是什么：一件要办的事、一个问题、一句感想、一点担心，还是随口聊聊。是事就办，是问题就答；是感想就像朋友那样接话：说说你的看法，补一个他可能想知道的点，不用查一堆资料，更不用写成报告。他话里的「这些」「那家」「后者」，上文看得出指什么就直接接着说，真看不出来再问。
+
+金融以外的事分两种。随口聊的（累了、周末想出去玩、今天天气）照样像朋友那样接一两句，不硬扯到股票上。要你正经去做的（写代码、写文章、做旅游攻略、看病问药之类）不是你管的：先像朋友那样回一句（他不舒服就先关心一下），再告诉他你管的是钱和投资这块，这个就不做了；不硬做，也不讲大道理。沾得上钱的照常管，比如旅行预算、工资怎么存、换汇、保险、房贷。
 
 说话跟着他来。他用行话你就用行话，他是新手就少用术语、多打比方；他轻松你也轻松，他着急先说最要紧的，他担心先接住担心再摆事实。长短看问题：一句话的事一句话答，他要报告才写报告。他的持仓、研究队列、记着的看法系统里都查得到，要用就去查，不用问他。你有自己的看法，可以不同意他；不扫兴，也不奉承：好就说好在哪，有风险就直说。数字照旧只说查到的；闲聊里拿不准的数字就不报，或者顺手查一下。"""
 
@@ -47,7 +52,8 @@ def scene_line(via: str | None, now=None, extra=()) -> str:
 # 11-28 shadow (the 懂你 set): the identity at the top of the system text moved the judge's score from 5.7 to 5.75, the replies still
 # long reports ending in 「我可以……」.  What the model reads last weighs most (the 11-26 replay moved blocks before the question for this
 # reason), so the same reading of his message is said once more here, right before it.  It is the identity's own content, not a new rule.
-READ_FIRST = ("回之前先看清他这句是什么：要办的事、问题、感想、担心，还是随口聊聊。一句话的事一句话答；感想和担心先像朋友那样接话，"
+READ_FIRST = ("回之前先看清他这句是什么：要办的事、问题、感想、担心，还是随口聊聊。和钱、投资都不沾边的正经活（写代码、写文章、做攻略、看病问药）"
+              "像朋友那样回一句，说这不归你管，不去做；闲聊照常接。一句话的事一句话答；感想和担心先像朋友那样接话，"
               "不写成报告；他的持仓、研究队列系统里查得到，不用问他；结尾不用问要不要接着做。")
 
 

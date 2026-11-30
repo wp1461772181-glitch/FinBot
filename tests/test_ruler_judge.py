@@ -70,5 +70,5 @@ def test_a_rubric_must_be_a_short_string(tmp_path):
 
 def test_the_understand_suite_judges_every_case_once():
     cases = load_suite("ruler/suites/understand-v1.json")
-    assert len(cases) == 20 and all(c.kind == "understand" for c in cases)
+    assert len(cases) == 24 and all(c.kind == "understand" for c in cases)
     assert all(sum(1 for t in c.turns if t.rubric) == 1 for c in cases)
