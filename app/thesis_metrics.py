@@ -6,7 +6,7 @@ Unit kinds (the unit of ``threshold_low/high`` and of the stored value):
 ``usd``    US dollars, a flow (single quarter) or an instant fact;
 ``ratio``  a decimal, 0.70 for 70% (margins and growth rates);
 ``pp``     percentage points, 5 means 5 points (the two gross_margin_change keys, which the facts store already multiplied by 100).
-WP3 extends this module with the lookup and the comparison; the formatter below is shared so the card, the falsifier text and the reason line
+The lookup and the comparison are in ``thesis_numeric``; the formatter below is shared so the card, the falsifier text and the reason line
 write a number the same way.
 """
 from __future__ import annotations
@@ -60,20 +60,45 @@ def _plain(number: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def format_value(metric: str, value) -> str:
-    """A figure of ``metric`` as the owner reads it: ratio 0.682 -> '68.2%', pp 5 -> '5 个百分点', usd 1.23e9 -> '$12.3 亿' (≥1e8, else 万 or plain)."""
+def _places(count: int) -> Decimal:
+    return Decimal(1).scaleb(-count)
+
+
+def _fmt(metric: str, value, extra: int = 0) -> str:
+    """``format_value`` with ``extra`` more decimals (0 is the everyday text).  A rounded zero is written without a sign ('0%', never '-0%')."""
     number = Decimal(str(value))
     unit = unit_of(metric)
     if unit == RATIO:
-        return f"{_plain((number * 100).quantize(Decimal('0.01')))}%"
+        return f"{_plain((number * 100).quantize(_places(2 + extra)) + 0)}%"
     if unit == PP:
-        return f"{_plain(number.quantize(Decimal('0.01')))} 个百分点"
+        return f"{_plain(number.quantize(_places(2 + extra)) + 0)} 个百分点"
     sign, size = ("-" if number < 0 else ""), abs(number)
     if size >= Decimal("1e8"):
-        return f"{sign}${_plain((size / Decimal('1e8')).quantize(Decimal('0.1')))} 亿"
+        return f"{sign}${_plain((size / Decimal('1e8')).quantize(_places(1 + extra)))} 亿"
     if size >= Decimal("1e4"):
-        return f"{sign}${_plain((size / Decimal('1e4')).quantize(Decimal('0.1')))} 万"
-    return f"{sign}${_plain(size.quantize(Decimal('0.01')))}"
+        return f"{sign}${_plain((size / Decimal('1e4')).quantize(_places(1 + extra)))} 万"
+    return f"{sign}${_plain(size.quantize(_places(2 + extra)))}"
+
+
+def format_value(metric: str, value) -> str:
+    """A figure of ``metric`` as the owner reads it: ratio 0.682 -> '68.2%', pp 5 -> '5 个百分点', usd 1.23e9 -> '$12.3 亿' (≥1e8, else 万 or plain)."""
+    return _fmt(metric, value)
+
+
+MAX_EXTRA_DIGITS = 14
+
+
+def format_against(metric: str, value, thresholds) -> tuple[str, list[str]]:
+    """``(value text, threshold texts)`` for a comparison line.  The everyday text rounds (0.69996 and 0.70 are both '70%'), which would make a
+    line read '70%，低于 70%'; so whenever the value differs from a threshold but both would be written the same, every figure of the line is
+    written with one more decimal, until they differ.  Only the writing changes: the comparison itself is done on the exact Decimals elsewhere."""
+    exact = Decimal(str(value))
+    wanted = [Decimal(str(t)) for t in thresholds]
+    for extra in range(MAX_EXTRA_DIGITS + 1):
+        shown, marks = _fmt(metric, exact, extra), [_fmt(metric, t, extra) for t in wanted]
+        if all(text != shown or t == exact for text, t in zip(marks, wanted)):
+            return shown, marks
+    return shown, marks
 
 
 def default_falsifier(metric: str, comparator: str, low, high=None) -> str:
