@@ -43,7 +43,7 @@ REASON_MAX = 240
 FLAG_UNAUDITED = "basis_unaudited"
 FLAG_CAUTION = "caution_mark"
 FLAG_OTHER_FILING = "from_other_filing"
-_QUOTE_MAX = 170       # how much of a stored reason an ``unknown`` line quotes, so the whole line stays inside REASON_MAX
+_QUOTE_MAX = 160       # how much of a stored reason an ``unknown`` line quotes, so the whole line stays inside REASON_MAX
 _COVERED_FORMS = cf.PERIODIC_FORMS + ("8-K",)
 _INSTANT = ("total_assets", "cash_and_equivalents", "total_liabilities", "stockholders_equity")
 
@@ -95,6 +95,18 @@ def _anchor(db, symbol: str, accession: str):
         CompanyFact.accession_number == accession).order_by(CompanyFact.period_end.desc())).first()
 
 
+def _held_by_later_periodic(db, symbol: str, row, holder) -> bool:
+    """True only for a real restatement: the revenue row of this filing's quarter carries the accession of a PERIODIC filing filed strictly
+    later than ``row``.  A press-release row, a periodic filing filed earlier (or the same day), or an accession the inventory does not know
+    is stale facts, not a restatement."""
+    accession, basis = holder
+    if basis == PRESS_RELEASE_BASIS:
+        return False
+    other = _filing_row(db, symbol, accession)
+    return other is not None and other.form in cf.PERIODIC_FORMS and other.filed_at is not None and row.filed_at is not None \
+        and other.filed_at > row.filed_at
+
+
 def _resolve(db, symbol: str, accession: str) -> dict:
     """What is known about one filing: ``{"state": "pending"|"superseded"|"ready", ...}`` plus the inventory row's fields and, when ready, the anchor."""
     row = _filing_row(db, symbol, accession)
@@ -116,17 +128,28 @@ def _resolve(db, symbol: str, accession: str) -> dict:
     if anchor is None and row.form == "8-K" and _dropped_release(db, symbol, filing, rows):
         return {**info, "state": "superseded"}
     if anchor is None:
-        taken = db.scalars(select(CompanyFact.id).where(CompanyFact.symbol == symbol, CompanyFact.metric == "revenue", CompanyFact.span == "quarter",
-                                                         CompanyFact.period_end == end)).first()
-        # A newer periodic report repeated (restated) this filing's quarter and took the row's accession: the figure exists, but not as this filing's.
-        return {**info, "state": "pending", "why": "facts_not_ready" if taken is None else "period_taken_by_later_filing"}
+        holder = db.execute(select(CompanyFact.accession_number, CompanyFact.basis).where(
+            CompanyFact.symbol == symbol, CompanyFact.metric == "revenue", CompanyFact.span == "quarter", CompanyFact.period_end == end)).first()
+        if holder is not None and _held_by_later_periodic(db, symbol, row, holder):
+            # A newer periodic report restated this filing's quarter and took the row's accession: the figure exists, but not as this filing's.
+            return {**info, "state": "pending", "why": "period_taken_by_later_filing"}
+        # No row yet, or the row is held by an earlier filing or a press-release row: the facts are stale (this filing's figures are stored, the
+        # rebuild has not run or failed), which a later ``company_facts.refresh`` fixes.
+        return {**info, "state": "pending", "why": "facts_not_ready"}
     return {**info, "state": "pending", "why": "current_quarter_missing"}
 
 
 def filing_status(symbol: str, accession_number: str, *, db=None) -> dict:
     """For the scan (WP5): is this filing's quarter in ``company_facts`` yet, and what is the filing?
-    ``{known, form, filed_at, source_url, state, why}`` with ``state`` in ``ready`` / ``pending`` / ``superseded`` (``why`` is a code on pending:
-    filing_unknown, form_not_covered, not_fetched, no_figures, facts_not_ready, period_taken_by_later_filing, current_quarter_missing).  Read only."""
+    ``{known, form, filed_at, source_url, state, why}`` with ``state`` in ``ready`` / ``pending`` / ``superseded`` (``why`` is a code on pending).
+    Which ``why`` codes WP5 may retry and which are settled (waiting does not change them):
+    * retryable: ``filing_unknown`` (the inventory has not listed it yet), ``not_fetched`` (content not downloaded yet), ``facts_not_ready``
+      (this filing's figures are stored but ``company_facts`` still holds that quarter from an earlier filing or a press release, or has no
+      row yet: ``company_facts.refresh`` has not rebuilt, or failed);
+    * permanent: ``form_not_covered`` (not a 10-Q/10-K/8-K), ``no_figures`` (fetched, nothing readable in it), ``period_taken_by_later_filing``
+      (a periodic report filed later restated this quarter and owns its row for good), ``current_quarter_missing`` (the filing's own quarter has
+      no revenue row although its comparatives do; only a re-fetch of the filing changes that).
+    Read only."""
     symbol = (symbol or "").strip().upper()
     session = db or SessionLocal()
     try:
@@ -211,6 +234,22 @@ def _done(verdict: str, anchor, reason: str, evidence: dict | None, flags: list[
             "evidence": evidence or {}, "reason": _cut(reason), "flags": flags}
 
 
+def _unreadable(anchor, metric, comparator, low, high, label: str, filing_row) -> dict:
+    """``unknown`` for an assumption the code cannot read (or cannot compare): never ``broken``.  Says which quarter was meant like every other line."""
+    name = _name(metric, metric in _INSTANT) if isinstance(metric, str) and metric in metrics.METRICS else "本季"
+    reason = f"判断不了：{name}{_where(filing_row.form, None, label)}——这条依据的指标、比较方式或阈值读不出来，代码没法核（请到依据里重新确认）"
+    evidence = {"metric": metric if isinstance(metric, str) else None, "comparator": comparator if isinstance(comparator, str) else None,
+                "threshold_low": _plain(low) if low is not None else None, "threshold_high": _plain(high) if high is not None else None,
+                "period_end": anchor.period_end.isoformat(), "fiscal_label": label, "form": filing_row.form,
+                "accession_number": filing_row.accession_number}
+    return _done("unknown", anchor, reason, evidence, ["assumption_unreadable"], {"form": filing_row.form, "filed_at": filing_row.filed_at})
+
+
+def _parents(db, ratio) -> list:
+    ids = [UUID(str(p)) for p in ratio.parents or [] if _is_uuid(p)]
+    return list(db.scalars(select(CompanyFact).where(CompanyFact.id.in_(ids)))) if ids else []
+
+
 def _marked(db, anchor, source, kind: str) -> str | None:
     """The caution sentence a stored figure carries (``company_facts.is_mark``): on the figure itself, or for a ratio on its revenue and its parents."""
     candidates = [source] if kind == "company_facts" else [anchor]
@@ -259,7 +298,7 @@ def _check_ready(db, symbol: str, assumption: dict, accession: str, found: dict)
         and (comparator == "between" or high is None)
     flags: list[str] = []
     if not readable:
-        return _done("unknown", anchor, "判断不了：这条依据的指标、比较方式或阈值读不出来，代码没法核（请到依据里重新确认）", None, ["assumption_unreadable"], filing)
+        return _unreadable(anchor, metric, comparator, low, high, label, filing_row)
     instant = metric in _INSTANT
     # Read the stored row (never a float, never recomputed).
     if unit == metrics.USD:
@@ -284,7 +323,20 @@ def _check_ready(db, symbol: str, assumption: dict, accession: str, found: dict)
     basis = source.basis
     if basis == PRESS_RELEASE_BASIS:
         flags.append(FLAG_UNAUDITED)
-    if accession_of != accession:
+    others: list[tuple[str, str | None]] = []          # (accession, form) of the filings the figure really comes from, when not the checked one
+    if kind == "company_facts":
+        if accession_of != accession:
+            others.append((accession_of, form))
+    else:
+        # A ratio is anchored on this filing, but it was built from parent facts that a later filing may have restated.  Only the parents of the
+        # checked quarter itself count: the base of a qoq/yoy ratio (the earlier quarter) belongs to an earlier filing by nature.
+        for parent in _parents(db, source):
+            if parent.period_end == anchor.period_end and parent.accession_number != accession and (parent.accession_number, parent.form) not in others:
+                others.append((parent.accession_number, parent.form))
+        others.sort(reverse=True)           # deterministic: the newest accession number first
+        if others:
+            accession_of, form = others[0]
+    if others:
         flags.append(FLAG_OTHER_FILING)
     mark = _marked(db, anchor, source, kind)
     if mark:
@@ -292,6 +344,9 @@ def _check_ready(db, symbol: str, assumption: dict, accession: str, found: dict)
     evidence = _evidence(metric, anchor, source, kind, source.value, source.status, comparator, low, high, url, basis, form, accession_of)
     if mark:
         evidence["caution"] = mark
+    if others:
+        evidence["checked_accession"] = accession
+        evidence["source_accessions"] = [{"accession_number": a, "form": f} for a, f in others]
     bracket = _where(form, basis, label)
     if source.status != "ok" or source.value is None:
         stored = source.reason
@@ -300,11 +355,13 @@ def _check_ready(db, symbol: str, assumption: dict, accession: str, found: dict)
                               if f.status == "check_failed" and f.reason]
             if parent_reasons:
                 stored = f"{stored}；{parent_reasons[0]}"
-        return _done("unknown", anchor, f"判断不了：{name}{bracket}库里没有可用的数——{_quote(stored or source.status)}", evidence, flags, filing)
+        return _done("unknown", anchor, f"判断不了：{name}{bracket}库里没有可用的数——库里记的原因：{_quote(stored or source.status)}", evidence, flags, filing)
     if unit == metrics.USD and (source.unit or "").upper() != "USD":
         return _done("unknown", anchor, f"判断不了：{name}{bracket}这份申报不是以美元计（{source.unit or '单位未知'}），不和美元阈值比", evidence, flags, filing)
     value = Decimal(source.value)
     ok = holds(comparator, value, low, high)
+    if ok is None:          # a comparison the code could not make is never a failed one
+        return _unreadable(anchor, metric, comparator, low, high, label, filing_row)
     shown, ends = metrics.format_against(metric, value, [low] if comparator != "between" else [low, high])
     if comparator == "between":
         phrase = f"在 {ends[0]} 至 {ends[1]} 之间" if ok else f"不在 {ends[0]} 至 {ends[1]} 之间"

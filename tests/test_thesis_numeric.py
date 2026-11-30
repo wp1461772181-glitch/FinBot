@@ -235,6 +235,28 @@ def test_the_writing_rule_extends_digits_for_usd_pp_and_between():
     assert metrics.format_value("gross_margin", "0.682") == "68.2%" and metrics.format_value("revenue", 1.23e9) == "$12.3 亿"
 
 
+def test_one_line_writes_its_dollar_figures_on_one_scale():
+    # Across the 万/亿 boundary the two figures used to be written on different scales ('$10000 万' against '$1 亿').
+    assert metrics.format_against("revenue", Decimal("99999600"), [Decimal("100000000")]) == ("$0.999996 亿", ["$1 亿"])
+    assert metrics.format_against("revenue", Decimal("100000400"), [Decimal("100000000")]) == ("$1.000004 亿", ["$1 亿"])
+    # Across the plain-dollar/万 boundary.
+    assert metrics.format_against("revenue", Decimal("9999.6"), [Decimal("10000")]) == ("$0.99996 万", ["$1 万"])
+    # Between: both ends and the value share the larger scale.
+    assert metrics.format_against("revenue", Decimal("99999600"), [Decimal("50000000"), Decimal("100000000")]) == ("$0.999996 亿", ["$0.5 亿", "$1 亿"])
+    # Figures far apart keep their own scales (nothing to confuse, and '$0 亿' would be wrong), and a single number is written as before.
+    assert metrics.format_against("revenue", Decimal("50"), [Decimal("100000000")]) == ("$50", ["$1 亿"])
+    assert metrics.format_against("revenue", Decimal("100000"), [Decimal("1000000")]) == ("$10 万", ["$100 万"])
+    assert metrics.format_value("revenue", Decimal("99999600")) == "$10000 万" and metrics.format_value("revenue", 1.23e9) == "$12.3 亿"
+
+
+def test_a_dollar_value_just_under_the_next_scale_is_not_written_on_a_different_scale(world):
+    symbol = world([{"form": "10-Q", "filed": date(2026, 8, 1), "figures": [flow("revenue", [p(Q3_START, Q3_END, 99_999_600, 2026, "Q3")])]}])
+    result = run(symbol, accession(symbol, "10-Q"), "revenue", "gte", "100000000")
+    assert result["verdict"] == "broken" and result["reason"] == "不成立：本季营收 $0.999996 亿（FY2026 Q3，10-Q），低于 $1 亿"
+    small = world([{"form": "10-Q", "filed": date(2026, 8, 1), "figures": [flow("revenue", [p(Q3_START, Q3_END, 9_999, 2026, "Q3")])]}])      # dollars are stored whole
+    assert run(small, accession(small, "10-Q"), "revenue", "gte", "10000")["reason"] == "不成立：本季营收 $0.9999 万（FY2026 Q3，10-Q），低于 $1 万"
+
+
 def test_a_rounding_case_for_usd_through_the_check(world):
     symbol = world([{"form": "10-Q", "filed": date(2026, 8, 1), "figures": [flow("revenue", [p(Q3_START, Q3_END, 1_229_999_999, 2026, "Q3")])]}])
     result = run(symbol, accession(symbol, "10-Q"), "revenue", "gte", "1230000000")
@@ -254,6 +276,7 @@ def test_not_meaningful_growth_is_unknown_and_quotes_the_stored_reason(world):
     result = run(symbol, acc, "net_income_yoy", "gte", "0.1")
     assert result["verdict"] == "unknown" and stored.reason in result["reason"] and "no percentage on a zero or negative base" in result["reason"]
     assert result["reason"].startswith("判断不了：本季净利润同比增速（FY2026 Q3，10-Q）") and result["evidence"]["stored_status"] == "not_meaningful"
+    assert f"库里记的原因：{stored.reason}" in result["reason"]          # the raw English note is introduced as the system's own, verbatim
     assert result["evidence"]["value"] is None
 
 
@@ -264,6 +287,7 @@ def test_check_failed_figures_are_unknown_with_the_stored_reason(world):
     assert gross["verdict"] == "unknown" and "the three disagree" in gross["reason"] and gross["evidence"]["stored_status"] == "check_failed"
     margin = run(symbol, acc, "gross_margin", "gte", "0.5")
     assert margin["verdict"] == "unknown" and "check_failed" in margin["reason"] and "the three disagree" in margin["reason"]
+    assert "库里记的原因：" in gross["reason"] and "库里记的原因：" in margin["reason"]
     assert run(symbol, acc, "revenue", "gte", "1")["verdict"] == "unknown"             # the revenue row itself is marked too
     assert run(symbol, acc, "gross_margin", "lt", "0.99")["verdict"] == "unknown"      # whatever the comparison would say
 
@@ -301,6 +325,19 @@ def test_an_assumption_the_code_cannot_read_is_unknown_not_broken(aapl):
                 {"metric": "revenue", "comparator": "between", "threshold_low": "5", "threshold_high": "1"}, {}):
         result = numeric.check(symbol, bad, acc)
         assert result["state"] == "done" and result["verdict"] == "unknown" and "assumption_unreadable" in result["flags"], bad
+        assert "本季" in result["reason"] and "FY2026 Q3" in result["reason"] and result["reason"].startswith("判断不了："), result["reason"]
+        json.dumps(result["evidence"])
+        assert result["evidence"]["period_end"] == Q3_END and result["evidence"]["fiscal_label"] == "FY2026 Q3" and result["evidence"]["accession_number"] == acc
+    named = numeric.check(symbol, {"metric": "revenue", "comparator": "near", "threshold_low": "1"}, acc)
+    assert named["reason"].startswith("判断不了：本季营收（FY2026 Q3，10-Q）——")
+
+
+def test_a_comparison_the_code_cannot_make_is_unknown_never_broken(aapl, monkeypatch):
+    symbol, acc = aapl
+    monkeypatch.setattr(numeric, "holds", lambda *args: None)
+    result = numeric.check(symbol, {"metric": "revenue", "comparator": "gte", "threshold_low": "1"}, acc)
+    assert result["state"] == "done" and result["verdict"] == "unknown" and result["flags"] == ["assumption_unreadable"]
+    assert "本季" in result["reason"] and "FY2026 Q3" in result["reason"] and result["evidence"]["accession_number"] == acc
 
 
 def test_a_caution_mark_is_a_flag_and_leaves_the_reason_alone(world):
@@ -345,6 +382,42 @@ def test_a_quarter_a_newer_report_took_over_is_pending_with_its_own_code(world):
     assert result == {"state": "pending", "why": "period_taken_by_later_filing"}
 
 
+def _stale_rows(symbol, accession_number, holder_accession, basis=None):
+    """Hand the revenue-bearing rows of one filing to another accession: the facts as they stand before ``company_facts.refresh`` catches up."""
+    with SessionLocal() as db:
+        values = {"accession_number": holder_accession}
+        if basis:
+            values["basis"] = basis
+        db.execute(update(CompanyFact).where(CompanyFact.symbol == symbol, CompanyFact.accession_number == accession_number).values(**values))
+        db.commit()
+
+
+def test_a_quarter_still_held_by_an_earlier_filing_is_facts_not_ready_and_retryable(world):
+    symbol = world([{"form": "10-Q", "filed": date(2026, 5, 2), "figures": q2_10q()}, {"form": "10-Q", "filed": date(2026, 8, 1), "figures": q3_10q()}])
+    earlier, acc = accession(symbol, "10-Q", date(2026, 5, 2)), accession(symbol, "10-Q", date(2026, 8, 1))
+    _stale_rows(symbol, acc, earlier)           # the Q3 filing's content is stored, but the rebuild has not given its accession to the rows yet
+    assumption = {"metric": "revenue", "comparator": "gte", "threshold_low": "1"}
+    assert numeric.check(symbol, assumption, acc) == {"state": "pending", "why": "facts_not_ready"}
+    status = numeric.filing_status(symbol, acc)
+    assert status["state"] == "pending" and status["why"] == "facts_not_ready"
+    cf.refresh(symbol)                           # the rebuild runs: the same call is now ready
+    assert numeric.check(symbol, assumption, acc)["state"] == "done"
+
+
+def test_a_quarter_still_held_by_a_press_release_row_is_facts_not_ready(world):
+    symbol = world([{"form": "8-K", "filed": date(2026, 7, 20), "figures": [press("revenue", Q3_END, 100_000, 3, 2026, "Q3")]},
+                    {"form": "10-Q", "filed": date(2026, 8, 1), "figures": q3_10q()}])
+    acc = accession(symbol, "10-Q")
+    _stale_rows(symbol, acc, accession(symbol, "8-K"), basis="press_release_unaudited")
+    assert numeric.check(symbol, {"metric": "revenue", "comparator": "gte", "threshold_low": "1"}, acc) == {"state": "pending", "why": "facts_not_ready"}
+
+
+def test_filing_status_documents_which_pending_codes_are_retryable():
+    doc = numeric.filing_status.__doc__
+    for code in ("facts_not_ready", "period_taken_by_later_filing", "retryable", "permanent"):
+        assert code in doc
+
+
 def tenk_world(world):
     tenq = q3_10q()
     tenk = [flow("revenue", [p("2025-09-28", "2026-09-26", 478_834, 2026, "FY"), p("2024-09-29", "2025-09-27", 416_161, 2026, "FY")]),
@@ -376,6 +449,44 @@ def test_a_10k_without_a_derivable_fourth_quarter_is_pending(world):
     tenk = [flow("revenue", [p("2025-09-28", "2026-09-26", 478_834, 2026, "FY")])]
     symbol = world([{"form": "10-K", "filed": date(2026, 11, 3), "figures": tenk}])
     assert numeric.check(symbol, {"metric": "revenue", "comparator": "gte", "threshold_low": "1"}, accession(symbol, "10-K"))["state"] == "pending"
+
+
+def _later_10q(world, symbol):
+    """The next 10-Q (FY2027 Q1) restates the year-end balance sheet the 10-K reported, so the instant row now carries the 10-Q's accession."""
+    figs = [flow("revenue", [p("2026-09-27", "2026-12-26", 110_000, 2027, "Q1")]), flow("total_assets", [p(None, "2026-12-26", 540_000, 2027, "Q1"), p(None, "2026-09-26", 525_000, 2027, "Q1")])]
+    world([{"form": "10-Q", "filed": date(2027, 2, 5), "figures": figs}], symbol=symbol, refresh=False)
+    cf.refresh(symbol)
+    return accession(symbol, "10-Q", date(2027, 2, 5))
+
+
+def test_a_fact_restated_by_a_later_filing_is_flagged_and_names_that_filing(world):
+    symbol = tenk_world(world)
+    acc = accession(symbol, "10-K")
+    before = run(symbol, acc, "total_assets", "gte", "1")
+    assert before["flags"] == [] and "checked_accession" not in before["evidence"]
+    later = _later_10q(world, symbol)
+    result = run(symbol, acc, "total_assets", "gte", "520000")
+    assert result["verdict"] == "holds" and numeric.FLAG_OTHER_FILING in result["flags"]           # the stored figure for that date is the 10-Q's 525000
+    assert result["evidence"]["value"] == "525000" and result["evidence"]["accession_number"] == later and result["evidence"]["form"] == "10-Q"
+    assert result["evidence"]["checked_accession"] == acc and result["evidence"]["source_accessions"] == [{"accession_number": later, "form": "10-Q"}]
+    assert "（FY2026 Q4，10-Q）" in result["reason"] and "10-K" not in result["reason"]
+
+
+def test_a_ratio_built_from_a_fact_another_filing_took_is_flagged_too(world):
+    symbol = tenk_world(world)
+    acc = accession(symbol, "10-K")
+    later = _later_10q(world, symbol)
+    clean = run(symbol, acc, "gross_margin", "gte", "0.4")
+    assert numeric.FLAG_OTHER_FILING not in clean["flags"] and clean["evidence"]["accession_number"] == acc
+    with SessionLocal() as db:       # a later report took the Q4 gross profit (the revenue row, the anchor, stays the 10-K's)
+        db.execute(update(CompanyFact).where(CompanyFact.symbol == symbol, CompanyFact.metric == "gross_profit", CompanyFact.span == "quarter",
+                                             CompanyFact.period_end == date(2026, 9, 26)).values(accession_number=later, form="10-Q"))
+        db.commit()
+    result = run(symbol, acc, "gross_margin", "gte", "0.4")
+    assert numeric.FLAG_OTHER_FILING in result["flags"] and result["verdict"] == clean["verdict"] and result["evidence"]["value"] == clean["evidence"]["value"]
+    assert result["evidence"]["accession_number"] == later and result["evidence"]["form"] == "10-Q" and result["evidence"]["checked_accession"] == acc
+    assert result["evidence"]["source_accessions"] == [{"accession_number": later, "form": "10-Q"}]
+    assert "（FY2026 Q4，10-Q）" in result["reason"]
 
 
 # --- press releases ----------------------------------------------------------------------------------------------
