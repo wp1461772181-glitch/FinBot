@@ -36,7 +36,8 @@ GOLDEN = {
     # 11-29 unblock: calculate computes with an unverified input (and takes one with no origin); query_sec_filings reads on by offset or chapter.
     # 11-29 files, step 1: read_attachment joins the owner's reads; step 2: make_file.
     # 11-29 P0: act loses go_ahead (his words in a chat never lift a turn to the full mode; the mode is his setting).
-    "owner": ("82bb6da487dac4fd9e75426bd09c7c6435b1aa4e3463844421309554c0379388",
+    # 11-30 thesis tracking WP2: act gains record_thesis and update_assumptions in tier 2 (the system text is unchanged: the sentence about carrying old assumptions sits with the operation).
+    "owner": ("003c3f305dee9827bb03dc84a3a5c890c18b4df0d64e2fba976eed246bde0451",
                "cee0b22d138ed97f0680e52d29f17ce303dcc12811b603f90260c31635561264"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.

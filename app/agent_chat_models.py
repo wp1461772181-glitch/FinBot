@@ -595,6 +595,61 @@ class ViewReview(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ViewAssumption(Base):
+    """One assumption (依据) under one version of the owner's view (``app/owner_thesis.py``).  It hangs on the version, so a superseded view keeps
+    its own assumptions and the history stays whole.  A ``numeric`` one is checked by code from ``metric/comparator/threshold`` (thresholds in the
+    metric's own unit: ratios as decimals, 0.70 not 70); a ``textual`` one is read by the model.  Changing one marks it ``replaced`` and points
+    ``replaced_by`` at the new row.  No foreign keys, as with ``view_reviews``: ``owner_views.delete_version`` removes the rows of its version."""
+    __tablename__ = "view_assumptions"
+    __table_args__ = (Index("ix_view_assumptions_owner_view", "owner_hash", "view_id"),
+                      Index("ix_view_assumptions_owner_symbol_status", "owner_hash", "symbol", "status"))
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    view_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    symbol: Mapped[str] = mapped_column(String(12), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    text: Mapped[str] = mapped_column(String(120), nullable=False)
+    falsifier: Mapped[str] = mapped_column(String(200), nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)                              # numeric | textual
+    metric: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    comparator: Mapped[str | None] = mapped_column(String(8), nullable=True)                   # gt | gte | lt | lte | between
+    threshold_low: Mapped[Decimal | None] = mapped_column(Numeric(24, 8), nullable=True)
+    threshold_high: Mapped[Decimal | None] = mapped_column(Numeric(24, 8), nullable=True)
+    period_basis: Mapped[str] = mapped_column(String(10), nullable=False, default="quarter")
+    origin: Mapped[str] = mapped_column(String(20), nullable=False, default="split_by_model")  # split_by_model | typed
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="active")          # active | withdrawn | replaced
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ViewAssumptionCheck(Base):
+    """One check of one assumption against one filing.  The unique ``(assumption_id, accession_number)`` is the dedup key: a filing is checked
+    against an assumption once, however often the scan reruns.  An assumption's current state is its newest check's ``verdict``; nothing
+    aggregated is stored.  ``flags`` only annotate; they never change ``reason``."""
+    __tablename__ = "view_assumption_checks"
+    __table_args__ = (UniqueConstraint("assumption_id", "accession_number", name="uq_view_assumption_check_accession"),
+                      Index("ix_view_assumption_checks_assumption", "assumption_id", sql_text("created_at DESC")),
+                      Index("ix_view_assumption_checks_owner_view", "owner_hash", "view_id"))
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    assumption_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    view_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    symbol: Mapped[str] = mapped_column(String(12), nullable=False)
+    accession_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    form: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    filed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
+    verdict: Mapped[str] = mapped_column(String(10), nullable=False)                           # holds | broken | unknown
+    judged_by: Mapped[str] = mapped_column(String(8), nullable=False)                          # code | model
+    evidence: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    reason: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    flags: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    model: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class MemoryJob(Base):
     """The calendar of the memory jobs (app/memory_schedule.py): one row per (job, owner) with when it last ran and who holds it now.
     ``claimed_at``/``claimed_by`` are the lock two workers race for; a claim older than 30 minutes is dead (a restart cut it off)."""
