@@ -50,6 +50,8 @@ WRITE_ARGUMENTS={
  'manage_skill':{'action':'disable','skill_id':'11111111-1111-4111-8111-111111111111'},
  'set_default_model':{'name':'alpha'},'set_model_role':{'role':'judge'},'set_channel_prefs':{'mode':'all','channels':['telegram']},'apply_role_template':{'template':'定投'},'undo_role_template':{},
  'record_view':{'symbol':'NVDA','text':'估值太高','quote':'我觉得估值太高'},'drop_view':{'symbol':'NVDA'},
+ 'record_thesis':{'symbol':'NVDA','text':'估值太高','quote':'我觉得估值太高','assumptions':[{'text':'毛利率守在 70% 以上','kind':'numeric','metric':'gross_margin','comparator':'gte','threshold_low':0.7}]},
+ 'update_assumptions':{'symbol':'NVDA','changes':[{'op':'withdraw','number':1}]},
  'rate_alert':{'verdict':'not_useful','symbol':'INTC','quote':'刚才英特尔那条没用'},
  'rate_answer':{'verdict':'bad','reason':'数据太旧了'},
  'report_missed':{'what':'英伟达 11-17 跌了 6% 没提醒我','symbol':'NVDA'},

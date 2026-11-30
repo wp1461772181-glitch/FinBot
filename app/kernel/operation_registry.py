@@ -168,7 +168,9 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
 # ``record_view`` and ``drop_view`` have the memory page's two view writes since 4e.  ``report_missed`` (11-28) has no page: 「这事怎么没告诉我」
 # is said in a conversation, and the rows are read by ``scripts.missed_reports``.
 # ``follow_up`` (11-28) is its own promise, made in a conversation: the page only lists and cancels them.
-KERNEL_ONLY_OPERATIONS: frozenset[str] = frozenset({"report_missed", "follow_up"})
+# ``record_thesis`` and ``update_assumptions`` (thesis tracking, WP2) are said in a conversation first; the page's routes
+# (``/agent-chat/views/.../assumptions``, WP6) will replace this entry with real rows.
+KERNEL_ONLY_OPERATIONS: frozenset[str] = frozenset({"report_missed", "follow_up", "record_thesis", "update_assumptions"})
 
 
 def operations_of(entry: dict) -> tuple[str, ...]:

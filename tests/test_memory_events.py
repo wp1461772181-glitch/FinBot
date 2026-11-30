@@ -13,7 +13,7 @@ from sqlalchemy import select, text as text_sql
 
 import app
 from app import agent_profile as profile, memory_events, memory_settle as settle, owner_views
-from app.agent_chat_models import AgentBot, AgentProfileItem, MemoryEvent, OwnerView, ViewReview
+from app.agent_chat_models import AgentBot, AgentProfileItem, MemoryEvent, OwnerView, ViewAssumption, ViewAssumptionCheck, ViewReview
 from app.agent_chat_store import owner_hash
 from app.database import Base, SessionLocal, engine
 
@@ -27,7 +27,7 @@ CHAT = memory_events.chat(CID, TID, MID)
 
 @pytest.fixture(autouse=True)
 def world(disposable_database):
-    Base.metadata.create_all(engine, tables=[AgentProfileItem.__table__, AgentBot.__table__, OwnerView.__table__, ViewReview.__table__,
+    Base.metadata.create_all(engine, tables=[AgentProfileItem.__table__, AgentBot.__table__, OwnerView.__table__, ViewReview.__table__, ViewAssumption.__table__, ViewAssumptionCheck.__table__,
                                              MemoryEvent.__table__])
     profile.ensure_bot_column()
     profile.ensure_review_columns()
