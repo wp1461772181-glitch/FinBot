@@ -595,16 +595,16 @@ async def _record_thesis(run, args: dict, operation: dict) -> dict:
     stopped = [row for row in active if row["id"] not in carry.values()] if not unchanged else []
     queue_line = thesis_text.queue_line("added" if queue == "add" else queue)
     if unchanged:
-        replaced = "你的看法和现在记着的一样，这几条依据加到它上面。"
+        replaced = ["你的看法和现在记着的一样，这几条依据加到它上面。"]
     elif old:
-        replaced = (f"取代你之前的看法「{old['text']}」（旧的留在历史里）。" + thesis_text.carried_line(carried, 12) + thesis_text.stopped_line(stopped, 12))
+        replaced = [f"取代你之前的看法「{old['text']}」（旧的留在历史里）。", thesis_text.carried_line(carried, 12), thesis_text.stopped_line(stopped, 12)]
     else:
-        replaced = ""
-    notes = [queue_line, replaced, "这是你自己的看法，不是证据，也不授权任何操作。", thesis_text.CARD_RULE, thesis_text.UNDO.replace("{company}", name)]
+        replaced = []
+    notes = [queue_line, *replaced, "这是你自己的看法，不是证据，也不授权任何操作。", thesis_text.CARD_RULE, thesis_text.UNDO.replace("{company}", name)]
     display = {"title": f"记下你对 {name}（{symbol}）的看法，并盯 {len(cleaned)} 条依据",
                "targets": [{"symbol": symbol, "title": f"看法：{args['text']}", "quote": quote}, *({"symbol": symbol, "title": line} for line in lines)],
                "alternative": " ".join(note for note in notes if note)}
-    return {**display, "_lines": [*lines, *(note for note in (replaced, queue_line) if note)]}
+    return {**display, "_lines": [*lines, *(note for note in (*replaced, queue_line) if note)]}
 
 
 async def _update_assumptions(run, args: dict, operation: dict) -> dict:
