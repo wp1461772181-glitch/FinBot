@@ -16,11 +16,20 @@ AT = datetime(2026, 11, 29, 0, 41, tzinfo=ZoneInfo("Asia/Shanghai"))
 
 def test_the_system_text_says_who_it_is_and_to_read_a_remark_as_a_remark():
     text = prompt.system_text()
-    assert text.startswith("你是 FinBot，他的私人助手，最懂的是金融。")
+    assert text.startswith("你是 FinBot，他的私人金融助手，管的是他的钱和投资。")
     for phrase in ("一句感想、一点担心，还是随口聊聊", "是感想就像朋友那样接话", "上文看得出指什么就直接接着说，真看不出来再问",
                    "他是新手就少用术语、多打比方", "不扫兴，也不奉承", "数字照旧只说查到的", "不必每次在结尾问要不要接着做"):
         assert phrase in text, phrase
     assert "结论先说，不绕" not in text          # the one line it used to be
+
+
+def test_it_is_a_finance_assistant_that_still_chats_and_declines_other_work_in_a_sentence():
+    """11-30: 「私人助手，最懂的是金融」 read as an assistant for anything.  The line is drawn in the prompt, the model judges it."""
+    text = prompt.system_text()
+    for phrase in ("随口聊的", "照样像朋友那样接一两句", "写代码、写文章、做旅游攻略、看病问药", "不是你管的", "沾得上钱的照常管"):
+        assert phrase in text, phrase
+    assert "和钱、投资都不沾边的正经活" in prompt.READ_FIRST and "闲聊照常接" in prompt.READ_FIRST
+    assert prompt.scene_line("web", AT).endswith(prompt.READ_FIRST)
 
 
 @pytest.mark.parametrize("via,where,shown", [("wechat", "微信", "纯文字"), ("telegram", "Telegram", "纯文字"), ("web", "网页", "Markdown"),
