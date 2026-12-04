@@ -2030,25 +2030,38 @@ async function composerSlashMenu(ctx) {
   } finally { await view.close(); }
 }
 
-/** Acceptance 2: a streaming answer is followed; one scroll up lets go and shows 回到底部; the button, or scrolling back, resumes. */
+/** How far the newest answer's first line of text is below the top of the thread's box. */
+const answerTextTop = (page) => page.evaluate(() => { const t = document.querySelector("[data-testid=transcript]").getBoundingClientRect().top; return [...document.querySelectorAll("[data-answer-text]")].at(-1).getBoundingClientRect().top - t; });
+
+/** Acceptance 2, as the owner changed it on 12-04: a streaming answer is followed until its start reaches the top, and stays there to be read from its
+ *  first line; 回到底部 (or going down to the bottom) follows the rest; one scroll up lets go. */
 async function chatFollowAndJump(ctx) {
   const view = await openChat(ctx, "chat-follow-and-jump");
   try {
     const { page } = view;
-    const hand = await streamHalfway(page, { paragraphs: 6 });
+    const hand = await streamHalfway(page, { paragraphs: 1 });
     await frames(page);
     let at = await transcriptBox(page);
-    assert(at.room > 300, `the answer does not overflow the thread (${at.room}px): the check cannot tell following from not following`);
-    assert(at.gap <= 2, `a streaming answer is not followed (${Math.round(at.gap)}px from the bottom)`);
+    assert(at.gap <= 2, `an answer still shorter than the screen is not followed (${Math.round(at.gap)}px from the bottom)`);
     assert((await page.locator("[data-testid=jump-bottom]").count()) === 0, "回到底部 shows while following");
-    await hand.push(0, "delta", { text: streamParagraph(7) }); await frames(page);
+    for (let i = 2; i <= 14; i += 1) { await hand.push(0, "delta", { text: streamParagraph(i) }); await frames(page); }
     at = await transcriptBox(page);
-    assert(at.gap <= 2, `the new paragraph was not followed (${Math.round(at.gap)}px)`);
+    assert(at.room > 300 && at.gap > 100, `the answer does not run past the screen (${JSON.stringify(at)}): the check cannot tell holding from following`);
+    const first = await answerTextTop(page);
+    assert(first >= 0 && first < 200, `the answer's first line is ${Math.round(first)}px from the top of the thread`);
+    await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
+    await hand.push(0, "delta", { text: streamParagraph(15) }); await frames(page);
+    assert(Math.abs((await transcriptBox(page)).top - at.top) <= 2, "the held answer moved with new text");
+    // The button: the rest is followed, past the answer's start.
+    await page.locator("[data-testid=jump-bottom]").click(); await frames(page);
+    assert((await transcriptBox(page)).gap <= 2, "回到底部 did not reach the bottom from the held start");
+    await hand.push(0, "delta", { text: streamParagraph(20) }); await frames(page);
+    assert((await transcriptBox(page)).gap <= 2, "after 回到底部 the rest is not followed");
     // One scroll up: the page stops following and offers the way back.
     await page.evaluate(() => { document.querySelector("[data-testid=transcript]").scrollTop = 200; });
     await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
     const held = await transcriptBox(page);
-    await hand.push(0, "delta", { text: streamParagraph(8) }); await frames(page);
+    await hand.push(0, "delta", { text: streamParagraph(16) }); await frames(page);
     const later = await transcriptBox(page);
     assert(later.room > held.room, "the answer did not grow while scrolled up");
     assert(Math.abs(later.top - held.top) <= 2, `the page kept following after the reader scrolled up (${held.top} -> ${later.top})`);
@@ -2057,20 +2070,56 @@ async function chatFollowAndJump(ctx) {
     at = await transcriptBox(page);
     assert(at.gap <= 2, `回到底部 did not reach the bottom (${Math.round(at.gap)}px)`);
     assert((await page.locator("[data-testid=jump-bottom]").count()) === 0, "回到底部 stays after it was used");
-    await hand.push(0, "delta", { text: streamParagraph(9) }); await frames(page);
+    await hand.push(0, "delta", { text: streamParagraph(17) }); await frames(page);
     assert((await transcriptBox(page)).gap <= 2, "following did not resume after 回到底部");
     // Scrolling back down by hand restores it as well.
     await page.evaluate(() => { document.querySelector("[data-testid=transcript]").scrollTop = 0; });
     await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
     await page.evaluate(() => { const el = document.querySelector("[data-testid=transcript]"); el.scrollTop = el.scrollHeight; });
     await page.locator("[data-testid=jump-bottom]").waitFor({ state: "detached", timeout: 5000 });
-    await hand.push(0, "delta", { text: streamParagraph(10) }); await frames(page);
+    await hand.push(0, "delta", { text: streamParagraph(18) }); await frames(page);
     assert((await transcriptBox(page)).gap <= 2, "following did not resume after scrolling back to the bottom");
     // Not in the way: at the bottom the last message ends above the composer with room to spare.
     const clearance = await page.evaluate(() => { const last = [...document.querySelectorAll("[data-testid=message]")].at(-1); const t = document.querySelector("[data-testid=transcript]"); return t.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom; });
     assert(clearance >= 48, `the last message ends only ${Math.round(clearance)}px above the bottom of the thread`);
-    return `followed ${Math.round(at.room)}px of growth; scroll up -> button, no follow; button and manual return resume it; ${Math.round(clearance)}px clear under the last line`;
+    return `held with its first line ${Math.round(first)}px from the top; the button follows the rest; scroll up -> button, no follow; button and manual return resume it; ${Math.round(clearance)}px clear under the last line`;
   } finally { await view.close(); }
+}
+
+/** Holding an answer's start, at its edges: an answer that arrives whole is held too, the end of the turn does not move it, a phone does the same, a short
+ *  answer stays at the bottom, and a line opened on finished answers opens at its end. */
+async function chatHoldStart(ctx) {
+  const said = [];
+  for (const width of [1440, 390]) {
+    const view = await openChatAt(ctx, `chat-hold-start-${width}`, { width });
+    try {
+      const { page } = view;
+      await frames(page);
+      assert((await transcriptBox(page)).gap <= 2, `${width}: a line of finished answers does not open at its end`);
+      const hand = await streamHalfway(page, { paragraphs: 1 });
+      await hand.push(0, "delta", { text: Array.from({ length: 16 }, (_, i) => streamParagraph(i + 2)).join("") }); await frames(page);
+      const held = await transcriptBox(page), first = await answerTextTop(page);
+      assert(held.gap > 100 && first >= 0 && first < 200, `${width}: an answer that arrived whole is not held at its start (${JSON.stringify(held)}, first line at ${Math.round(first)}px)`);
+      await hand.push(0, "done", { status: "complete", turn_id: "t9000000-0000-4000-8000-0000000000e1", thinking_ms: 800, citations: [], citation_protocol: null });
+      await hand.close(0);
+      await page.locator("[data-testid=stop]").waitFor({ state: "detached", timeout: 10000 });
+      await page.waitForTimeout(400); await frames(page);
+      const after = await answerTextTop(page);
+      assert(Math.abs(after - first) <= 8, `${width}: the end of the turn moved the first line (${Math.round(first)} -> ${Math.round(after)}px)`);
+      await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
+      // The next, short one: the question and its answer come into view, and it stays at the bottom.
+      await page.locator("#agent-draft:not([disabled])").waitFor();
+      await page.locator("#agent-draft").fill(`${HAND_MARKER} 短的`);
+      await page.locator("#agent-draft").press("Enter");
+      await hand.opened(1);
+      await hand.push(1, "conversation", { conversation_id: CONVERSATION.finbot, turn_id: "t9000000-0000-4000-8000-0000000000e2", bot_id: BOT.finbot });
+      await hand.push(1, "delta", { text: streamParagraph(1) }); await frames(page);
+      assert((await transcriptBox(page)).gap <= 2, `${width}: a short answer after a held one is not in view`);
+      assert((await page.locator("[data-testid=jump-bottom]").count()) === 0, `${width}: 回到底部 shows beside a short answer`);
+      said.push(`${width}: first line at ${Math.round(first)}px, ${Math.round(after)}px after the end`);
+    } finally { await view.close(); }
+  }
+  return said.join("; ");
 }
 
 /** A wheel or a touchpad moves a few px at a time, with new text landing in between (12-04, the owner: 「一直往下拽」): the first move up must already let go,
@@ -2079,7 +2128,8 @@ async function chatSmallScrollUp(ctx) {
   const view = await openChat(ctx, "chat-small-scroll-up");
   try {
     const { page } = view;
-    const hand = await streamHalfway(page, { paragraphs: 6 });
+    const hand = await streamHalfway(page, { paragraphs: 14 });
+    await page.locator("[data-testid=jump-bottom]").click();      // a long answer is held at its start: follow the rest first
     await frames(page);
     const start = await transcriptBox(page);
     assert(start.room > 300 && start.gap <= 2, `not following at the start (${JSON.stringify(start)})`);
@@ -2089,7 +2139,7 @@ async function chatSmallScrollUp(ctx) {
     for (let i = 0; i < 6; i += 1) {
       await page.mouse.wheel(0, -30);
       await page.waitForTimeout(60);
-      await hand.push(0, "delta", { text: streamParagraph(7 + i) }); await frames(page);
+      await hand.push(0, "delta", { text: streamParagraph(15 + i) }); await frames(page);
       const now = await transcriptBox(page);
       assert(now.top < top - 5, `wheel ${i + 1}: the thread was pulled back (${Math.round(top)} -> ${Math.round(now.top)})`);
       top = now.top;
@@ -2099,12 +2149,12 @@ async function chatSmallScrollUp(ctx) {
     // Reading on downwards, short of the bottom: still the reader's.
     await page.mouse.wheel(0, 60); await page.waitForTimeout(60);
     const held = await transcriptBox(page);
-    await hand.push(0, "delta", { text: streamParagraph(13) }); await frames(page);
+    await hand.push(0, "delta", { text: streamParagraph(21) }); await frames(page);
     assert(Math.abs((await transcriptBox(page)).top - held.top) <= 2, "reading on downwards took the follow back before the bottom");
     // All the way down by wheel: following again.
     await page.mouse.wheel(0, 20000); await page.waitForTimeout(120);
     await page.locator("[data-testid=jump-bottom]").waitFor({ state: "detached", timeout: 5000 });
-    await hand.push(0, "delta", { text: streamParagraph(14) }); await frames(page);
+    await hand.push(0, "delta", { text: streamParagraph(22) }); await frames(page);
     assert((await transcriptBox(page)).gap <= 2, "following did not resume at the bottom");
     // A new message of his own, sent from further up, is brought into view.
     await page.mouse.wheel(0, -40); await page.waitForTimeout(60);
@@ -12090,8 +12140,9 @@ const CHECKS = [
   ["states-sample: the nine states at #/dev/kit/states work", statesSamplePage],
   ["composer-ime: Enter during an input-method composition never sends; after compositionend it does", composerIme],
   ["composer-slash-menu: arrows, Esc and Enter drive the / menu; an input method's keys do not", composerSlashMenu],
+  ["chat-hold-start: an answer that arrives whole is held at its start, at 1440 and 390; the end of the turn does not move it; a short answer stays at the bottom", chatHoldStart],
   ["chat-small-scroll-up: a few px of wheel between new text let go of a streaming answer; the bottom or a message of his own resumes it", chatSmallScrollUp],
-  ["chat-follow-and-jump: a streaming answer is followed; scrolling up stops it and shows 回到底部; the button and a manual return resume it", chatFollowAndJump],
+  ["chat-follow-and-jump: a streaming answer is followed until its start reaches the top and held there; 回到底部 follows the rest; scrolling up stops it and shows 回到底部; the button and a manual return resume it", chatFollowAndJump],
   ["draft-survives-switch: a half-typed message stays with its line across a bot switch, another page and a reload", draftSurvivesSwitch],
   ["stop-button: the send position becomes stop while an answer runs and stop is the old cancel", stopButton],
   ["copy-toast: copying shows a toast and adds no text to the thread", copyToast],

@@ -26,6 +26,22 @@ export function nextFollowing(following, last, now, slack = FOLLOW_SLACK) {
   return following;
 }
 
+/** The reader came down to the bottom after having let go: he wants the rest followed, past the answer's start. */
+export function reachedBottom(was, is, last, now) {
+  return !was && is && now.scrollTop - last.scrollTop > EPSILON;
+}
+
+/**
+ * Where a followed box goes.  `answerTop` is the scrollTop that puts the newest answer's start at the top of the box (null: nothing to hold, the bottom is
+ * the place).  An answer longer than the screen is held at its start (`hold`) so it is read from its first line (12-04, the owner); the reader is never
+ * moved back up.
+ */
+export function pinPlan(metrics, answerTop) {
+  const bottom = bottomScrollTop(metrics);
+  if (answerTop === null || bottom - answerTop <= EPSILON) return { top: bottom, hold: false };
+  return { top: Math.max(metrics.scrollTop, answerTop), hold: true };
+}
+
 /** The scrollTop that puts the bottom in view. */
 export function bottomScrollTop(metrics) {
   return Math.max(0, metrics.scrollHeight - metrics.clientHeight);

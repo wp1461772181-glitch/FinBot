@@ -2,7 +2,7 @@ import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useR
 import { ArrowDown, ChevronRight, LoaderCircle } from "lucide-react";
 import { SkeletonMessages, DelayedSkeleton } from "@/components/state/Skeleton";
 import { chatTurnPreviews } from "../../chat-thread.mjs";
-import { bottomScrollTop, keepPositionAfterPrepend, newestOwnKey, nextFollowing, type ScrollMetrics } from "../../chat-scroll.mjs";
+import { bottomScrollTop, keepPositionAfterPrepend, newestOwnKey, nextFollowing, pinPlan, reachedBottom, type ScrollMetrics } from "../../chat-scroll.mjs";
 import { noticesAfter } from "../../context-usage.mjs";
 import { externalSource, firstOfTurns } from "../../chat-states.mjs";
 import { awaitingAnswer, deliveries, replyQuote } from "../../chat-interject.mjs";
@@ -67,6 +67,14 @@ export function Thread({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObjec
   return <ThreadBody bot={bot} draftBox={draftBox} />;
 }
 
+/** The scrollTop that puts the start of the newest answer at the top of the box: its head, or its first line of text when the steps above that are long. */
+function answerStart(el: HTMLElement): number | null {
+  const text = [...el.querySelectorAll<HTMLElement>("[data-answer-text]")].at(-1), message = text?.closest<HTMLElement>("[data-testid=message]");
+  if (!text || !message?.dataset.last) return null;
+  const head = message.getBoundingClientRect().top, line = text.getBoundingClientRect().top;
+  return Math.max(0, Math.floor(el.scrollTop + (line - head > 160 ? line : head) - el.getBoundingClientRect().top - 12));
+}
+
 function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<HTMLTextAreaElement | null> }) {
   const { t } = useLocale(), c = useChat(), copy = useCopy();
   const transcriptRef = useRef<HTMLElement>(null);
@@ -87,21 +95,26 @@ function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<H
   // A bot that waits for you: the line opens at its card (the focus stays where the reader put it).
   useLayoutEffect(() => { if (entry && c.verified && isActiveClarification(c.messages, c.messages.length - 1, false)) void loadedEntry()?.revealWaitingCard(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Following: the newest line stays in view until the reader moves up (by however little); reaching the bottom, 回到底部 or a message of his own resumes it.
-  const following = useRef(true);
+  // Following: the newest line stays in view until the start of a streaming answer reaches the top (it is held there, to be read from its first line) or
+  // the reader moves up (by however little).  Reaching the bottom or 回到底部 follows the rest (`toEnd`); a message of his own starts over.
+  const following = useRef(true), toEnd = useRef(false), sent = useRef(false);
   const seen = useRef<ScrollMetrics>({ scrollHeight: 0, scrollTop: 0, clientHeight: 0 });
   const [away, setAway] = useState(false);
   const [activeTurn, setActiveTurn] = useState(0);
   const note = useCallback(() => {
     const el = transcriptRef.current; if (!el) return;
     const now = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight };
-    following.current = nextFollowing(following.current, seen.current, now);
+    const next = nextFollowing(following.current, seen.current, now);
+    if (reachedBottom(following.current, next, seen.current, now)) toEnd.current = true;
+    following.current = next;
     seen.current = now;
     setAway(!following.current);
   }, []);
-  const pinToBottom = useCallback(() => {
+  const pin = useCallback((answerTop: number | null) => {
     const el = transcriptRef.current; if (!el) return;
-    el.scrollTop = bottomScrollTop(el);
+    const plan = pinPlan(el, answerTop);
+    el.scrollTop = plan.top;
+    if (plan.hold) { following.current = false; setAway(true); }
     seen.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight };
   }, []);
   useEffect(() => {
@@ -126,10 +139,12 @@ function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<H
   const ownKey = newestOwnKey(c.messages), knownKeys = useRef(new Set([ownKey]));
   useLayoutEffect(() => {
     note();
-    if (!knownKeys.current.has(ownKey)) { knownKeys.current.add(ownKey); if (ownKey) { following.current = true; setAway(false); } }
-    if (following.current) pinToBottom();
-  }, [c.messages, c.state, c.restoring, markdownPhase, note, pinToBottom]); // eslint-disable-line react-hooks/exhaustive-deps
-  const jumpToBottom = () => { following.current = true; setAway(false); pinToBottom(); };
+    if (!knownKeys.current.has(ownKey)) { knownKeys.current.add(ownKey); if (ownKey) { following.current = true; toEnd.current = false; sent.current = true; setAway(false); } }
+    const el = transcriptRef.current; if (!el || !following.current) return;
+    // Held: an answer being written, or one to a message sent here (it may arrive whole).  A line opened on finished answers opens at its end.
+    pin(!toEnd.current && (sent.current || c.messages.at(-1)?.live) ? answerStart(el) : null);
+  }, [c.messages, c.state, c.restoring, markdownPhase, note, pin]); // eslint-disable-line react-hooks/exhaustive-deps
+  const jumpToBottom = () => { following.current = true; toEnd.current = true; setAway(false); pin(null); };
 
   async function loadEarlierAtTop() {
     const el = transcriptRef.current; if (!el || !c.historyHasMore || c.loadingEarlier || c.archiveView) return;
