@@ -6,6 +6,7 @@ import { watchBackend } from "./components/state/connectivity-store";
 import { LocaleProvider, preloadSavedLocale } from "./i18n";
 import "./styles/index.css";
 import { startMotion } from "./motion-level.mjs";
+import { registerServiceWorker } from "./pwa.mjs";
 import { applyTheme, storedTheme } from "./theme.mjs";
 import { applyUpdown, storedUpdown } from "./updown.mjs";
 
@@ -13,6 +14,7 @@ watchBackend();
 applyTheme(storedTheme());
 applyUpdown(storedUpdown());
 startMotion();
+registerServiceWorker({ production: import.meta.env.PROD, base: import.meta.env.BASE_URL });
 window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(storedTheme()));
 
 // The chat's Markdown renderer is a chunk of its own: start fetching it now, in parallel with the page's code and the history request,

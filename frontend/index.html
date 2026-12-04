@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#141414" />
+    <!-- The page's own background; theme.mjs keeps it in step with the theme in use (the phone's status bar takes this colour). -->
+    <meta name="theme-color" content="#f7f6f3" />
+    <!-- Installable app (Android "Add to home screen"): the manifest names the icons, sw.js lets it open without a network. -->
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
     <!-- Safari draws tab icons from PNG, not SVG; the ?v= makes browsers drop the icon they cached before. -->
     <link rel="icon" type="image/png" sizes="64x64" href="%BASE_URL%favicon.png?v=peek" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg?v=peek" />
