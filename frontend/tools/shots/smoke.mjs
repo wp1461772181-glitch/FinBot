@@ -2073,6 +2073,51 @@ async function chatFollowAndJump(ctx) {
   } finally { await view.close(); }
 }
 
+/** A wheel or a touchpad moves a few px at a time, with new text landing in between (12-04, the owner: 「一直往下拽」): the first move up must already let go,
+ *  and nothing but reaching the bottom again (or 回到底部, or sending a message) may take hold. */
+async function chatSmallScrollUp(ctx) {
+  const view = await openChat(ctx, "chat-small-scroll-up");
+  try {
+    const { page } = view;
+    const hand = await streamHalfway(page, { paragraphs: 6 });
+    await frames(page);
+    const start = await transcriptBox(page);
+    assert(start.room > 300 && start.gap <= 2, `not following at the start (${JSON.stringify(start)})`);
+    const area = await page.locator("[data-testid=transcript]").boundingBox();
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    let top = start.top;
+    for (let i = 0; i < 6; i += 1) {
+      await page.mouse.wheel(0, -30);
+      await page.waitForTimeout(60);
+      await hand.push(0, "delta", { text: streamParagraph(7 + i) }); await frames(page);
+      const now = await transcriptBox(page);
+      assert(now.top < top - 5, `wheel ${i + 1}: the thread was pulled back (${Math.round(top)} -> ${Math.round(now.top)})`);
+      top = now.top;
+    }
+    assert(start.top - top >= 150, `six wheels of 30px moved only ${Math.round(start.top - top)}px`);
+    await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
+    // Reading on downwards, short of the bottom: still the reader's.
+    await page.mouse.wheel(0, 60); await page.waitForTimeout(60);
+    const held = await transcriptBox(page);
+    await hand.push(0, "delta", { text: streamParagraph(13) }); await frames(page);
+    assert(Math.abs((await transcriptBox(page)).top - held.top) <= 2, "reading on downwards took the follow back before the bottom");
+    // All the way down by wheel: following again.
+    await page.mouse.wheel(0, 20000); await page.waitForTimeout(120);
+    await page.locator("[data-testid=jump-bottom]").waitFor({ state: "detached", timeout: 5000 });
+    await hand.push(0, "delta", { text: streamParagraph(14) }); await frames(page);
+    assert((await transcriptBox(page)).gap <= 2, "following did not resume at the bottom");
+    // A new message of his own, sent from further up, is brought into view.
+    await page.mouse.wheel(0, -40); await page.waitForTimeout(60);
+    await page.locator("[data-testid=jump-bottom]").waitFor({ timeout: 5000 });
+    await page.locator("#agent-draft").fill(`${HAND_MARKER} 再问一句`);
+    await page.locator("#agent-draft").press("Enter");
+    await page.locator("[data-testid=message][data-role=user]", { hasText: "再问一句" }).waitFor({ timeout: 10000 });
+    await frames(page);
+    assert((await transcriptBox(page)).gap <= 2, "his own new message is not in view");
+    return `six wheels of 30px each held against new text (${Math.round(start.top - top)}px); the bottom, or a message of his own, resumes the follow`;
+  } finally { await view.close(); }
+}
+
 /** Acceptance 3: a half-typed message stays with its line when the bot (or the page) changes. */
 async function draftSurvivesSwitch(ctx) {
   const view = await openChat(ctx, "draft-survives-switch");
@@ -12045,6 +12090,7 @@ const CHECKS = [
   ["states-sample: the nine states at #/dev/kit/states work", statesSamplePage],
   ["composer-ime: Enter during an input-method composition never sends; after compositionend it does", composerIme],
   ["composer-slash-menu: arrows, Esc and Enter drive the / menu; an input method's keys do not", composerSlashMenu],
+  ["chat-small-scroll-up: a few px of wheel between new text let go of a streaming answer; the bottom or a message of his own resumes it", chatSmallScrollUp],
   ["chat-follow-and-jump: a streaming answer is followed; scrolling up stops it and shows 回到底部; the button and a manual return resume it", chatFollowAndJump],
   ["draft-survives-switch: a half-typed message stays with its line across a bot switch, another page and a reload", draftSurvivesSwitch],
   ["stop-button: the send position becomes stop while an answer runs and stop is the old cancel", stopButton],
