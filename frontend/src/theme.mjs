@@ -10,9 +10,14 @@ export function resolvedTheme(choice, prefersDark) {
   return choice === "system" ? (prefersDark ? "dark" : "light") : choice === "dark" ? "dark" : "light";
 }
 
-export function applyTheme(choice, root = globalThis.document?.documentElement, media = globalThis.matchMedia?.("(prefers-color-scheme: dark)")) {
+// Each theme's page background (--bg in tokens.css): the browser bar, and the status bar of the installed app, take this colour.
+export const THEME_COLORS = { light: "#f7f6f3", dark: "#121211" };
+
+export function applyTheme(choice, root = globalThis.document?.documentElement, media = globalThis.matchMedia?.("(prefers-color-scheme: dark)"),
+  meta = root?.ownerDocument?.querySelector?.('meta[name="theme-color"]')) {
   const theme = resolvedTheme(choice, Boolean(media?.matches));
   if (root) root.dataset.theme = theme;
+  if (meta) meta.setAttribute("content", THEME_COLORS[theme]);
   return theme;
 }
 
