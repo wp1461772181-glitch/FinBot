@@ -2,7 +2,7 @@ import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useR
 import { ArrowDown, ChevronRight, LoaderCircle } from "lucide-react";
 import { SkeletonMessages, DelayedSkeleton } from "@/components/state/Skeleton";
 import { chatTurnPreviews } from "../../chat-thread.mjs";
-import { bottomScrollTop, isFollowing, keepPositionAfterPrepend, showJumpToBottom } from "../../chat-scroll.mjs";
+import { bottomScrollTop, keepPositionAfterPrepend, newestOwnKey, nextFollowing, type ScrollMetrics } from "../../chat-scroll.mjs";
 import { noticesAfter } from "../../context-usage.mjs";
 import { externalSource, firstOfTurns } from "../../chat-states.mjs";
 import { awaitingAnswer, deliveries, replyQuote } from "../../chat-interject.mjs";
@@ -87,20 +87,28 @@ function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<H
   // A bot that waits for you: the line opens at its card (the focus stays where the reader put it).
   useLayoutEffect(() => { if (entry && c.verified && isActiveClarification(c.messages, c.messages.length - 1, false)) void loadedEntry()?.revealWaitingCard(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Following: the newest line stays in view while the reader is at the bottom; one scroll up lets go and offers 回到底部.
+  // Following: the newest line stays in view until the reader moves up (by however little); reaching the bottom, 回到底部 or a message of his own resumes it.
   const following = useRef(true);
+  const seen = useRef<ScrollMetrics>({ scrollHeight: 0, scrollTop: 0, clientHeight: 0 });
   const [away, setAway] = useState(false);
   const [activeTurn, setActiveTurn] = useState(0);
+  const note = useCallback(() => {
+    const el = transcriptRef.current; if (!el) return;
+    const now = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight };
+    following.current = nextFollowing(following.current, seen.current, now);
+    seen.current = now;
+    setAway(!following.current);
+  }, []);
   const pinToBottom = useCallback(() => {
     const el = transcriptRef.current; if (!el) return;
     el.scrollTop = bottomScrollTop(el);
+    seen.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight };
   }, []);
   useEffect(() => {
     const el = transcriptRef.current; if (!el) return;
-    const update = () => { following.current = isFollowing(el); setAway(showJumpToBottom(el)); };
-    el.addEventListener("scroll", update, { passive: true });
-    return () => el.removeEventListener("scroll", update);
-  }, []);
+    el.addEventListener("scroll", note, { passive: true });
+    return () => el.removeEventListener("scroll", note);
+  }, [note]);
   // Which question the reader is on (the rail's focus).
   useEffect(() => {
     const el = transcriptRef.current; if (!el) return;
@@ -113,8 +121,14 @@ function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<H
     el.addEventListener("scroll", update, { passive: true }); update();
     return () => el.removeEventListener("scroll", update);
   }, [c.messages]);
-  // New text, a state change, or the renderer arriving (the skeleton becomes the typeset text, a different height): keep the bottom in view.
-  useLayoutEffect(() => { if (following.current) pinToBottom(); }, [c.messages, c.state, c.restoring, markdownPhase, pinToBottom]);
+  // New text, a state change, or the renderer arriving (the skeleton becomes the typeset text, a different height): keep the bottom in view.  The box is
+  // read first: a move up whose scroll event has not been delivered yet must not be overwritten.
+  const ownKey = newestOwnKey(c.messages), knownKeys = useRef(new Set([ownKey]));
+  useLayoutEffect(() => {
+    note();
+    if (!knownKeys.current.has(ownKey)) { knownKeys.current.add(ownKey); if (ownKey) { following.current = true; setAway(false); } }
+    if (following.current) pinToBottom();
+  }, [c.messages, c.state, c.restoring, markdownPhase, note, pinToBottom]); // eslint-disable-line react-hooks/exhaustive-deps
   const jumpToBottom = () => { following.current = true; setAway(false); pinToBottom(); };
 
   async function loadEarlierAtTop() {
