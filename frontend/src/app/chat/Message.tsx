@@ -97,7 +97,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
       ? <TurnProgress m={m} model={kernelProgress} running={running} status={running ? c.status : ""} />
       : <TurnSteps m={m} i={i} running={running} status={running ? c.status : ""} />}</div>}
     {/* 3. text (4. public marks ride inside it as links) */}
-    {m.content && <div data-paused={m.paused || undefined} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
+    {m.content && <div data-answer-text="" data-paused={m.paused || undefined} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
     <SentChips items={m.files} made />
     {m.paused && <p data-testid="paused-note" role="status" className="text-small text-muted-foreground">{t("写到这里先停下了：你刚发的消息在处理，处理完会接着答。")}</p>}
     {/* 5. confirmation card: folds to a line once answered or past its time */}
