@@ -3,7 +3,7 @@
 A view is one line the model renders (``text``) next to the owner's own words (``quote``), found in a message of the turn that recorded it.
 It is not evidence and it authorizes nothing: it only lets the next turn know what the owner already thinks.  One version is active per
 (owner, symbol); recording a new one marks the old ``superseded`` (with its end date), ``drop`` marks the active one ``dropped``.  Nothing
-is deleted here; only the owner, on the web page, removes one version (``delete_version``, which takes the version's reviews with it).
+is deleted here; only the owner, on the web page, removes one version (``delete_version``, which takes the version's reviews and assumptions with it).
 Every change takes ``by`` (a ``memory_events.Actor``; None is unknown) and is recorded in ``memory_events`` before its commit (5d-2).
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, select, text as sql
 
 from . import memory_events
-from .agent_chat_models import OwnerView, ViewReview
+from .agent_chat_models import OwnerView, ViewAssumption, ViewAssumptionCheck, ViewReview
 from .company_directory import ALIASES
 from .database import SessionLocal
 from .symbols import normalize_market_symbol
@@ -230,6 +230,8 @@ def delete_version(owner_hash: str, view_id: str, by: memory_events.Actor | None
         _event(db, row, "deleted", by, words=False)
         memory_events.scrub(db, owner_hash, "view", row.id)
         db.execute(delete(ViewReview).where(ViewReview.owner_hash == owner_hash, ViewReview.view_id == key))
+        db.execute(delete(ViewAssumptionCheck).where(ViewAssumptionCheck.owner_hash == owner_hash, ViewAssumptionCheck.view_id == key))
+        db.execute(delete(ViewAssumption).where(ViewAssumption.owner_hash == owner_hash, ViewAssumption.view_id == key))
         db.delete(row)
         db.commit()
         return True
