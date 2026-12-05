@@ -226,6 +226,7 @@ class Prepared:
     display: dict
     tier: int
     options: list | None = None     # a forecast revision: the materials the user ticks on the card (the card is minted with them)
+    notice: str | None = None       # what the card warns him about, told to the model too (Telegram and WeChat show the answer, not the card's text)
 
 
 _HINTS = {"unknown_operation": "没有这个操作。请从 act 工具描述里的目录中选一个 operation 名称重新调用。",
@@ -236,6 +237,9 @@ DELETE_ALONE = "删除不能撤销，要单独一张卡片：先把这一轮已�
 REVISION_NOTE = "已放进材料勾选卡。回答结束时卡片会交给用户，由用户勾选要用的材料；材料你不能选，也不要说已经修订了。现在用一两句话请用户在卡片上勾选材料。"
 SAVE_TITLE = "保存网页"
 SYMBOL_QUESTION = "存到哪只股票的资料库？"
+# FINBOT_PH3_WEB_SAVE_ENTITY_NOTE: a page that never spells the company's name is his to judge, not the code's to refuse after he pressed.
+ENTITY_NOTICE = "注意：这个网页的标题和正文里没有出现「{names}」，可能不是这家公司的资料，也可能只是换了叫法（中文名、简称、「那家 iPhone 制造商」）。确认是这家公司的再存。"
+ENTITY_NOTICE_MODEL = "卡片上已提示：这个网页没有写出「{names}」。在回答里把这一点告诉他，请他确认是不是这家公司的资料。"
 SYMBOL_HINT = "用 ask 问用户存到哪只股票（给出 candidates 作选项，并加一项「只存知识库」），再带上 symbol 重新调用；用户选只存知识库时传 knowledge_only=true。"
 DESTINATION_TAIL = "。也可抓取最新 SEC 官方文件。"
 
@@ -722,6 +726,11 @@ async def _ingest(run, args: dict, operation: dict, display: dict) -> dict | Non
         return _failure(code if re.fullmatch(r"[a-z_]+", code) else "web_snapshot_unavailable")
     operation["entity_aliases"] = []
     operation["published_at"] = page.get("published_at")
+    from ..agent_workflow.evidence import names_entity
+    if flag("FINBOT_PH3_WEB_SAVE_ENTITY_NOTE", True) and (args.get("company") or args.get("symbol")) \
+            and not names_entity(operation["snapshot"], args.get("company"), args.get("symbol")):
+        names = "」或「".join(dict.fromkeys(x for x in (args.get("company"), args.get("symbol")) if x))
+        display["_notice"] = names
     published = web_sources.timestamp(page.get("published_at"))
     destination = ("只存知识库检索，不进资料库" if args.get("knowledge_only") else f'存入 资料库 · {args["symbol"]} ＋ 知识库检索') + DESTINATION_TAIL
     # The page chooses neither the card's headline nor more than one short line of it.
@@ -933,7 +942,10 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
     tier = tier_of(name)
     if name in COST_NOTES:      # tier 3, and fetching public material (tier 1 since 11-28): its card still says what it does
         display["alternative"] = "\n".join(filter(None, [display.get("alternative"), f"代价：{await asyncio.to_thread(cost_note, name, args)}"]))
-    return Prepared(operation=operation, display=display, tier=tier)
+    names = display.pop("_notice", None)
+    if names:
+        display["alternative"] = "\n".join(filter(None, [ENTITY_NOTICE.format(names=names), display.get("alternative")]))
+    return Prepared(operation=operation, display=display, tier=tier, notice=ENTITY_NOTICE_MODEL.format(names=names) if names else None)
 
 
 MAX_PROPOSALS = 8
@@ -1116,7 +1128,8 @@ def _collect(run, prepared: Prepared) -> tuple[dict, str]:
         run.proposals.append(prepared)
     if prepared.options is not None:
         return _awaiting(prepared), "proposed"
-    return {"ok": True, "data": [{"status": "awaiting_confirmation", "title": prepared.display["title"], "note": AWAITING_NOTE}]}, "proposed"
+    return {"ok": True, "data": [{"status": "awaiting_confirmation", "title": prepared.display["title"], "note": AWAITING_NOTE,
+                                  **({"notice": prepared.notice} if prepared.notice else {})}]}, "proposed"
 
 
 async def handle(run, args: dict) -> dict:

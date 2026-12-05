@@ -375,7 +375,10 @@ def test_ingest_card_shows_title_url_date_destination_and_cost(web):
     shown = out.display
     assert shown["title"] == "保存网页" and shown["url"] == PAGE_URL and shown["web_date"] == PAGE["published_at"]
     assert shown["targets"][0]["title"] == PAGE["title"]
-    assert shown["alternative"] == "存入 资料库 · AAPL ＋ 知识库检索。也可抓取最新 SEC 官方文件。\n代价：会把这个网页存入资料库和知识库。"
+    # The page (苹果一季度财报解读) never spells Apple or AAPL: the card says so first; he judges (FINBOT_PH3_WEB_SAVE_ENTITY_NOTE).
+    assert shown["alternative"] == (act.ENTITY_NOTICE.format(names="Apple」或「AAPL")
+                                    + "\n存入 资料库 · AAPL ＋ 知识库检索。也可抓取最新 SEC 官方文件。\n代价：会把这个网页存入资料库和知识库。")
+    assert out.notice and "Apple」或「AAPL" in out.notice
     operation = out.operation
     assert operation["name"] == "ingest_web_source" and operation["arguments"]["symbol"] == "AAPL" and operation["arguments"]["company"] == "Apple"
     assert operation["snapshot"]["content_hash"] and operation["snapshot"]["url"] == PAGE_URL

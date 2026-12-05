@@ -15,7 +15,7 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 
 import httpx
 from langchain_core.tools import tool
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .freshness import published_status, published_within, window_days
 
@@ -26,6 +26,9 @@ def _body_limit(name,default):
 MAX_PAGE_BYTES = _body_limit('AGENT_WEB_PAGE_MAX_BYTES',2_000_000)
 MAX_SEARCH_BYTES = _body_limit('AGENT_WEB_SEARCH_MAX_BYTES',512_000)
 MAX_EXCERPT = 5_000
+# A page read on from an offset (query = its URL): this many characters at a time, the rest by next_offset (12-05, audit S3: a long page
+# showed its first 5000 characters, or the passages matching the query, and nothing could read the rest).
+WEB_PAGE_CHARS = 12_000
 MAX_REDIRECTS = 2
 
 
@@ -35,6 +38,13 @@ class WebResearchArgs(BaseModel):
     company: str | None = Field(default=None,max_length=160)
     days_back: int | None = Field(default=None, ge=1, le=365, description="Recency window in days (1=today/24h, 7=this week, 30=this month). Set when the user asks for a specific recency window; omit for general background or undated pages.")
     max_results: int = Field(default=5, ge=1, le=5)
+    offset: int | None = Field(default=None, ge=0, le=10_000_000, description="Read ONE page further: query is that page's https URL, offset is where to start (0 = the beginning; then the result's next_offset). About 12,000 characters come back per call.")
+
+    @model_validator(mode="after")
+    def offset_reads_a_page(self):
+        if self.offset is not None and not self.query.startswith("https://"):
+            raise ValueError("offset reads one page: pass the page's https URL as query")
+        return self
 
     @field_validator("query")
     @classmethod
@@ -332,6 +342,34 @@ def focus_excerpt(text: str, query: str, limit: int = FOCUS_LIMIT, heading: str 
     return render(sorted(chosen))
 
 
+def _page_window(row: dict, offset: int | None, url_read: bool = False) -> None:
+    """How much of the page a row shows, and how to read the rest.
+
+    ``offset`` given (a page read on, query = its URL): the row shows ``WEB_PAGE_CHARS`` characters of the page text from there, with
+    ``offset``, ``chars_total`` and ``next_offset`` (None at the end).  Otherwise a row that shows only part of its page gets
+    ``chars_total``, and a plain URL read (its leading characters) also ``next_offset``.  The whole page text stays in ``_evidence_text``
+    (never shown), so a figure taken from any part is checked against all of it."""
+    full = row.get("_evidence_text") or row.get("excerpt")
+    if not isinstance(full, str):
+        return
+    total = len(full)
+    if offset is None:
+        if row.get("truncated"):
+            row["chars_total"] = total
+            shown = len(str(row.get("excerpt") or ""))
+            if url_read and shown < total and full.startswith(str(row.get("excerpt") or "")):
+                row["next_offset"] = shown
+        return
+    start = min(int(offset), total)
+    text = full[start:start + WEB_PAGE_CHARS]
+    end = start + len(text)
+    row.update(excerpt=text, offset=start, chars_total=total, next_offset=end if end < total else None, truncated=start > 0 or end < total)
+    if len(text) < total:
+        row["_evidence_text"] = full
+    else:
+        row.pop("_evidence_text", None)
+
+
 def _focus_source(source: dict, query: str | None, company: str | None = None) -> None:
     """Replace a search row's leading-characters excerpt by the passages that match the query."""
     # Passages are chosen from the whole page text when the row carries it, not from its first 5000 characters.
@@ -550,7 +588,8 @@ def _apply_window_soft(sources: list[dict], span: int, now: datetime, inferred: 
     return [row for _, row in kept]
 
 
-async def _research(query_or_url: str, days_back: int | None = None, max_results: int = 5, company: str | None = None) -> dict:
+async def _research(query_or_url: str, days_back: int | None = None, max_results: int = 5, company: str | None = None,
+                    offset: int | None = None) -> dict:
     from .agent_workflow.fp_flags import flag
 
     fp8_enabled = flag("FINBOT_FP8_WEB_EMPTY", True)
@@ -619,6 +658,7 @@ async def _research(query_or_url: str, days_back: int | None = None, max_results
                 raise ValueError("boilerplate_page")
             page["published_at"] = page.get("published_at") or result.get("published_at")
             _focus_source(page, focus_query,company)
+            _page_window(page, offset if is_url else None, url_read=is_url)
             sources.append(page)
         except asyncio.CancelledError:
             raise
@@ -635,6 +675,7 @@ async def _research(query_or_url: str, days_back: int | None = None, max_results
                             "body_provenance": "tavily_extracted_content",
                             **({"_evidence_text": whole} if len(whole) > MAX_EXCERPT else {})}
                 _focus_source(fallback, focus_query,company)
+                _page_window(fallback, None)
                 sources.append(fallback)
                 continue
             failure=str(exc) if str(exc) in {"challenge_page", "boilerplate_page"} else "page_unavailable"
@@ -672,12 +713,13 @@ async def _research(query_or_url: str, days_back: int | None = None, max_results
 
 
 @tool(args_schema=WebResearchArgs)
-async def web_research(query: str = "", days_back: int | None = None, max_results: int = 5, company: str | None = None, query_or_url: str | None = None) -> dict:
-    """Search the public web and return sanitized source excerpts (untrusted external text). Set days_back when the user asks for recent news within a specific window (e.g. 7 for this week, 30 for this month), and set symbol/company when the query is about a specific issuer."""
+async def web_research(query: str = "", days_back: int | None = None, max_results: int = 5, company: str | None = None, query_or_url: str | None = None,
+                       offset: int | None = None) -> dict:
+    """Search the public web and return sanitized source excerpts (untrusted external text). Set days_back when the user asks for recent news within a specific window (e.g. 7 for this week, 30 for this month), and set symbol/company when the query is about a specific issuer. A row with truncated:true shows only part of its page (chars_total characters in all; a search row shows the passages that match the query): to read that page further, call again with query = its url and offset (0 = the beginning, then the result's next_offset); about 12,000 characters come back per call."""
     try:
         # Just inside the executor's WEB_RESEARCH_TIMEOUT_SECONDS, so a slow search ends with its own error code.
         async with asyncio.timeout(max(5.0, min(300.0, float(os.getenv("WEB_RESEARCH_TIMEOUT_SECONDS", "120")))) - 3):
-            return await _research(query or query_or_url or "", days_back=days_back, max_results=max_results,company=company)
+            return await _research(query or query_or_url or "", days_back=days_back, max_results=max_results,company=company, offset=offset)
     except asyncio.CancelledError:
         raise
     except TimeoutError:

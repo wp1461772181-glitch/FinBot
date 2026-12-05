@@ -312,7 +312,8 @@ def _keep_pages(run, name: str, outcome: dict) -> None:
     They are also kept as one result set of the conversation (the old engine's ``result_sets``, which the graph stores
     with the checkpoint), so "save the first one" works in the next message."""
     rows = outcome.get("data") if outcome.get("data") is not None else (outcome.get("items") or [])
-    kept = [copy.deepcopy(row) for row in (rows if isinstance(rows, list) else [rows]) if isinstance(row, dict) and isinstance(row.get("url"), str) and row["url"]]
+    kept = [copy.deepcopy(row) for row in (rows if isinstance(rows, list) else [rows]) if isinstance(row, dict) and isinstance(row.get("url"), str) and row["url"]
+            and not (isinstance(row.get("offset"), int) and row["offset"] > 0)]      # a page read on from its middle: saving it would save that middle
     for row in kept:
         run.web_rows[row["url"]] = row
     if kept:
