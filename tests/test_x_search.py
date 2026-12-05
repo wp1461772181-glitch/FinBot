@@ -32,7 +32,7 @@ SNAPSHOT = {
     "query_research_faq": "b44265f8f13e5366",
     "query_material_analysis": "e2357a51ca51efc8",
     "search_material_analysis": "3b45e467f568219f",
-    "web_research": "045e4890c4a3c3f5",
+    "web_research": "c6d093cc8522a8b6",  # 12-05: reads one page on by offset
     "query_portfolio": "a23a46da4a25469f",
     "query_market_quote": "b1744ae53e073ab9",
     "query_alerts": "1431cba9c944b20b",

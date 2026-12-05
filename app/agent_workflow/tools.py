@@ -645,7 +645,10 @@ def execute_costly(operation,key,context):
         if args.get('company') and args['company'] not in aliases: aliases.append(args['company'])
         if args.get('symbol') and args['symbol'] not in aliases: aliases.append(args['symbol'])
         accepted,gated=gate_row('',{**page,'source_type':'web'},company=args.get('company'),symbol=args.get('symbol'),metrics=[],entity_aliases=aliases)
-        if not accepted:raise ValueError(gated)
+        # FINBOT_PH3_WEB_SAVE_ENTITY_NOTE: a page that never spells the company's name (苹果公司, "the iPhone maker") is no longer refused
+        # after he pressed confirm; the card he pressed said so (act._ingest).  A frozen snapshot carries no symbol of its own, so here this
+        # reason can only be that missing name.  A broken body is still refused.
+        if not accepted and not (gated=='requested_entity_missing' and flag('FINBOT_PH3_WEB_SAVE_ENTITY_NOTE',True)):raise ValueError(gated)
         if operation.get('condition'):
             from .web_sources import timestamp
             before=timestamp(operation['condition'].get('saved_date'));after=timestamp(page.get('published_at'))
