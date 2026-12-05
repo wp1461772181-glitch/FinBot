@@ -1,7 +1,10 @@
 import type { WorkspaceSection } from "./workspace-sections.mjs";
 export type Area = "chat" | "research" | "portfolio" | "routines" | "assistant" | "settings" | "backstage";
-export type NavSubItem = { id: string; label: string; owner?: boolean; sections?: WorkspaceSection[] };
+export type NavSubItem = { id: string; label: string; owner?: boolean; advanced?: boolean; sections?: WorkspaceSection[] };
 export const AREAS: Area[];
+export const ADVANCED_LABEL: string;
+export function splitAdvanced(items: NavSubItem[]): { main: NavSubItem[]; advanced: NavSubItem[] };
+export function onAdvancedPage(path: string): boolean;
 export const RESEARCH_ITEMS: NavSubItem[];
 export const ASSISTANT_ITEMS: NavSubItem[];
 export const SETTINGS_ITEMS: NavSubItem[];

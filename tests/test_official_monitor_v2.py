@@ -18,6 +18,13 @@ import pytest
 
 
 NOW = datetime(2026, 9, 12, 12, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _automatic_revisions_on(monkeypatch, request):
+    """These tests cover the queueing itself, so it is on; the freeze tests below choose their own setting."""
+    if "freeze" not in request.node.name:
+        monkeypatch.setenv("FORECAST_AUTOMATIC_REVISIONS", "on")
 SYMBOLS = ("AAPL", "AMZN", "GOOGL", "MSFT", "NVDA")
 
 
@@ -530,3 +537,61 @@ def test_the_scheduled_tick_labels_after_its_scan(disposable_database, monkeypat
         "inserted": 0,
     }
     assert "jev_learning" not in stored.evaluation_summary
+
+
+def _automatic_jobs(db, root):
+    # Counted per symbol: earlier tests leave other AAPL roots behind, and the monitor picks the newest open one.
+    return list(db.query(ForecastJobV2).filter(ForecastJobV2.kind == "automatic_revision", ForecastJobV2.symbol == root.symbol).all())
+
+
+_FREEZE_SEQ = iter(range(1, 100))
+
+
+def _freeze_fixture(db):
+    n = next(_FREEZE_SEQ)
+    filing = _filing("AAPL", f"0000320193-26-0009{n:02d}", NOW - timedelta(hours=1))
+    job, root = _root(symbol="AAPL", created_at=NOW - timedelta(hours=72) + timedelta(minutes=n))
+    db.add_all((job, root, _fetched_source(symbol="AAPL", filing=filing, observed_at=NOW)))
+    db.commit()
+    return filing, root
+
+
+@pytest.mark.parametrize("setting", [None, "off", ""])
+def test_freeze_no_automatic_revision_by_default(disposable_database, monkeypatch, caplog, setting):
+    Base.metadata.create_all(bind=engine)
+    _clear_monitor_runs()
+    if setting is None:
+        monkeypatch.delenv("FORECAST_AUTOMATIC_REVISIONS", raising=False)
+    else:
+        monkeypatch.setenv("FORECAST_AUTOMATIC_REVISIONS", setting)
+    with SessionLocal() as db:
+        filing, root = _freeze_fixture(db)
+        before = len(_automatic_jobs(db, root))
+        with caplog.at_level("INFO", logger="app.official_monitor_v2"):
+            result = scan_only(db=db, provider=_Provider({"AAPL": [filing]}), observed_at=NOW, received_at_factory=lambda: NOW)
+        after = len(_automatic_jobs(db, root))
+    assert result.status == "succeeded"
+    aapl = next(item for item in result.symbols if item.symbol == "AAPL")
+    assert aapl.queued_count == 0
+    assert aapl.discovered_count == 1
+    assert aapl.watermark_after is not None
+    assert after == before
+    with SessionLocal() as db:
+        # The filing is still recorded and the watermark still advances; only the revision job is skipped.
+        assert db.query(SecFilingInventory).filter(SecFilingInventory.accession_number == filing.accession_number).count() == 1
+        stored = db.get(OfficialMonitorRunV2, result.run_id)
+        assert stored is not None and "AAPL" in stored.last_success_watermark
+    assert len([r for r in caplog.records if "automatic forecast revisions are off" in r.getMessage()]) == 1
+
+
+def test_freeze_setting_on_queues_as_before(disposable_database, monkeypatch):
+    Base.metadata.create_all(bind=engine)
+    _clear_monitor_runs()
+    monkeypatch.setenv("FORECAST_AUTOMATIC_REVISIONS", "on")
+    with SessionLocal() as db:
+        filing, root = _freeze_fixture(db)
+        before = len(_automatic_jobs(db, root))
+        result = scan_only(db=db, provider=_Provider({"AAPL": [filing]}), observed_at=NOW, received_at_factory=lambda: NOW)
+        after = len(_automatic_jobs(db, root))
+    assert next(item for item in result.symbols if item.symbol == "AAPL").queued_count == 1
+    assert after == before + 1
