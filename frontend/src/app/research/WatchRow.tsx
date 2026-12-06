@@ -3,13 +3,10 @@ import { Link, useNavigate } from "react-router";
 import { ArrowRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton, useDelayedFlag } from "@/components/state/Skeleton";
-import { ProbabilityBar } from "@/components/ProbabilityBar";
 import { Sparkline } from "@/components/Sparkline";
 import { Change } from "@/components/StatTile";
-import { StatusBadge } from "@/components/StatusBadge";
 import { getMaterialLibrary } from "../../api/material-library";
 import { getV2Prices } from "../../api/prices";
-import type { V2ForecastListRow } from "../../api/forecast-v2";
 import type { PriceCandle } from "../../types";
 import { useLocale } from "../../i18n";
 import { paths } from "../../routes.mjs";
@@ -62,15 +59,13 @@ function CellError({ what, onRetry }: { what: string; onRetry: () => void }) {
 const Label = ({ children }: { children: string }) => <span className="text-caption text-muted-foreground lg:hidden">{children}</span>;
 
 /**
- * One company of the watchlist: a row of a table on a desktop, a card on a phone (the same cells, laid out by the grid).  The forecast comes from the
- * one list the page reads for the whole queue; the candles and the material count are this row's own reads (through the page's pool), and each of
+ * One company of the watchlist: a row of a table on a desktop, a card on a phone (the same cells, laid out by the grid).  The candles and the
+ * material count are this row's own reads (through the page's pool), and each of
  * them loads, fails and retries without touching another row.  The whole row opens the company; 打开 is the way to it from the keyboard.
  */
-export function WatchRow({ symbol, name, forecast, list, pool, onRemove }: {
+export function WatchRow({ symbol, name, pool, onRemove }: {
   symbol: string;
   name: string | null;
-  forecast: V2ForecastListRow | null;
-  list: "loading" | "ready" | "error";
   pool: Pool;
   onRemove: (symbol: string) => void;
 }) {
@@ -78,7 +73,7 @@ export function WatchRow({ symbol, name, forecast, list, pool, onRemove }: {
   const navigate = useNavigate();
   const reads = useRowReads(symbol, pool);
   const row = watchRow({
-    symbol, forecast,
+    symbol, forecast: null,
     candles: reads.prices.kind === "ready" ? reads.prices.value : null,
     materialTotal: reads.materials.kind === "ready" ? reads.materials.value : null,
   });
@@ -87,7 +82,7 @@ export function WatchRow({ symbol, name, forecast, list, pool, onRemove }: {
   const press = (event: MouseEvent<HTMLElement>) => { if (!(event.target as HTMLElement).closest("a,button,[role=img]")) open(); };
   const priceReady = reads.prices.kind === "ready";
   return <div role="row" data-testid="watch-row" data-symbol={symbol} onClick={press}
-    className="group/row grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 rounded-md border border-line bg-surface p-3 hover:bg-hover lg:grid-cols-[minmax(7rem,1fr)_minmax(9.5rem,1.1fr)_minmax(6rem,0.9fr)_minmax(11rem,1.5fr)_6.5rem_4rem_auto] lg:items-center lg:gap-x-4 lg:rounded-none lg:border-0 lg:border-b lg:bg-transparent lg:px-3 lg:py-2.5 lg:last:border-b-0">
+    className="group/row grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 rounded-md border border-line bg-surface p-3 hover:bg-hover lg:grid-cols-[minmax(7rem,1fr)_minmax(9.5rem,1.1fr)_minmax(8rem,1.4fr)_4rem_auto] lg:items-center lg:gap-x-4 lg:rounded-none lg:border-0 lg:border-b lg:bg-transparent lg:px-3 lg:py-2.5 lg:last:border-b-0">
     {/* The cells are in the order of the columns (the order the keyboard and a screen reader meet them); on a phone the grid puts the code and the actions side by side on the first line. */}
     <div role="cell" className="col-start-1 row-start-1 flex min-w-0 flex-col lg:col-start-auto lg:row-start-auto">
       <span data-testid="watch-symbol" className="font-mono text-body font-semibold text-ink">{symbol}</span>
@@ -107,18 +102,6 @@ export function WatchRow({ symbol, name, forecast, list, pool, onRemove }: {
     <div role="cell" className="col-span-2 lg:col-span-1">
       {reads.prices.kind === "loading" && <Pending className="h-8 w-full" />}
       {priceReady && <Sparkline closes={row.closes} label={`${symbol} ${t("近 3 个月")}`} />}
-    </div>
-    <div role="cell" className="col-span-2 flex flex-col gap-1 lg:col-span-1">
-      <span className="flex items-center gap-1.5 lg:hidden"><StatusBadge kind="opinion">{t("模型意见")}</StatusBadge></span>
-      {list === "loading" && <Pending className="h-2.5 w-full" />}
-      {list === "error" && <span className="text-small text-muted-foreground">—</span>}
-      {list === "ready" && (row.forecast
-        ? <ProbabilityBar probabilities={row.forecast.probabilities} status={row.forecast.status} size="mini" focusable={false} />
-        : <span className="text-small text-muted-foreground">{t("暂无预测")}</span>)}
-    </div>
-    <div role="cell" className="col-span-2 flex items-baseline justify-between gap-2 lg:col-span-1 lg:block">
-      <Label>{t("目标日")}</Label>
-      <span data-testid="watch-target" className="font-mono text-small tabular-nums text-ink-2">{list === "ready" ? row.forecast?.targetDate ?? "—" : "—"}</span>
     </div>
     <div role="cell" className="col-span-2 flex items-baseline justify-between gap-2 lg:col-span-1 lg:block">
       <Label>{t("材料")}</Label>

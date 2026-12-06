@@ -8568,22 +8568,13 @@ async function portfolioNumbersMatchLogic(ctx) {
       for (const piece of [cells.quantity, cells.price].filter(Boolean)) assert(rows[i].some((c) => c === piece), `record ${i}: ${piece} is not in ${JSON.stringify(rows[i])}`);
       if (cells.fee) assert(rows[i].some((c) => c.endsWith(cells.fee)), `record ${i}: the fee ${cells.fee} is missing`);
     });
-    // the research lines: the percentages and the model of the logic's own pick
-    const forecasts = forecastList(new URLSearchParams("symbols=AAPL,NVDA,TSLA,MSFT&state=open&limit=200"), state).forecasts;
+    // no research lines: an open position shows the plan and its records only (2026-12-06)
     for (const p of data.positions) {
-      const rec = researchRecord(p.symbol, forecasts, JUDGMENTS);
       await page.locator(`[data-testid=pf-position][data-symbol=${p.symbol}] [data-testid=pf-toggle]`).click();
-      const panel = page.locator(`[data-testid=pf-position][data-symbol=${p.symbol}] [data-testid=pf-research]`);
-      await panel.waitFor();
-      if (!rec.forecast && !rec.judgment) { await page.waitForFunction((s) => document.querySelector(`[data-testid=pf-position][data-symbol=${s}] [data-testid=pf-research]`)?.textContent.includes("暂无研究记录"), p.symbol, { timeout: 8000 }); continue; }
-      if (rec.forecast) {
-        const line = (await panel.locator("[data-testid=pf-research-forecast]").innerText()).replace(/\s+/g, " ");
-        const { bearish, neutral, bullish } = rec.forecast.percent;
-        assert(line.includes(`下跌 ${bearish}% · 持平 ${neutral}% · 上涨 ${bullish}%`) && line.includes(rec.forecast.targetDate) && line.includes(rec.forecast.model), `${p.symbol}: forecast line "${line}"`);
-      } else assert((await panel.locator("[data-testid=pf-research-forecast]").count()) === 0, `${p.symbol}: a forecast line without a forecast`);
-      assert((await panel.locator("[data-testid=pf-research-judgment]").count()) === (rec.judgment ? 1 : 0), `${p.symbol}: judgment line count`);
+      await page.locator(`[data-testid=pf-position][data-symbol=${p.symbol}] [data-testid=pf-panel]`).waitFor();
+      assert((await page.locator("[data-testid=pf-research]").count()) === 0, `${p.symbol}: a research area in the open position`);
     }
-    return `${Object.keys(want).length} tiles, cash, ${data.positions.length} positions x 8 cells, ${rows.length} records and the research lines equal what portfolio-items.mjs / researchRecord give for the same fixture`;
+    return `${Object.keys(want).length} tiles, cash, ${data.positions.length} positions x 8 cells, ${rows.length} records equal what portfolio-items.mjs gives for the same fixture; no research lines`;
   } finally { await view.close(); }
 }
 
@@ -8605,7 +8596,7 @@ async function portfolioNoTradeWording(ctx) {
       const { page } = view;
       if (locale === "en-US") { await page.evaluate(() => { localStorage.setItem("market-evidence-agent:locale:v1", "en-US"); }); await page.reload({ waitUntil: "load" }); await page.waitForSelector(PF_TABLE, { timeout: 30000 }); await settle(page); }
       await sweep(page, `${locale} page`);
-      await page.locator("[data-testid=pf-position][data-symbol=AAPL] [data-testid=pf-toggle]").click(); await page.locator("[data-testid=pf-research]").waitFor(); await settle(page);
+      await page.locator("[data-testid=pf-position][data-symbol=AAPL] [data-testid=pf-toggle]").click(); await page.locator("[data-testid=pf-panel]").waitFor(); await settle(page);
       await sweep(page, `${locale} open row`);
       await page.locator("[data-testid=record-open]").click(); await page.locator("[data-testid=record-dialog]").waitFor();
       for (const kind of Object.keys(KIND_LABEL)) { await page.locator("[data-testid=record-kind] input[type=radio]").evaluateAll((els, k) => els.find((e) => e.value === k).click(), kind); await sweep(page, `${locale} dialog ${kind}`); }
@@ -8653,26 +8644,22 @@ async function portfolioKeyboard(ctx) {
   } finally { await view.close(); }
 }
 
-/** One position opens at a time; the one disclaimer of the research area is on screen once; its lines link to the forecast and the judgment pages; the model's opinion is labelled. */
+/** One position opens at a time, and it holds no research lines: no forecast or judgment line, link or disclaimer, and the page asks the server for neither (2026-12-06). */
 async function portfolioResearchArea(ctx) {
   const view = await openPortfolio(ctx, "portfolio research");
   try {
     const { page } = view;
     await page.locator("[data-testid=pf-position][data-symbol=AAPL] [data-testid=pf-toggle]").click();
-    await page.locator("[data-testid=pf-research-forecast]").waitFor();
-    assert((await page.locator("[data-testid=pf-panel]").count()) === 1, "more than one row is open");
-    assert((await page.getByText("概率未经校准，属实验性信息。仅供参考，买不买由你决定。").count()) === 1, "the disclaimer is not on screen exactly once");
-    const card = page.locator("[data-testid=pf-research-opinion]");
-    assert((await card.locator("[data-slot=opinion-label]").innerText()).includes("模型意见"), "the research area is not labelled 模型意见");
-    const hrefs = await card.locator("a").evaluateAll((els) => els.map((el) => el.getAttribute("href")));
-    assert(hrefs.length === 2 && /^#\/research\/forecasts\/[^/]+$/.test(hrefs[0]) && /^#\/research\/judgments\/[^/]+$/.test(hrefs[1]), `links ${JSON.stringify(hrefs)}`);
-    const colours = await card.locator("[data-testid=pf-research-forecast], [data-testid=pf-research-judgment]").evaluateAll((els) => els.map((el) => getComputedStyle(el).color));
-    const [up, down] = [await tokenColour(page, "--up"), await tokenColour(page, "--down")];
-    assert(colours.length === 2 && new Set(colours).size === 1 && !colours.includes(up) && !colours.includes(down), `the lines are not one plain colour: ${colours} (up ${up}, down ${down})`);
+    await page.locator("[data-testid=pf-panel]").waitFor();
     await page.locator("[data-testid=pf-position][data-symbol=MSFT] [data-testid=pf-toggle]").click();
-    await page.waitForFunction(() => document.querySelector("[data-testid=pf-position][data-symbol=MSFT] [data-testid=pf-research]")?.textContent.includes("暂无研究记录"), null, { timeout: 8000 });
-    assert((await page.getByText("概率未经校准").count()) === 0, "the disclaimer shows where there is no probability");
-    return "one row open at a time; one disclaimer; 模型意见 label; links to #/research/forecasts/<id> and #/research/judgments/<id>; plain colour; 暂无研究记录 for a symbol with none";
+    await page.locator("[data-testid=pf-position][data-symbol=MSFT] [data-testid=pf-panel]").waitFor();
+    await settle(page);
+    assert((await page.locator("[data-testid=pf-panel]").count()) === 1, "more than one row is open");
+    assert((await page.locator("[data-testid=pf-research], [data-testid=pf-research-forecast], [data-testid=pf-research-judgment]").count()) === 0, "a research area is in the open position");
+    assert((await page.getByText("概率未经校准").count()) === 0 && (await page.locator('[data-testid=pf-panel] a[href^="#/research/forecasts"], [data-testid=pf-panel] a[href^="#/research/judgments"]').count()) === 0, "a forecast link or disclaimer is on the page");
+    const asked = view.mock.requests.filter((request) => /\/v2\/(forecasts|earnings-judgments)/.test(request.path)).map((request) => request.path);
+    assert(asked.length === 0, `the page asked for ${asked.join(" | ")}`);
+    return "one row open at a time; no research area, forecast or judgment link, or disclaimer; no forecast or judgment request";
   } finally { await view.close(); }
 }
 
@@ -12321,7 +12308,7 @@ const CHECKS = [
   ["portfolio-numbers-match-logic: the tiles, the cells, the records and the research lines equal what portfolio-items.mjs gives for the same data", portfolioNumbersMatchLogic],
   ["portfolio-no-trade-wording: no order wording, no 买入 / 卖出 button; the empty state says the assistant does not trade", portfolioNoTradeWording],
   ["portfolio-keyboard: Tab, Enter, type and Enter open a row, change the plan and save it; Space closes", portfolioKeyboard],
-  ["portfolio-research-area: one row open, one disclaimer, 模型意见 label, links to the forecast and judgment pages", portfolioResearchArea],
+  ["portfolio-research-area: one row open; no forecast or judgment lines, links or disclaimer; the page asks for no forecast", portfolioResearchArea],
   ["portfolio-states: skeleton after 400 ms, error bar + 重试, unreachable wording, a failed refresh keeps the numbers, empty state, 仅供参考", portfolioStates],
   ["portfolio-dialog-breakpoint: the record draft survives dialog <-> drawer; no old-UI marker or class on the page", portfolioDialogBreakpoint],
   ["routines-badge-equals-tab: the sidebar's 任务 number = the 待你确认 tab's number = the live cards on it; handling one drops all three together; an expired proposal and a confirmed write are lines, not counted; the phone's bar says the same", routinesBadgeEqualsTab],
