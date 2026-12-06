@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, Uuid, func, text as sql_text
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, func, text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
 
@@ -120,6 +120,20 @@ class AgentProfileItem(Base):
     # Stage 4f: the role template he chose that wrote this line (a label only; nothing reads it to decide anything).  Added to older tables by
     # ``agent_profile.ensure_template_column``.
     template: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class AgentConversationRecallVector(Base):
+    """The meaning of one ``AgentConversationRecall`` row as a vector (``recall_vectors``), so a past conversation is found by what it
+    was about and not only by the words it used.  Derived: ``text_hash`` says which text the vector was made from, and a row whose
+    text has changed is embedded again.  ``vector`` is 1024 little-endian float32, unit length."""
+    __tablename__ = "agent_conversation_recall_vectors"
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    vector: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
 class AgentConversationRecall(Base):

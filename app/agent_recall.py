@@ -221,25 +221,64 @@ def _score(row: AgentConversationRecall, wanted: list[str]) -> tuple[int, int]:
     return len(matched), hits
 
 
-def search(owner: str, query: str, limit: int = MAX_LIMIT, *, exclude: str | None = None, bot_ids=None) -> list[dict]:
+RRF_K = 60       # reciprocal-rank fusion: a conversation's place in each list counts, not the two scores' different scales
+BY_WORDS, BY_MEANING = "字面", "意思"
+
+
+def search(owner: str, query: str, limit: int = MAX_LIMIT, *, exclude: str | None = None, bot_ids=None, info: dict | None = None) -> list[dict]:
     """The owner's conversations that best match the query, one line each (best-matching row).  ``bot_ids``
-    None: every line; otherwise only those bots' lines."""
+    None: every line; otherwise only those bots' lines.
+
+    Two ways of looking, merged: the words of the question in the row (``_score``), and the row's meaning against the question's
+    (``recall_vectors``), so a conversation is found when the question uses other words for it.  Each item says which way found
+    it (``matched_by``).  ``info``, when given, is filled with ``by_meaning``: "used", or why meaning could not be used and the
+    search went by words alone."""
+    from . import recall_vectors
     wanted = terms(query)
-    if not wanted:
+    if not wanted and not str(query or "").strip():
         return recent(owner, limit=limit, exclude=exclude, bot_ids=bot_ids)
     limit = max(1, min(MAX_LIMIT, int(limit)))
-    best: dict[str, tuple] = {}
+    lexical: dict[str, tuple] = {}
     with SessionLocal() as db:
-        for order, (row, updated_at, bot_id, bot_name) in enumerate(_rows(db, owner, exclude, bot_ids)):
-            matched, hits = _score(row, wanted)
+        scanned = _rows(db, owner, exclude, bot_ids)
+        for order, (row, updated_at, bot_id, bot_name) in enumerate(scanned):
+            matched, hits = _score(row, wanted) if wanted else (0, 0)
             if not matched:
                 continue
             key = (matched, hits, -order)
             cid = str(row.conversation_id)
-            if cid not in best or key > best[cid][0]:
-                best[cid] = (key, _item(row, updated_at, bot_id, bot_name))
-    ranked = sorted(best.values(), key=lambda value: value[0], reverse=True)[:limit]
-    return [item for _key, item in ranked]
+            if cid not in lexical or key > lexical[cid][0]:
+                lexical[cid] = (key, _item(row, updated_at, bot_id, bot_name))
+        cosines, why = recall_vectors.rank(db, owner, query, [row for row, *_ in scanned])
+    if info is not None:
+        info["by_meaning"] = "used" if why is None else f"unavailable: {why}"
+    meaning: dict[str, tuple] = {}
+    for order, (row, updated_at, bot_id, bot_name) in enumerate(scanned):
+        cosine = cosines.get((row.conversation_id, row.seq))
+        if cosine is None or cosine < recall_vectors.FLOOR:
+            continue
+        cid = str(row.conversation_id)
+        if cid not in meaning or (cosine, -order) > meaning[cid][0]:
+            meaning[cid] = ((cosine, -order), _item(row, updated_at, bot_id, bot_name))
+    if not lexical and not meaning:
+        return [] if wanted or why is None else recent(owner, limit=limit, exclude=exclude, bot_ids=bot_ids)
+    fused: dict[str, list] = {}
+    for label, found in ((BY_WORDS, lexical), (BY_MEANING, meaning)):
+        for place, (cid, (_key, item)) in enumerate(sorted(found.items(), key=lambda kv: kv[1][0], reverse=True)):
+            entry = fused.setdefault(cid, [0.0, item, []])
+            entry[0] += 1.0 / (RRF_K + place + 1)
+            entry[2].append(label)
+            if label == BY_WORDS:
+                entry[1] = item          # the row whose words matched is the line shown
+    ranked = sorted(fused.values(), key=lambda entry: entry[0], reverse=True)[:limit]
+    return [{**item, "matched_by": "＋".join(labels)} for _score_, item, labels in ranked]
+
+
+def retrieval_note(info: dict) -> str:
+    """What the reading model is told about how the search was done."""
+    if info.get("by_meaning") == "used":
+        return "按字面和按意思两种方式查的；每条的 matched_by 写着是哪种方式找到的。"
+    return "这次只按字面查（按意思检索暂时不可用）；没找到时可以换个说法或换成当时可能用的词再查一次。"
 
 
 MESSAGE_SNIPPET_CHARS = 320

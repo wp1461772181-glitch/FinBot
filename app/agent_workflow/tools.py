@@ -226,16 +226,17 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
         from .. import agent_recall as recall
         if not is_owner:return error('owner_login_required')
         # A bot recalls its own line (its older, summarized part too); the default bot every bot's line.
-        bot=getattr(context,'bot_id',None)
+        bot=getattr(context,'bot_id',None);how={}
         if bot:
-            rows=await asyncio.to_thread(recall.search,context.owner_hash,args['query'],args.get('limit',3),
-                                         bot_ids=None if context.bot_is_default else [bot])
+            rows=await asyncio.to_thread(lambda:recall.search(context.owner_hash,args['query'],args.get('limit',3),
+                                         bot_ids=None if context.bot_is_default else [bot],info=how))
             # Details a summary no longer holds: the original messages of this bot's own lines (with the
             # turn_id, so a citation there can be fetched with read_history_citation).
             hits=await asyncio.to_thread(recall.search_messages,context.owner_hash,args['query'],args.get('limit',3),bot_ids=[bot])
             rows=recall.attach_matches(rows,hits)
-        else:rows=await asyncio.to_thread(recall.search,context.owner_hash,args['query'],args.get('limit',3),exclude=context.conversation_id)
-        return {**result(rows,'past conversations'),'label':recall.LABEL,'note':recall.note()}
+        else:rows=await asyncio.to_thread(lambda:recall.search(context.owner_hash,args['query'],args.get('limit',3),exclude=context.conversation_id,info=how))
+        # How it was searched goes with the result: by meaning as well as by words, or by words alone and then another wording may find more.
+        return {**result(rows,'past conversations'),'label':recall.LABEL,'note':recall.note(),'retrieval':recall.retrieval_note(how)}
     if name=='read_past_conversation':
         # Any bot's line of this owner (the default bot reads the research bot's analysis); memory, not evidence.
         from .. import agent_recall as recall
