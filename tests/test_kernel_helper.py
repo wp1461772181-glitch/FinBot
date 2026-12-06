@@ -41,6 +41,7 @@ GOLDEN = {
     # 11-29 review fixes: act's directory also writes the research queue, scan_official, create_routine, set_watch_preset and the two save operations in full, plus a choice note; more_tools runs a tool with no required argument.
     # 11-29 tools: load when used (step 1): twelve rarely used reads move behind the one entry tool more_tools, act's directory writes twelve
     # operations in full and names the rest, the system text gains the more_tools line.
+    # 11-30 thesis tracking WP2: act gains record_thesis and update_assumptions in tier 2 (the system text is unchanged: the sentence about carrying old assumptions sits with the operation).
     "owner": ("89d93815d31bf339455de5b77206df53494be647defb4f34538268a4be352526",
                "21df840d2f2602898776104bf3f392d8f8a5a726e409512788152ec4e3044cd0"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.

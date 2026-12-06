@@ -63,6 +63,8 @@ export const TOOL_LABELS = {
   delegate: "交给小助手",
   record_view: "记下看法",
   drop_view: "撤回看法",
+  record_thesis: "记下看法和依据",
+  update_assumptions: "改看法的依据",
   rate_alert: "记下提醒反馈",
   rate_answer: "记下回答反馈",
   report_missed: "记下漏报",
