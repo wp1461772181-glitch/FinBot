@@ -6,7 +6,7 @@ Unit kinds (the unit of ``threshold_low/high`` and of the stored value):
 ``usd``    US dollars, a flow (single quarter) or an instant fact;
 ``ratio``  a decimal, 0.70 for 70% (margins and growth rates);
 ``pp``     percentage points, 5 means 5 points (the two gross_margin_change keys, which the facts store already multiplied by 100).
-WP3 extends this module with the lookup and the comparison; the formatter below is shared so the card, the falsifier text and the reason line
+The lookup and the comparison are in ``thesis_numeric``; the formatter below is shared so the card, the falsifier text and the reason line
 write a number the same way.
 """
 from __future__ import annotations
@@ -60,20 +60,72 @@ def _plain(number: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def format_value(metric: str, value) -> str:
-    """A figure of ``metric`` as the owner reads it: ratio 0.682 -> '68.2%', pp 5 -> '5 个百分点', usd 1.23e9 -> '$12.3 亿' (≥1e8, else 万 or plain)."""
+def _places(count: int) -> Decimal:
+    return Decimal(1).scaleb(-count)
+
+
+def _tier_of(size: Decimal) -> str:
+    return "yi" if size >= Decimal("1e8") else "wan" if size >= Decimal("1e4") else "plain"
+
+
+def _fmt(metric: str, value, extra: int = 0, tier: str | None = None) -> str:
+    """``format_value`` with ``extra`` more decimals (0 is the everyday text).  A rounded zero is written without a sign ('0%', never '-0%').
+    ``tier`` (usd only) forces the scale ('yi' 亿, 'wan' 万, 'plain' dollars) instead of the one the figure's own size picks."""
     number = Decimal(str(value))
     unit = unit_of(metric)
     if unit == RATIO:
-        return f"{_plain((number * 100).quantize(Decimal('0.01')))}%"
+        return f"{_plain((number * 100).quantize(_places(2 + extra)) + 0)}%"
     if unit == PP:
-        return f"{_plain(number.quantize(Decimal('0.01')))} 个百分点"
+        return f"{_plain(number.quantize(_places(2 + extra)) + 0)} 个百分点"
     sign, size = ("-" if number < 0 else ""), abs(number)
-    if size >= Decimal("1e8"):
-        return f"{sign}${_plain((size / Decimal('1e8')).quantize(Decimal('0.1')))} 亿"
-    if size >= Decimal("1e4"):
-        return f"{sign}${_plain((size / Decimal('1e4')).quantize(Decimal('0.1')))} 万"
-    return f"{sign}${_plain(size.quantize(Decimal('0.01')))}"
+    tier = tier or _tier_of(size)
+    if tier == "yi":
+        return f"{sign}${_plain((size / Decimal('1e8')).quantize(_places(1 + extra)) + 0)} 亿"
+    if tier == "wan":
+        return f"{sign}${_plain((size / Decimal('1e4')).quantize(_places(1 + extra)) + 0)} 万"
+    return f"{sign}${_plain(size.quantize(_places(2 + extra)))}"
+
+
+def format_value(metric: str, value) -> str:
+    """A figure of ``metric`` as the owner reads it: ratio 0.682 -> '68.2%', pp 5 -> '5 个百分点', usd 1.23e9 -> '$12.3 亿' (≥1e8, else 万 or plain)."""
+    return _fmt(metric, value)
+
+
+MAX_EXTRA_DIGITS = 14
+
+
+_COMMON_TIER_SPAN = Decimal(1000)
+
+
+def _common_tier(metric: str, figures: list[Decimal]) -> str | None:
+    """The one dollar scale a whole comparison line is written in: the scale of the LARGEST magnitude among the value and its thresholds, so
+    99,999,600 against 100,000,000 reads '$0.999996 亿 ... $1 亿' and never '$10000 万 ... $1 亿' (two scales make equal-looking digits
+    impossible to tell apart).  Only when the figures are near each other (largest within 1000x of the smallest non-zero one); a line like
+    '$50' against '$1 亿' keeps each figure's own scale, since a shared scale would write the small one as '$0 亿'.  None = own scales."""
+    if unit_of(metric) != USD:
+        return None
+    sizes = [abs(f) for f in figures]
+    biggest = max(sizes)
+    nonzero = [s for s in sizes if s > 0]
+    if not nonzero or biggest / min(nonzero) > _COMMON_TIER_SPAN:
+        return None
+    return _tier_of(biggest)
+
+
+def format_against(metric: str, value, thresholds) -> tuple[str, list[str]]:
+    """``(value text, threshold texts)`` for a comparison line.  The everyday text rounds (0.69996 and 0.70 are both '70%'), which would make a
+    line read '70%，低于 70%'; so whenever the value differs from a threshold but both would be written the same, every figure of the line is
+    written with one more decimal, until they differ.  Dollar figures of one line share one scale (``_common_tier``) so a value just under a 万/亿
+    boundary is not written on a different scale from its threshold.  Only the writing changes: the comparison itself is done on the exact
+    Decimals elsewhere."""
+    exact = Decimal(str(value))
+    wanted = [Decimal(str(t)) for t in thresholds]
+    tier = _common_tier(metric, [exact, *wanted])
+    for extra in range(MAX_EXTRA_DIGITS + 1):
+        shown, marks = _fmt(metric, exact, extra, tier), [_fmt(metric, t, extra, tier) for t in wanted]
+        if all(text != shown or t == exact for text, t in zip(marks, wanted)):
+            return shown, marks
+    return shown, marks
 
 
 def default_falsifier(metric: str, comparator: str, low, high=None) -> str:
