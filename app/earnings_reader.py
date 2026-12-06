@@ -22,12 +22,15 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
-READER_VERSION = "earnings-reader-v1"
+# v2 (2026-12-06): the reading call also picks management's words, and the judge reads those as commentary in place of the
+# paragraphs a quote-and-verb filter chose.  A blind-test verdict for v1 does not carry over (earnings_monitor.gate_status).
+READER_VERSION = "earnings-reader-v2"
 ROLE = "earnings"
 MIN_SIGMA_DAYS = 20
 MOVE_FLOOR = 0.03
 JUDGE_SOURCE_CHARS = 30_000
 EXTRACT_SOURCE_CHARS = 60_000
+MANAGEMENT_MAX, MANAGEMENT_QUOTE_CHARS = 3, 600
 
 Price = tuple[date, float]
 
@@ -85,6 +88,10 @@ class ReleaseFacts:
     # the token as written: a float keeps no trailing zero.  None when unknown.  Recorded by code; the model is asked for nothing new.
     revenue_step: float | None = None
     unverified_fields: list[str] = field(default_factory=list)
+    # What management said about what comes next, in the release's own words, as the reading model picked them (it reads the whole
+    # release; a paragraph filter by quote marks and a verb list used to stand here and missed any other way of writing).  Each is
+    # {"quote", "verified"}: verified says the quote was found word for word in the release.
+    management: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -235,6 +242,9 @@ EXTRACT_PROMPT = """你从一份上市公司财报新闻稿里抄数字。只输
 - guidance_revenue：公司给下一季的营收指引区间
 - guidance_gross_margin：下一季 non-GAAP 毛利率指引
 - guidance_eps：下一季 non-GAAP 每股收益指引
+- management：管理层自己对后市的说法（需求、供给、订单、行业景气、对下几个季度的把握），最多 3 条，最要紧的放前面。
+  这个字段是一个数组，每条只给 quote：原文里连续的一句或一小段，逐字照抄，不翻译、不改写、不拼接。带不带引号、用什么动词都算；
+  只是复述本季数字的话不算。
 原文里没有的字段整个省略，不要猜，不要推算，不要换算币种。"""
 
 
@@ -373,7 +383,16 @@ async def extract_release(text: str, model: dict) -> ReleaseFacts:
     if entry and not ok:
         facts.unverified_fields.append("guidance_eps")
 
+    for item in data.get("management") if isinstance(data.get("management"), list) else []:
+        quote = str((item.get("quote") if isinstance(item, dict) else item) or "").strip()[:MANAGEMENT_QUOTE_CHARS]
+        if quote and len(facts.management) < MANAGEMENT_MAX:
+            facts.management.append({"quote": quote, "verified": _in_text(quote, haystack)})
     return facts
+
+
+def management_text(facts: ReleaseFacts) -> str:
+    """Management's own words as the judge reads them next to the release: one quote a paragraph."""
+    return "\n\n".join(item["quote"] for item in facts.management)
 
 
 # --- judge ------------------------------------------------------------------------------------------------
@@ -400,8 +419,8 @@ JUDGE_PROMPT = """你是读财报的人，要像一个懂这家公司的行业�
 
 def _judge_payload(facts: ReleaseFacts, comparison: Comparison, commentary: str, after_hours_return) -> str:
     from dataclasses import asdict
-    # revenue_step is the consensus line's, not the judge's: its input stays as the blind test saw it
-    payload = {"facts": {k: v for k, v in asdict(facts).items() if k not in ("source_text", "revenue_step")},
+    # revenue_step is the consensus line's, not the judge's; management goes in as commentary, once
+    payload = {"facts": {k: v for k, v in asdict(facts).items() if k not in ("source_text", "revenue_step", "management")},
                "comparison": asdict(comparison), "commentary": commentary or "",
                "after_hours_return": after_hours_return,
                "release_text": facts.source_text[:JUDGE_SOURCE_CHARS]}

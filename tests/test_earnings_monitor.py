@@ -62,10 +62,13 @@ class FakeReader:
         facts = er.ReleaseFacts(revenue=_num(text, "rev"), gross_margin=_num(text, "gm"), eps=_num(text, "eps"),
                                 eps_gaap=_num(text, "gg") and 0.0, source_text=text)
         facts.guidance = er.Guidance(revenue_low=_num(text, "gl"), revenue_high=_num(text, "gh"), eps=_num(text, "ge"), gross_margin=_num(text, "ggm"))
+        said = re.search(r'"([^"]+)"', text)       # the scripted reader's pick of management's words
+        facts.management = [{"quote": said.group(1), "verified": True}] if said else []
         return facts
 
     async def judge(self, facts, comparison, commentary, after_hours_return, model):
         self.judged.append(after_hours_return)
+        self.commentary = commentary
         direction, confidence = self.verdict
         return er.Judgment(direction=direction, confidence=confidence, counter_argument="财报前已跌，部分利空已反映",
                            reasons=[{"text": "新指引营收中值低于本季", "quote": "gl=14.5"},
@@ -208,6 +211,7 @@ def test_validated_model_follow_up_has_no_label_and_flags_disagreement(owner, tm
     first(reader=reader)
     em.tick(E_AT + timedelta(minutes=31), sources=FakeSources(after_hours=0.04), reader=reader)
     body = [i for i in items() if i[0].endswith(":followup")][0][1]
+    assert "the PC slowdown continues" in reader.commentary      # the judge reads the words the first reading picked, kept with the event
     assert "未经盲测" not in body and "把握：高" in body
     assert "分歧" in body and "+4.0%" in body                            # judged down, after-hours is up
 
@@ -228,10 +232,15 @@ def test_first_message_fallbacks_and_unverified_notice():
     ev = EarningsEvent(symbol="INTC", accepted_at=E_AT, source_url="https://sec.gov/x")
     facts = er.ReleaseFacts(unverified_fields=["revenue"])
     comparison = er.Comparison()
-    _, body = em.render_first(ev, facts, comparison, False, "")
+    _, body = em.render_first(ev, facts, comparison, False)
     assert "部分数字引文待核对（请以原文为准）" in body
     assert "未从新闻稿中提取到标准格式的下季指引（请以原文为准）" in body
-    assert "未匹配到标准格式的高管引语段落（请以原文为准）" in body
+    assert "新闻稿里没有摘到管理层对后市的说法（请以原文为准）" in body
+    facts.management = [{"quote": "Demand for our data center products remains very strong", "verified": True},
+                        {"quote": "we expect supply to stay tight", "verified": False}, {"quote": "a third one", "verified": True}]
+    _, body = em.render_first(ev, facts, comparison, False)
+    assert "· Demand for our data center products remains very strong\n" in body and "· we expect supply to stay tight（引文待核对）" in body
+    assert "a third one" not in body and "没有摘到" not in body
 
 
 def test_followup_timer_survives_restart(owner):

@@ -199,3 +199,24 @@ def test_judge_prompt_carries_the_calibration_logic_not_a_threshold():
     p = er.JUDGE_PROMPT
     assert "指引" in p and "惯常" in p and "不要" in p
     assert "超预期" in p          # explicitly says a plain beat percentage is not the criterion
+
+
+def test_management_words_are_the_models_pick_from_the_whole_release_marked_when_not_found_word_for_word(monkeypatch):
+    # no quote marks and no "said": the paragraph filter that stood here before would have shown nothing
+    release = INTC_RELEASE + "\n\nLooking ahead, management sees demand for AI servers outpacing supply through next year.\n"
+    _fake(monkeypatch, {"management": [
+        {"quote": "management sees demand for AI servers outpacing supply through next year"},
+        {"quote": "we are very confident about next year"},                               # not in the release
+        "Looking ahead", {"quote": ""}, {"quote": "a fourth one"}]})
+    facts = run(er.extract_release(release, {"name": "x"}))
+    assert facts.management == [
+        {"quote": "management sees demand for AI servers outpacing supply through next year", "verified": True},
+        {"quote": "we are very confident about next year", "verified": False},
+        {"quote": "Looking ahead", "verified": True}]
+    assert er.management_text(facts).split("\n\n")[0].startswith("management sees demand")
+    # the judge reads them as commentary, and they are not repeated inside its facts
+    payload = json.loads(er._judge_payload(facts, er.Comparison(), er.management_text(facts), None))
+    assert "management" not in payload["facts"] and "outpacing supply" in payload["commentary"]
+    assert "management" in er.EXTRACT_PROMPT
+    _fake(monkeypatch, {"revenue": {"quote": "x", "number": "1"}})
+    assert run(er.extract_release(release, {"name": "x"})).management == []
