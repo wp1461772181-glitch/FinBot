@@ -147,3 +147,10 @@ def test_a_question_with_nothing_to_look_for_gets_the_newest_conversations_and_n
         assert [i["conversation_id"] for i in recall.search(OWNER, question, info=info)] == [tsla]
         assert info == {"by_meaning": "not_asked"} and "最近" in recall.retrieval_note(info)
     assert fake_embed.calls == []
+
+
+def test_the_question_is_embedded_without_the_words_that_only_say_remember_when():
+    _talk("TSLA 交付量", "TSLA 三季度交付量怎么看")
+    assert recall.meaning_query("上次我们聊过电动车的那个") == "电动车的" and recall.meaning_query("上次之前") == "上次之前"
+    recall.search(OWNER, "上次我们聊过电动车的那个")
+    assert fake_embed.calls[0][0] == "电动车的"

@@ -221,6 +221,16 @@ def _score(row: AgentConversationRecall, wanted: list[str]) -> tuple[int, int]:
     return len(matched), hits
 
 
+_FILLER = re.compile("|".join(map(re.escape, sorted(_STOP_WORDS, key=len, reverse=True))))
+
+
+def meaning_query(query: str) -> str:
+    """The question as it is embedded: without the words that only say "remember when" (上次、之前、聊过…).  With them a
+    conversation that is only a greeting came out closest to 「上次聊电动车那次」 (measured on the box, 2026-12-06)."""
+    cleaned = " ".join(_FILLER.sub(" ", str(query or "")).split())
+    return cleaned or str(query or "").strip()
+
+
 RRF_K = 60       # reciprocal-rank fusion: a conversation's place in each list counts, not the two scores' different scales
 BY_WORDS, BY_MEANING = "字面", "意思"
 
@@ -256,7 +266,7 @@ def search(owner: str, query: str, limit: int = MAX_LIMIT, *, exclude: str | Non
             cid = str(row.conversation_id)
             if cid not in lexical or key > lexical[cid][0]:
                 lexical[cid] = (key, item)
-    cosines, why = recall_vectors.rank(owner, query, [plain for plain, _item_ in scanned])
+    cosines, why = recall_vectors.rank(owner, meaning_query(query), [plain for plain, _item_ in scanned])
     if info is not None:
         info["by_meaning"] = "used" if why is None else f"unavailable: {why}"
     meaning: dict[str, tuple] = {}

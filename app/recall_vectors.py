@@ -22,12 +22,18 @@ import uuid
 
 log = logging.getLogger(__name__)
 
-QUERY_TIMEOUT_SECONDS = 6.0     # a question waits this long for its vector, then recall goes on by words
+# Measured from the box (2026-12-06, ten requests): eight took 0.7-1.4 s, two took 7-8 s.  So a question gives a request 3 s and
+# asks once more: the slow one is dropped and its repeat is usually a fast one.  Both failing, recall goes on by words.
+QUERY_TIMEOUT_SECONDS = 3.0
+QUERY_ATTEMPTS = 2
 DOWN_SECONDS = 60.0             # after a failed request, searches in this time go by words without asking again
 TOP_UP_ROWS = 24                # rows without a current vector that one search embeds along with its question
 BATCH = 48
 TEXT_CHARS = 2400               # of a row's title and text; the model reads about this much well
-FLOOR = 0.5                     # cosine below this is not "about the same thing" (bge-m3; see tests and the box measurement)
+# Cosine below this is not "about the same thing".  On the owner's own rows (the shadow copy, 2026-12-06) questions about things
+# never discussed (a recipe, a football result) peaked at 0.43-0.47 and questions about things discussed at 0.55-0.66.  What passes
+# is a hint, shown as found by meaning, for the reading model to weigh.
+FLOOR = 0.5
 
 
 def row_text(title: str, text: str) -> str:
@@ -47,9 +53,9 @@ def _key(environ=os.environ) -> str | None:
         return None
 
 
-def embed(texts: list[str], *, timeout: float = QUERY_TIMEOUT_SECONDS, attempts: int = 1) -> list[list[float]]:
-    """Unit vectors for the texts, or an exception whose text is safe to show (never the key or the response).  A question asks
-    once and waits ``timeout``; the indexer's own client (``box_index.OpenRouterEmbedder``) retries, which a question should not sit through."""
+def embed(texts: list[str], *, timeout: float = QUERY_TIMEOUT_SECONDS, attempts: int = QUERY_ATTEMPTS) -> list[list[float]]:
+    """Unit vectors for the texts, or an exception whose text is safe to show (never the key or the response).  The indexer's own
+    client (``box_index.OpenRouterEmbedder``) waits a minute and retries three times, which a question should not sit through."""
     import httpx
 
     from . import model_usage
@@ -60,7 +66,7 @@ def embed(texts: list[str], *, timeout: float = QUERY_TIMEOUT_SECONDS, attempts:
     began, last = time.monotonic(), RuntimeError("embedding_failed")
     for attempt in range(max(1, attempts)):
         if attempt:
-            time.sleep(1.0 * attempt)
+            time.sleep((1.0 if timeout > 10 else 0.2) * attempt)
         try:
             response = httpx.post(EMBED_URL, json={"model": EMBED_MODEL, "input": list(texts), "encoding_format": "float"},
                                   headers={"Authorization": "Bearer " + key}, timeout=httpx.Timeout(timeout, connect=min(3.0, timeout)))
