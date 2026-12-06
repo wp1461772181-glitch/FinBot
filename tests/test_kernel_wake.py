@@ -745,3 +745,40 @@ def test_sentinel_payload_carries_the_filing(tmp_path):
     payload = sentinel.alert_payload(alert_id, {"symbol": "NVDA", "kind": "filing", "text": "【新公告】NVDA 8-K", "held": True,
                                                 "filing": {"form": "8-K", "items": ["5.02"], "url": "u", "accession": "a"}})
     assert payload["kind"] == "filing" and payload["filing"]["items"] == ["5.02"] and payload.get("tier") is None
+
+
+def test_every_time_in_the_wake_data_is_beijing_time_next_to_the_time_now():
+    """11-28 / 12-06: the alert's ``created_at`` came as epoch seconds and the stored rows as UTC ISO, while nothing said what time it was;
+    now 「现在」 leads the data and every moment in it is Beijing time to the minute."""
+    from datetime import UTC, datetime
+    now = datetime(2026, 12, 6, 1, 30, tzinfo=UTC)                      # Sunday 09:30 in Beijing
+    told = [{"at": "2026-12-05T23:10:00+00:00", "symbol": "NVDA", "message": "已经说过"}]
+    outbox = [{"at": "2026-12-05T16:05:00.123456+00:00", "source": "duty", "text": "早些时候"}]
+    feedback = [{"at": None, "symbol": "AAPL", "kind": "short", "text": "x", "verdict": "useful"}]
+    follow = event(kind="follow_up", created_at=1_765_000_000, follow_up={"what": "看财报", "due_at": "2026-12-06T00:00:00+00:00",
+                                                                        "due_label": "12-06 08:00"})
+    block = prompt.wake_block(follow, {"held": True}, told, outbox, feedback, now=now)
+    assert block.startswith("【现在】北京时间 2026-12-06（周日）09:30。下面资料里的时间也都是北京时间。\n\n")
+    assert '"at": "2026-12-06 07:10"' in block and '"at": "2026-12-06 00:05"' in block
+    assert '"created_at": "2025-12-06 13:46"' in block                   # epoch seconds from the sentinel
+    assert '"due_at": "2026-12-06 08:00"' in block and '"due_label": "12-06 08:00"' in block
+    assert '"at": null' in block and "+00:00" not in block and "1765000000" not in block
+    # the inputs themselves are left as they were (the duty log and the replay keep the raw rows)
+    assert told[0]["at"] == "2026-12-05T23:10:00+00:00" and follow["created_at"] == 1_765_000_000
+
+
+def test_a_time_with_no_zone_or_no_time_at_all_is_left_as_it_is():
+    assert prompt._beijing_minute("10:30") == "10:30"
+    assert prompt._beijing_minute("2026-12-05 10:30") == "2026-12-05 10:30"       # no zone: not guessed
+    assert prompt._beijing_minute(True) is True and prompt._beijing_minute(None) is None
+    assert prompt._in_beijing({"price": 120.0, "members": [{"at": 0}]}) == {"price": 120.0, "members": [{"at": "1970-01-01 08:00"}]}
+
+
+def test_a_real_wake_turn_shows_the_time_now_and_its_outbox_in_beijing_time(env):
+    with SessionLocal() as db:
+        db.add(AgentTelegramMessage(owner_hash=OWNER_HASH, bot_id=None, source="duty", text="上一条跟进", status="sent"))
+        db.commit()
+    fake = script(env, [step(calls=[decide()])])
+    judge()
+    system = fake.calls[0]["messages"][0]["content"]
+    assert "【现在】北京时间 " in system and "+00:00" not in system
