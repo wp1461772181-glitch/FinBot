@@ -373,3 +373,15 @@ def test_flag_off_the_message_is_the_earlier_one(monkeypatch):
     _model(monkeypatch, {"items": [_proposal(ids)]})
     review.run(OWNER, NOW, SINCE)
     assert "2. " not in _posted()[0] and "例：「先说结论 3」" not in _posted()[0]
+
+
+def test_a_long_message_keeps_its_start_and_end_and_the_gap_says_how_much_is_left_out(monkeypatch):
+    long = "开头先说结论。" + "中" * 3000 + "结尾：帮我看看这段讲了什么"
+    ids = _say([f"问题{i}" for i in range(9)] + [long])
+    _model(monkeypatch, {"items": []})
+    review.run(OWNER, NOW, SINCE)
+    shown = next(m for m in json.loads(review_calls[0]["user"])["messages"] if m["id"] == ids[-1])["text"]
+    assert shown.startswith("开头先说结论。") and shown.endswith("结尾：帮我看看这段讲了什么")
+    assert f"［…这条消息共 {len(long)} 字，中间省略 {len(long) - review.MESSAGE_VIEW_CHARS} 字…］" in shown
+    assert "中间省略" in review_calls[0]["system"]                      # the reader is told what the mark means
+    assert review.message_view("短消息") == "短消息" and review.message_view("字" * review.MESSAGE_VIEW_CHARS) == "字" * review.MESSAGE_VIEW_CHARS
