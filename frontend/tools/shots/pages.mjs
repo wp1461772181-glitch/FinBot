@@ -876,7 +876,7 @@ export const PAGES = [
   // nothing recorded, the read failing, and the market colours switched.
   { name: "portfolio", hash: "#/portfolio", ready: portfolioLoaded },
   { name: "portfolio-expanded", hash: "#/portfolio", ready: portfolioLoaded,
-    before: async (page) => { await page.locator("[data-testid=pf-toggle]").first().click(); await page.locator("[data-testid=pf-panel] [data-testid=pf-research-forecast]").waitFor({ timeout: 15000 }); } },
+    before: async (page) => { await page.locator("[data-testid=pf-toggle]").first().click(); await page.locator("[data-testid=pf-panel]").waitFor({ timeout: 15000 }); } },
   { name: "portfolio-record", hash: "#/portfolio", ready: portfolioLoaded,
     before: async (page) => {
       await holdViewportAnswers(page);

@@ -60,7 +60,7 @@ export function CompanyPage({ symbol }: { symbol: string }) {
     }
     const index = ws.symbols.indexOf(symbol);
     const ok = await confirm({
-      title: removeTitle(symbol, locale), description: t("它不再出现在自选和研究队列里；已有的预测和材料不会删除，可以随时再加回来。"),
+      title: removeTitle(symbol, locale), description: t("它不再出现在自选和研究队列里；已有的材料不会删除，可以随时再加回来。"),
       confirmLabel: t("移出"), cancelLabel: t("取消"), tone: "danger",
     });
     if (!ok) return;

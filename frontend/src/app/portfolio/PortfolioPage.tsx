@@ -16,7 +16,7 @@ import { PositionRow, PositionsHeader } from "./PositionsTable";
 import { RecordDialog } from "./RecordDialog";
 import { SummaryRow } from "./SummaryRow";
 import { planDraft } from "./portfolio-view.mjs";
-import { usePortfolio, useResearchLists } from "./use-portfolio";
+import { usePortfolio } from "./use-portfolio";
 
 /** The shape of the page while it is read: a row of tiles and a few rows of the table. */
 function PortfolioSkeleton() {
@@ -41,8 +41,7 @@ function PortfolioSkeleton() {
 export function PortfolioPage() {
   const { t } = useLocale();
   const { data, error, loading, reload } = usePortfolio();
-  const lists = useResearchLists(data?.positions.map(p => p.symbol) ?? []);
-  // One position is open at a time, so the research area (and its one disclaimer) is on screen once.  The plan drafts are kept here, per symbol, whether or not their row is open.
+  // One position is open at a time.  The plan drafts are kept here, per symbol, whether or not their row is open.
   const [open, setOpen] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, PortfolioPlanForm>>({});
   const [recording, setRecording] = useState(false);
@@ -100,7 +99,7 @@ export function PortfolioPage() {
             <PositionsHeader />
             {data.positions.map(position => <PositionRow key={position.symbol} position={position} open={open === position.symbol} unsaved={planDraft(position.plan, drafts[position.symbol]).changed}
               onToggle={() => setOpen(current => current === position.symbol ? null : position.symbol)}
-              panel={<PositionPanel position={position} transactions={data.transactions} draft={drafts[position.symbol]} lists={lists} busy={removing}
+              panel={<PositionPanel position={position} transactions={data.transactions} draft={drafts[position.symbol]} busy={removing}
                 onDraft={(symbol, form) => setDrafts(current => ({ ...current, [symbol]: form }))} onSavePlan={savePlan} onDelete={removeRecord} />} />)}
           </div>
         </section>}
