@@ -51,10 +51,18 @@ def run_sec_monitor() -> None:
 
         run_alert_hooks("filings")
     else:
-        from .official_monitor import run_once
+        from datetime import UTC, datetime
 
-        with SessionLocal() as db:
-            result = run_once(db=db, observed_at=None)
+        from .official_monitor import record_run, run_once
+
+        started = datetime.now(UTC)
+        try:
+            with SessionLocal() as db:
+                result = run_once(db=db, observed_at=None)
+        except Exception as exc:
+            record_run(started_at=started, error=f"{type(exc).__name__}: {exc}")
+            raise
+        record_run(started_at=result.observed_at, result=result)
     log.info("sec monitor: %s", result.as_dict())
 
 

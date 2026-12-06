@@ -302,7 +302,7 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
                 table={'monitor':'official_monitor_runs_v2','evaluations':'forecast_evaluations_v2','replays':'forecast_jobs_v2','revisions':'forecast_jobs_v2'}[kind]
                 from sqlalchemy import inspect
                 available={c['name'] for c in inspect(db.bind).get_columns(table)}
-                columns=[n for n in ('id','symbol','status','created_at','started_at','completed_at','evaluated_at','target_date') if n in available]
+                columns=[n for n in ('id','symbol','status','created_at','started_at','completed_at','evaluated_at','target_date','error_summary') if n in available]
                 filters=' WHERE symbol=:symbol' if args.get('symbol') and 'symbol' in available else ''
                 if args.get('symbol') and 'symbol' not in available:
                     if kind=='monitor':filters+=(' AND ' if filters else ' WHERE ')+"jsonb_exists(per_symbol_results,:symbol)"
@@ -311,7 +311,9 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
                 if kind=='replays':filters+=(' AND ' if filters else ' WHERE ')+"time_mode='historical_research'"
                 # "Is the revision done?": the manual revisions of a forecast, newest first.
                 if kind=='revisions':filters+=(' AND ' if filters else ' WHERE ')+"kind='manual_revision'"
-                rows=db.execute(text('SELECT '+','.join(columns)+' FROM '+table+filters+' ORDER BY '+('created_at' if 'created_at' in available else 'id')+' DESC LIMIT :limit'),args).mappings().all()
+                # Newest first by a time column: the monitor table has no created_at, and ordering its random UUIDs returned an arbitrary run as the newest.
+                order=next((n for n in ('created_at','started_at','evaluated_at') if n in available),'id')
+                rows=db.execute(text('SELECT '+','.join(columns)+' FROM '+table+filters+' ORDER BY '+order+' DESC LIMIT :limit'),args).mappings().all()
             if kind=='jobs':
                 from .actions import _status
                 rows=[{'id':str(r['id']),**_status(db,dict(r))} for r in rows]
