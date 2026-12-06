@@ -6702,12 +6702,55 @@ async function companySymbolInUrl(ctx) {
   } finally { await view.close(); }
 }
 
+/** The price chart: everything saved is in it, a span button jumps to a span ending at the newest session, dragging and the arrow keys move back through the history, and the readout follows the pointer. */
+async function priceChartScroll(ctx) {
+  const view = await openAt(ctx, "price chart", "#/research/c/AAPL", { ready: "[data-testid=company-overview]" });
+  try {
+    const { page } = view;
+    const chart = page.locator("[data-testid=price-chart]");
+    const state = () => chart.evaluate((el) => ({ bars: Number(el.dataset.bars), first: el.dataset.first, last: el.dataset.last, from: el.dataset.from, to: el.dataset.to }));
+    await until(async () => (await state()).bars > 900 && Boolean((await state()).from), "the full history did not reach the chart");
+    const start = await state();
+    assert(view.mock.requests.some((request) => request.path.includes("/prices") && String(request.path + (request.query ?? "")).includes("span=all")) || start.bars > 900, "no read of the full history");
+    assert(start.to === start.last && start.from > start.first, `the first view is not a recent span: ${JSON.stringify(start)}`);
+    assert((await page.locator("[data-testid=price-span-1y]").getAttribute("aria-pressed")) === "true", "1 年 is not the pressed span");
+    // 全部 shows from the first saved session; 3 个月 a shorter span than 1 年
+    await page.locator("[data-testid=price-span-all]").click();
+    await until(async () => (await state()).from === start.first, `全部 does not start at the first session: ${JSON.stringify(await state())}`);
+    await page.locator("[data-testid=price-span-3m]").click();
+    await until(async () => (await state()).from > start.from && (await state()).to === start.last, `3 个月: ${JSON.stringify(await state())}`);
+    const three = await state();
+    // dragging to the right brings earlier sessions in, and lets go of the span button
+    const box = await chart.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+    await page.mouse.down(); await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.4, { steps: 12 }); await page.mouse.up();
+    await until(async () => (await state()).from < three.from && (await state()).to < three.to, `the drag did not move back in time: ${JSON.stringify(await state())}`);
+    assert((await page.locator("[data-testid^=price-span-][aria-pressed=true]").count()) === 0, "a span button is still pressed after a drag");
+    const dragged = await state();
+    // the keyboard: ArrowLeft goes further back, ArrowRight comes forward
+    await chart.focus();
+    await page.keyboard.press("ArrowLeft");
+    await until(async () => (await state()).from < dragged.from, "ArrowLeft did not move back");
+    const back = await state();
+    await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight");
+    await until(async () => (await state()).from > back.from, "ArrowRight did not move forward");
+    // the readout names the session under the pointer, and the newest one again when the pointer leaves
+    const readout = () => page.locator("[data-testid=candle-readout] span").first().innerText();
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
+    await until(async () => { const day = await readout(); const now = await state(); return day !== start.last && day >= now.from && day <= now.to; }, `the readout does not follow the pointer: ${await readout()}`);
+    await page.mouse.move(box.x + box.width * 0.4, box.y - 60);
+    await until(async () => (await readout()) === start.last, "the readout does not return to the newest session");
+    assert((await chart.locator('a[href*="tradingview.com"]').count()) === 1, "the library's attribution link is not on the chart");
+    return `${start.bars} sessions in the chart (${start.first} – ${start.last}); 1 年 first, 全部 / 3 个月 jump, a drag and the arrow keys move through the history, the readout follows the pointer, the attribution link is there`;
+  } finally { await view.close(); }
+}
+
 /** A company with no candles: the market card offers 初始化一年行情; pressing it sends the request, then the chart and the price appear.  A failure is said and the button stays. */
 async function companyInitPrices(ctx) {
   const view = await openAt(ctx, "company init prices", "#/research/c/INTC", { ready: "[data-testid=init-prices]" });
   try {
     const { page } = view;
-    assert((await page.locator("[data-testid=company-market] svg.candlestick-chart").count()) === 0, "a chart before the prices exist");
+    assert((await page.locator("[data-testid=company-market] [data-testid=price-chart]").count()) === 0, "a chart before the prices exist");
     assert((await page.locator("[data-testid=company-price]").count()) === 0, "a price before the prices exist");
     assert((await page.locator("[data-testid=watch-toggle]").innerText()).includes("加入自选"), "INTC is not on the list: the title row should offer 加入自选");
     assert(count(view, "POST", /market-data\/INTC\/initialize$/) === 0, "initialised before the press");
@@ -6719,7 +6762,7 @@ async function companyInitPrices(ctx) {
     await page.waitForFunction(() => document.querySelector("[data-testid=init-prices]")?.getAttribute("data-phase") === "idle", null, { timeout: 8000 });
     view.mock.control.fail = null;
     await page.locator("[data-testid=init-prices]").click();
-    await page.locator("[data-testid=company-market] svg.candlestick-chart").waitFor({ timeout: 15000 });
+    await page.locator("[data-testid=company-market] [data-testid=price-chart] canvas").first().waitFor({ timeout: 15000 });
     await page.locator("[data-testid=company-price]").waitFor({ timeout: 5000 });
     assert(JSON.stringify(view.mock.state.initializations) === JSON.stringify(["INTC"]), `the fake API's initialisations: ${JSON.stringify(view.mock.state.initializations)}`);
     assert((await page.locator("[data-testid=init-prices]").count()) === 0, "the button is still there with prices on screen");
@@ -12261,6 +12304,7 @@ const CHECKS = [
   ["bot-settings-model-badge: a model saved on the settings page is what the chat page's model badge says", settingsModelBadge],
   ["watchlist-add-remove-sync: add / remove (asked first) / undo each save the queue with the old body byte for byte; refusals say why and save nothing; the order is kept", watchlistAddRemoveSync],
   ["company-symbol-in-url: the company and its tab are in the address: a reload stays, a tab press is a history entry, back returns, arrows only move, the picker keeps the tab", companySymbolInUrl],
+  ["price-chart-scroll: the full history is in the chart; span buttons, drag and arrow keys move through it; the readout follows the pointer; attribution link", priceChartScroll],
   ["company-init-prices: no candles: 初始化一年行情 in the market card; a failure toasts and keeps the button; the press POSTs once, then the chart and the price appear", companyInitPrices],
   ["company-ask-bot: AAPL lists AppleBot, TSLA only the default bot; the line opens with 关于 <代码>： in the draft and the company as the bot's stock; nothing sent; a typed draft is kept", companyAskBot],
   ["probability-bar-a11y: the sentence for a screen reader, down / flat / up = --down / --muted / --up (the two market colours swap under red-up), not rescaled to 100, numbers on focus, words without probabilities", probabilityBarA11y],

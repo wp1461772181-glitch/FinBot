@@ -272,7 +272,9 @@ async function watchlistLoaded(page) {
 /** The company overview with its blocks read: the chart is drawn, the lists have their rows. */
 async function companyLoaded(page) {
   await page.waitForSelector("[data-testid=company-overview]", { state: "visible", timeout: 30000 });
-  await page.waitForSelector("[data-testid=company-market] svg.candlestick-chart", { state: "visible", timeout: 30000 });
+  // The chart is a canvas: it is ready when everything saved is in it (the fixture's four years) and it has said which dates it shows.
+  await page.waitForSelector("[data-testid=company-market] [data-testid=price-chart] canvas", { state: "visible", timeout: 30000 });
+  await page.waitForFunction(() => { const chart = document.querySelector("[data-testid=price-chart]"); return Number(chart?.dataset.bars) > 300 && Boolean(chart.dataset.from); }, null, { timeout: 30000 });
   await page.waitForFunction(() => document.querySelectorAll("[data-testid=company-overview] [aria-busy=true]").length === 0, null, { timeout: 30000 });
 }
 

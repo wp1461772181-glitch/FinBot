@@ -1,6 +1,6 @@
 // Fixture entry: buildState() makes a fresh mutable state per browser context; registerRoutes() wires the handlers.
 import { ASK_MARKER, BOT, BUSY_MARKER, CONVERSATION, HOLD_MARKER, LOGIN_CODE, WATCHLIST } from "./ids.mjs";
-import { NO_PRICES, emptyPrices, prices } from "./common.mjs";
+import { NO_PRICES, emptyPrices, prices, pricesAll } from "./common.mjs";
 import { botList, BOT_TEMPLATES, MODEL_CATALOG, MODEL_ROLES } from "./bots.mjs";
 import { buildChat, CITATION_DETAILS, clarificationEvents, compactionNotice, conversationSummaries, CONTEXT_USAGE, streamEvents } from "./chat.mjs";
 import { filingInventory } from "./filings.mjs";
@@ -144,7 +144,7 @@ export function registerRoutes(route, reply) {
 
   // --- market data -------------------------------------------------------------------------------------
   // A symbol in NO_PRICES has no candles until the initialise request (below) has been made for it.
-  route.get("/v2/stocks/:symbol/prices", ({ params, state }) => (NO_PRICES.has(params.symbol) && !state.pricesInitialized?.has(params.symbol) ? emptyPrices(params.symbol) : prices(params.symbol)));
+  route.get("/v2/stocks/:symbol/prices", ({ params, query, state }) => (NO_PRICES.has(params.symbol) && !state.pricesInitialized?.has(params.symbol) ? emptyPrices(params.symbol) : query.get("span") === "all" ? pricesAll(params.symbol) : prices(params.symbol)));
   route.post("/market-data/:symbol/initialize", own(({ params, state }) => {
     state.pricesInitialized = new Set([...(state.pricesInitialized ?? []), params.symbol]);
     state.initializations = [...(state.initializations ?? []), params.symbol];

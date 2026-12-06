@@ -1,7 +1,6 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { ArrowRight, ExternalLink } from "lucide-react";
-import { CandlestickChart } from "../../CandlestickChart";
 import { EmptyState } from "@/components/state/EmptyState";
 import { ErrorBar } from "@/components/state/ErrorBar";
 import { SkeletonCard } from "@/components/state/Skeleton";
@@ -12,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { readMonitorStatus } from "./monitor/read-monitor";
 import { getMaterialLibrary } from "../../api/material-library";
 import { getFilingInventory, initializeMarketData } from "../../api/market-data";
+import { getV2PricesAll } from "../../api/prices";
 import type { PriceHistory } from "../../types";
 import { companyIsEmpty } from "../../company-page.mjs";
 import { monitorChip, signedChange, usableCandles } from "../../data-display.mjs";
@@ -39,11 +39,19 @@ function InitPrices({ symbol, onDone, compact = false }: { symbol: string; onDon
     onError={error => notify.error(actionMessage(error, "行情初始化失败，请登录个人账户后重试。"))}>{t("初始化一年行情")}</StatefulButton>;
 }
 
-/** The market card (fact material): the saved candles and the readout of the candle the pointer or focus is on. */
+// The chart and its library are a chunk of their own.
+const PriceChart = lazy(() => import("./PriceChart").then(m => ({ default: m.PriceChart })));
+
+/**
+ * The market card (fact material): the chart and the readout of the session the pointer is on.  It draws at once from the page's own read (the last 250
+ * sessions) and reads everything saved behind it; when that arrives the chart can be scrolled back through it.  If that read fails the chart keeps the 250.
+ */
 function MarketCard({ symbol, prices, reloadPrices }: { symbol: string; prices: Read<{ price_history: PriceHistory }>; reloadPrices: () => void }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const history = prices.kind === "ready" ? prices.value.price_history : null;
-  const candles = useMemo(() => usableCandles(history?.candles), [history]);
+  const [full] = useRead(`prices-all:${symbol}`, signal => getV2PricesAll(symbol, signal), prices.kind === "ready");
+  const older = full.kind === "ready" ? full.value.price_history.candles : null;
+  const candles = useMemo(() => { const all = usableCandles(older, 10000); return all.length ? all : usableCandles(history?.candles, 10000); }, [history, older]);
   const [active, setActive] = useState<string | null>(null);
   const shown = candles.find(candle => candle.trading_date === active) ?? candles.at(-1) ?? null;
   const shownChange = shown ? signedChange(shown.close - shown.open, { digits: 2 }) : null;
@@ -57,10 +65,10 @@ function MarketCard({ symbol, prices, reloadPrices }: { symbol: string; prices: 
     {prices.kind === "ready" && (candles.length === 0
       ? <EmptyState title={t("本地没有可展示的行情")} description={t("初始化会从数据供应商取回约一年的日线并保存到本地。")} className="py-6"><InitPrices symbol={symbol} onDone={reloadPrices} /></EmptyState>
       : <>
-        <CandlestickChart candles={candles} symbol={symbol} activeDate={shown!.trading_date} onInspect={setActive} />
+        <Suspense fallback={<SkeletonCard className="h-[360px] border-0 bg-transparent p-0 max-sm:h-[300px]" />}><PriceChart candles={candles} symbol={symbol} onInspect={setActive} /></Suspense>
         <p data-testid="candle-readout" aria-live="polite" className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-caption tabular-nums text-muted-foreground">
           <span className="text-ink">{shown!.trading_date}</span>
-          <span>{t("开盘")} {shown!.open.toFixed(2)}</span><span>{t("最高")} {shown!.high.toFixed(2)}</span><span>{t("最低")} {shown!.low.toFixed(2)}</span><span>{t("收盘")} {shown!.close.toFixed(2)}</span>
+          <span>{t("开盘")} {shown!.open.toFixed(2)}</span><span>{t("最高")} {shown!.high.toFixed(2)}</span><span>{t("最低")} {shown!.low.toFixed(2)}</span><span>{t("收盘")} {shown!.close.toFixed(2)}</span><span>{t("成交量")} {new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 2 }).format(shown!.volume)}</span>
           {shownChange && <Change direction={shownChange.direction} text={shownChange.text} />}
         </p>
       </>)}

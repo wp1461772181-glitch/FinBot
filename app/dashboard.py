@@ -29,13 +29,15 @@ TRUSTED_EVALUATION_DIRECTORY = PROJECT_ROOT / "artifacts" / "week4-2026-09-10"
 _METRIC_NAMES = ("accuracy", "balanced_accuracy", "brier_multiclass", "log_loss", "macro_f1")
 _EVALUATION_MODELS = ("logistic_calibrated", "logistic_raw", "baseline_class_prior")
 _DASHBOARD_CANDLE_LIMIT = 250
+# The price chart can be scrolled back through everything saved (about ten years of sessions for the main stocks); the cap keeps one answer bounded.
+FULL_HISTORY_CANDLE_LIMIT = 6000
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def dashboard_price_history(symbol: str, db: Session) -> DashboardPriceHistory:
+def dashboard_price_history(symbol: str, db: Session, *, limit: int = _DASHBOARD_CANDLE_LIMIT) -> DashboardPriceHistory:
     """Return a bounded display history from the current visible price versions.
 
     Revisions are selected by the dashboard request time, so a later provider
@@ -48,7 +50,7 @@ def dashboard_price_history(symbol: str, db: Session) -> DashboardPriceHistory:
     if not stock_by_date:
         return DashboardPriceHistory(source=YAHOO_SOURCE, latest_trading_date=None, candles=[])
 
-    prices = [stock_by_date[trading_date] for trading_date in sorted(stock_by_date)[-_DASHBOARD_CANDLE_LIMIT:]]
+    prices = [stock_by_date[trading_date] for trading_date in sorted(stock_by_date)[-max(1, limit):]]
     benchmark_by_date = _visible_price_by_date(BENCHMARK_SYMBOL, db=db, visible_at=visible_at)
 
     return DashboardPriceHistory(

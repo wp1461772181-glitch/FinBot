@@ -129,3 +129,27 @@ def test_prices_returns_safe_503_when_database_read_fails(client, monkeypatch):
 
     assert response.status_code == 503
     assert response.json() == {"detail": "V2 price history is unavailable"}
+
+
+def test_span_all_returns_everything_saved_and_the_default_stays_at_250(client, monkeypatch):
+    start = date(1901, 1, 1)
+    now = datetime.now(UTC) - timedelta(hours=1)
+    rows = [MarketPriceRevision(symbol="NVDA", trading_date=start + timedelta(days=i), open=1.0, high=2.0, low=0.5, close=1.5, volume=10,
+                                source=YAHOO_SOURCE, revision_number=1, content_hash=f"{i:064x}", available_at=now, observed_at=now) for i in range(260)]
+    with SessionLocal() as db:
+        db.add_all(rows)
+        db.commit()
+        row_ids = [row.id for row in rows]
+    try:
+        recent = client.get("/v2/stocks/NVDA/prices").json()["price_history"]["candles"]
+        everything = client.get("/v2/stocks/NVDA/prices?span=all").json()["price_history"]["candles"]
+        assert len(recent) == 250 and recent[0]["trading_date"] == (start + timedelta(days=10)).isoformat()
+        assert len(everything) == 260 and everything[0]["trading_date"] == start.isoformat() and everything[-1] == recent[-1]
+        # the cap is the full-history one, and it is applied
+        monkeypatch.setattr(api, "FULL_HISTORY_CANDLE_LIMIT", 5)
+        assert len(client.get("/v2/stocks/NVDA/prices?span=all").json()["price_history"]["candles"]) == 5
+        assert client.get("/v2/stocks/NVDA/prices?span=forever").status_code == 422
+    finally:
+        with SessionLocal() as db:
+            db.query(MarketPriceRevision).filter(MarketPriceRevision.id.in_(row_ids)).delete(synchronize_session=False)
+            db.commit()
