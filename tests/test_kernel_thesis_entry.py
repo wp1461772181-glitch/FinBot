@@ -658,10 +658,11 @@ def test_typing_agreement_while_the_card_waits_runs_nothing(owner):
     assert "毛利率守在 70% 以上" in note                                       # the card's rows ride in the note, capped
 
 
-def test_a_wechat_card_has_no_confirm_path_on_this_branch(owner):
-    """Nothing here sends ``confirm:`` from WeChat; the bridge only appends where to press.  When the short-code confirm lands (WP9) it needs its own test."""
+def test_a_wechat_card_is_pressed_by_its_short_code(owner):
+    """12-06: written when WeChat could not press a card; the short-code confirm (#103, tested in the bridge's own tests) has landed, and it
+    presses any card by its ``pending_request_id``, a thesis card included."""
     text = Path("scripts/run_wechat_bridge.py").read_text(encoding="utf-8")
-    assert "请到网页或 Telegram 里点确认" in text and 'pending_request_id' not in text
+    assert "回复「确认 {code}」执行" in text and "pending_request_id" in text
 
 
 def test_a_multi_proposal_card_keeps_each_assumption_row_its_own_sentence(owner):

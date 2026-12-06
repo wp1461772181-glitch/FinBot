@@ -171,8 +171,11 @@ _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡"
 # in full too (the research queue the prompt's memory line names; scan_official, the official directory fetch; set_watch_preset,
 # whose summary says it is not his own rules (set_watch_rule's choice guidance is ``_CHOICES``: its metric list stays behind a lookup); save_material_evidence and ingest_web_source, which say
 # which one a pasted text or a web page goes to; create_routine, which says it can watch filings and prices): the choice guidance in a
-# summary is only worth anything where the model sees it before the call, not after a lookup.
+# summary is only worth anything where the model sees it before the call, not after a lookup.  12-06 (merged with thesis tracking):
+# record_thesis and update_assumptions in full as well, for the same reason: a view with its assumptions or a bare view is a choice
+# against record_view, made before the call.
 COMMON = ("remember", "forget", "add_to_research_queue", "remove_from_research_queue", "follow_up", "cancel_follow_up", "record_view",
+          "record_thesis", "update_assumptions",
           "rate_answer", "rate_alert", "report_missed", "fetch_sec", "scan_official", "initialize_prices", "record_trade", "set_available_funds",
           "create_routine", "set_watch_preset", "save_material_evidence", "ingest_web_source")
 _REST_NOTES = {1: "同样直接生效；第一次用先只带 operation 看参数格式，再提出", 2: "同样放进确认卡；不确定参数先只带 operation 看格式",

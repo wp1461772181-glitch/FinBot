@@ -190,7 +190,7 @@ def test_a_helper_reaches_the_lazy_reads_and_a_narrowed_helper_only_those_named(
 
 def test_the_act_directory_writes_the_common_operations_in_full_and_every_other_name_with_its_tier():
     text = act.ACT_SCHEMA["function"]["description"]
-    assert len(act.COMMON) == 19 and set(act.COMMON) <= set(act.OPERATIONS)
+    assert len(act.COMMON) == 21 and set(act.COMMON) <= set(act.OPERATIONS)       # 12-06: + record_thesis, update_assumptions
     assert {"remember", "forget", "follow_up", "record_trade", "set_available_funds", "fetch_sec", "initialize_prices"} <= set(act.COMMON)
     for name in act.COMMON:
         assert f"\n{name}：{act.SUMMARIES[name]}" in text, name
@@ -206,7 +206,7 @@ def test_the_act_directory_writes_the_common_operations_in_full_and_every_other_
             assert name in sections[heading + "："], (name, tier)
             assert act.tier_of(name) == tier
     assert "只带 operation 调用会返回它的参数格式" in text
-    assert len(text) < 3500
+    assert len(text) < 3700      # 12-06: 3500 before record_thesis and update_assumptions joined the full list (+112)
     # what the prompt or another tool's text names stays in full, and the choice guidance of the rest stays visible
     assert {"add_to_research_queue", "remove_from_research_queue", "scan_official", "ingest_web_source", "save_material_evidence"} <= set(act.COMMON)
     assert "网页用 ingest_web_source" in text and "不是盯防规则" in text and "用 remember 记成长期指令" in text
