@@ -28,7 +28,7 @@ def test_escalate_changes_effort_from_the_next_step(env):
     assert [c["kwargs"]["reasoning_effort"] for c in fake.calls] == ["low", "high"]
     assert result["audit"]["tier"] == "high" and result["audit"]["escalated"] is True
     assert result["final_protocol"]["tier"] == "high"
-    assert tool_message(fake, 1) == {"ok": True, "tier": "high", "note": "已切换到 high 档，请继续。"}
+    assert tool_message(fake, 1) == {"ok": True, "tier": "high", "note": "已切换到 high 档，请继续。这一轮从开始算起最多 24 步、约 7 分钟；要查的尽量在同一步里一起提出。"}
 
 
 @pytest.mark.parametrize("stored", ["low", "medium", "minimal", "none", None])
@@ -99,7 +99,7 @@ def test_no_escalation_reports_low(env):
 def test_system_prompt_ends_the_how_to_section_with_the_fast_tier_and_say_lines():
     assert prompt.FAST_TIER_LINE in prompt.SYSTEM
     how, _, rest = prompt.SYSTEM.partition("\n\n怎么说话")
-    assert how.endswith(prompt.FAST_TIER_LINE + "\n" + prompt.SAY_LINE) and rest
+    assert how.endswith(prompt.FAST_TIER_LINE + "\n" + tiers.budget_line() + "\n" + prompt.SAY_LINE) and rest
     assert prompt.SAY_LINE.endswith("切换到 high 档后，先用 plan 列出清单，再逐项去做；之后每次调用工具时在 item 里写上这是清单的第几项，勾由系统来打。")
 
 
@@ -167,7 +167,7 @@ def test_lookup_tier_same_keeps_every_step_at_the_turns_tier(env):
                         step(calls=[call("c2", "query_financials", {"symbol": "AAPL"})]), step(text="好")])
     result, _ = run(context=make_context())
     assert _efforts(fake) == ["low", "high", "high"]
-    assert tool_message(fake, 1)["note"] == "已切换到 high 档，请继续。"
+    assert tool_message(fake, 1)["note"] == "已切换到 high 档，请继续。这一轮从开始算起最多 24 步、约 7 分钟；要查的尽量在同一步里一起提出。"
 
 
 def test_a_turn_that_stays_low_makes_no_extra_calls(env):
@@ -364,3 +364,74 @@ def test_the_system_text_says_the_tier_the_turn_really_starts_at(env):
     fake = script(env, [step(text="好")])
     run(context=make_context())
     assert prompt.FAST_TIER_LINE in fake.calls[0]["messages"][0]["content"]
+
+
+# --- 12-06: the limits are per tier, and the model is told them -----------------------------------------------------------------
+
+def _reads(count):
+    return [step(calls=[call(f"r{n}", "query_financials", {"symbol": "AAPL"})]) for n in range(count)]
+
+
+def test_the_system_text_states_the_limits_the_loop_checks():
+    line = tiers.budget_line()
+    assert line in prompt.SYSTEM
+    assert f"{loop.MAX_STEPS} 步、约 3 分钟" in line and "放宽到 24 步、约 7 分钟" in line and "max 档约 10 分钟" in line
+
+
+def test_a_high_turn_he_waits_on_may_take_more_steps(env):
+    env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
+    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(loop.MAX_STEPS + 3), step(text="结论")])
+    result, _ = run(context=make_context())
+    assert result["answer"] == "结论" and result["audit"]["stop_reason"] is None
+    assert len(fake.calls) == loop.MAX_STEPS + 5
+
+
+def test_a_high_turn_stops_at_its_own_cap(env):
+    env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
+    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(tiers.HIGH_STEPS), step(text="只能这样")])
+    result, _ = run(context=make_context())
+    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == tiers.HIGH_STEPS + 1
+    assert fake.calls[-1]["messages"][-1] == {"role": "system", "content": loop.CAP_NOTE}
+
+
+def test_an_unattended_high_turn_keeps_the_base_limits_and_is_told_so(env):
+    env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
+    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(loop.MAX_STEPS), step(text="只能这样")])
+    result, _ = run(context=make_context(unattended=True))
+    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == loop.MAX_STEPS + 1
+    assert tool_message(fake, 1)["note"].endswith(f"这一轮从开始算起最多 {loop.MAX_STEPS} 步、约 3 分钟；要查的尽量在同一步里一起提出。")
+
+
+def test_the_model_is_told_once_when_two_steps_are_left(env):
+    fake = script(env, [*_reads(loop.MAX_STEPS), step(text="只能这样")])
+    result, _ = run(context=make_context())
+    notes = [m["content"] for m in fake.calls[-1]["messages"] if m.get("role") == "system" and m["content"].startswith("系统事实：这一轮快到上限了")]
+    assert len(notes) == 1 and "还能再调用工具 2 步" in notes[0]
+    assert result["audit"]["near_cap_note"] == loop.MAX_STEPS - 2
+    # It is in front of the step that can still act on it: the call made with two steps left.
+    assert fake.calls[loop.MAX_STEPS - 2]["messages"][-1]["content"] == notes[0]
+    assert not any("快到上限" in str(m.get("content")) for m in fake.calls[loop.MAX_STEPS - 3]["messages"])
+
+
+def test_a_short_turn_never_sees_the_note(env):
+    fake = script(env, [*_reads(2), step(text="好")])
+    result, _ = run(context=make_context())
+    assert "near_cap_note" not in result["audit"] and not any("快到上限" in str(m.get("content")) for m in fake.calls[-1]["messages"])
+
+
+def test_the_note_also_comes_when_a_quarter_of_the_time_is_left(env):
+    env.monkeypatch.setattr(loop, "SOFT_SECONDS", 10**9)
+    fake = script(env, [*_reads(2), step(text="好")])
+    ticks = iter([0.0])      # the first look is at the start; every later one finds nine tenths of the time gone
+    env.monkeypatch.setattr(loop, "_elapsed", lambda run: next(ticks, 0.9 * 10**9))
+    result, _ = run(context=make_context())
+    assert result["audit"]["near_cap_note"] == 1 and "约 " in fake.calls[1]["messages"][-1]["content"]
+
+
+def test_the_high_limits_can_be_set_within_bounds(env):
+    env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_STEPS", "30")
+    env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_SECONDS", "300")
+    assert tiers.high_budget() == (30, 300)
+    env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_STEPS", "500")      # over a deep turn's: ignored
+    env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_SECONDS", "abc")
+    assert tiers.high_budget() == (tiers.HIGH_STEPS, tiers.HIGH_SECONDS)
