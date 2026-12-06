@@ -112,8 +112,11 @@ def _validate_provider_row(
     values = (row.open, row.high, row.low, row.close)
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0 for value in values):
         raise ValueError("provider row OHLC values must be finite and positive")
-    if not isinstance(row.volume, int) or isinstance(row.volume, bool) or row.volume <= 0:
-        raise ValueError("provider row volume must be a positive integer")
+    # Zero is a real value: a thinly traded fund has sessions with no trade at
+    # all (GRID had 17 between 2016 and 2019), and rejecting one rejected the
+    # whole fetched range with it.
+    if not isinstance(row.volume, int) or isinstance(row.volume, bool) or row.volume < 0:
+        raise ValueError("provider row volume must be a non-negative integer")
     available_at = xnys_session_close_at(row.trading_date)
     if available_at > observed_at:
         raise ValueError("provider returned a daily bar before its XNYS session close")

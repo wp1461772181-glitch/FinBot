@@ -74,7 +74,8 @@ def backfill(symbols: list[str] | None = None, *, apply: bool = False, fetcher: 
                 with SessionLocal() as db:
                     entry["first"] = _first_saved(db, symbol, YAHOO_SOURCE).isoformat()
             except Exception as exc:   # one stock's failure is its own line in the report
-                entry.update(status="failed", error=type(exc).__name__)
+                # A ValueError's text is this system's own (which check refused the rows); a provider error's may quote the response.
+                entry.update(status="failed", error=type(exc).__name__, **({"reason": str(exc)[:200]} if isinstance(exc, ValueError) else {}))
         results[symbol] = entry
     return results
 
