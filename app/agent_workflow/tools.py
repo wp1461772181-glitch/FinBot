@@ -302,7 +302,8 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
                 table={'monitor':'official_monitor_runs_v2','evaluations':'forecast_evaluations_v2','replays':'forecast_jobs_v2','revisions':'forecast_jobs_v2'}[kind]
                 from sqlalchemy import inspect
                 available={c['name'] for c in inspect(db.bind).get_columns(table)}
-                columns=[n for n in ('id','symbol','status','created_at','started_at','completed_at','evaluated_at','target_date','error_summary') if n in available]
+                # A run's error text can carry internal detail (exception messages, URLs): the owner sees it, a guest only the status.
+                columns=[n for n in ('id','symbol','status','created_at','started_at','completed_at','evaluated_at','target_date')+(('error_summary',) if is_owner else ()) if n in available]
                 filters=' WHERE symbol=:symbol' if args.get('symbol') and 'symbol' in available else ''
                 if args.get('symbol') and 'symbol' not in available:
                     if kind=='monitor':filters+=(' AND ' if filters else ' WHERE ')+"jsonb_exists(per_symbol_results,:symbol)"

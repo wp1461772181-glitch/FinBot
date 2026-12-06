@@ -20,6 +20,7 @@ OLD = datetime(2026, 10, 31, 3, tzinfo=UTC)
 def runs(disposable_database, monkeypatch):
     Base.metadata.create_all(engine)
     monkeypatch.delenv("OFFICIAL_MONITOR_MODE", raising=False)
+    monkeypatch.setattr(tools, "owner_credential_matches", lambda value: value == "owner")
     with SessionLocal() as db:
         db.query(OfficialMonitorRunV2).delete(synchronize_session=False)
         # the last V2 run, weeks old: what the status tool used to report as the newest
@@ -86,3 +87,12 @@ def test_a_failure_to_record_never_stops_the_monitor(runs, monkeypatch):
         raise RuntimeError("no database")
     monkeypatch.setattr(official_monitor, "SessionLocal", broken)
     official_monitor.record_run(started_at=datetime.now(UTC), error="x")      # logged, not raised
+
+
+def test_a_guest_sees_the_run_status_but_not_its_error_text(runs, monkeypatch):
+    monkeypatch.setattr(official_monitor, "run_once", lambda **kw: OfficialMonitorResult(observed_at=datetime.now(UTC), symbols=[
+        SymbolMonitorResult(symbol="NVDA", error="SEC returned 429")]))
+    background.run_sec_monitor()
+    context = AgentRuntimeContext("custom", "test", "dummy", identity_credential="guest", owner_hash=owner_hash("guest"))
+    r = asyncio.run(tools.invoke("query_system_status", {"kind": "monitor", "limit": 1}, context))
+    assert r["ok"] and r["data"][0]["status"] == "failed" and "error_summary" not in r["data"][0]
