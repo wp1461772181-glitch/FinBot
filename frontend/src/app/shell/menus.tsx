@@ -4,7 +4,7 @@ import { ChevronsUpDown, Eye, KeyRound, LogOut, UserRound } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { useLocale, colon } from "../../i18n";
-import { areaItems, areaPath, type Area } from "../../shell-nav.mjs";
+import { ADVANCED_LABEL, areaItems, areaPath, splitAdvanced, type Area } from "../../shell-nav.mjs";
 import { useAccountActions, type ModeChange } from "./account";
 import { openLoginDialog } from "./login-events";
 
@@ -50,9 +50,13 @@ export function CollapsedGroupMenu({ area, label, Icon, current, item, symbol, p
     </DropdownMenuTrigger>
     <DropdownMenuContent side="right" align="start" className="min-w-40">
       <DropdownMenuLabel>{label}</DropdownMenuLabel>
-      {areaItems(area, { personal }).map(sub => <DropdownMenuItem key={sub.id} asChild>
-        <Link to={areaPath(area, symbol, sub.id)} aria-current={item === sub.id ? "page" : undefined} className={item === sub.id ? "font-medium" : undefined}>{t(sub.label)}</Link>
-      </DropdownMenuItem>)}
+      {(() => {
+        const { main, advanced } = splitAdvanced(areaItems(area, { personal }));
+        const row = (sub: { id: string; label: string }) => <DropdownMenuItem key={sub.id} asChild>
+          <Link to={areaPath(area, symbol, sub.id)} aria-current={item === sub.id ? "page" : undefined} className={item === sub.id ? "font-medium" : undefined}>{t(sub.label)}</Link>
+        </DropdownMenuItem>;
+        return <>{main.map(row)}{advanced.length > 0 && <><DropdownMenuSeparator /><DropdownMenuLabel className="text-caption text-muted-foreground">{t(ADVANCED_LABEL)}</DropdownMenuLabel>{advanced.map(row)}</>}</>;
+      })()}
     </DropdownMenuContent>
   </DropdownMenu>;
 }

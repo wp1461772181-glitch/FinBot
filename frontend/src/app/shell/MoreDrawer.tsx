@@ -6,7 +6,7 @@ import type { Bot } from "../../api/bots";
 import { botSections } from "../../bot-items.mjs";
 import { useLocale, colon } from "../../i18n";
 import { paths } from "../../routes.mjs";
-import { activeItem, areaItems, areaPath } from "../../shell-nav.mjs";
+import { ADVANCED_LABEL, activeItem, areaItems, areaPath, onAdvancedPage, splitAdvanced } from "../../shell-nav.mjs";
 import { ThemeToggle, useAccountActions } from "./account";
 import { openLoginDialog } from "./login-events";
 import type { ShellNavProps } from "./AppSidebar";
@@ -45,6 +45,12 @@ export default function MoreDrawer({ open, onOpenChange, props }: { open: boolea
           <p className={sectionTitle}>{t("切换 bot")}</p>
           <BotSwitchList bots={botLinks} activeBotId={props.activeBotId} lineStatus={props.lineStatus} onNavigate={close} onNewBot={props.onNewBot} />
         </>}
+        <details open={onAdvancedPage(props.path)} data-slot="advanced-group">
+          <summary className="flex min-h-11 cursor-pointer items-center px-4 text-caption font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{t("研究")} · {t(ADVANCED_LABEL)}</summary>
+          <ul className="flex flex-col">
+            {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.map(item => <li key={item.id}><Link to={areaPath("research", props.symbol, item.id)} onClick={close} aria-current={assistantItem === item.id && onAdvancedPage(props.path) ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}
+          </ul>
+        </details>
         <p className={sectionTitle}>{t("助手")}</p>
         <ul className="flex flex-col">
           {areaItems("assistant", { personal: props.personal }).map(item => <li key={item.id}><Link to={areaPath("assistant", props.symbol, item.id)} onClick={close} aria-current={props.path.startsWith("/assistant") && assistantItem === item.id ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}
