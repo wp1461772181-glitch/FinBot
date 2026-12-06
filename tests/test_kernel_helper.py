@@ -43,8 +43,9 @@ GOLDEN = {
     # operations in full and names the rest, the system text gains the more_tools line.
     # 11-30 thesis tracking WP2: act gains record_thesis and update_assumptions in tier 2 (the system text is unchanged: the sentence about carrying old assumptions sits with the operation).
     # 12-06: the open pull requests merged together (more_tools, thesis entry, web read-on): the values of the combined code.
+    # 12-06: the system text states the turn's limits (tiers.budget_line).
     "owner": ("98680552910ac3756bba21a63135809ba444157157d07777dda1a4cd6556b43e",
-               "3321b4c9b1911c77076fcfb40b50bc1a0658cdeb88ff78c82f06147f8c690436"),
+               "36e271618aa96e4dd3b49ccf19d465608fd54f0855e4c899f23ffb3feb4aed11"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.
     # 11-28 活人感 step 3: act gains follow_up and cancel_follow_up; the system text says when to keep a promise.
@@ -53,7 +54,7 @@ GOLDEN = {
     # 6a: a guest's system prompt gains the line about what only the owner can do (``prompt.GUEST_NOTE``); the owner's is unchanged.
     # 12-05: web_research reads one page on by offset (the guest has it too).
     # 12-06: the open pull requests merged together.
-    "guest": ("b81a05fb39ce782add539b34d966354af3cbad1fee94d30475677e04bc54eb63", "f06d28b10d1dceb891f185ee644d85eff72a7cf5f06fa50ef0778e7dcfaef1c9"),
+    "guest": ("b81a05fb39ce782add539b34d966354af3cbad1fee94d30475677e04bc54eb63", "49b7de3230f54ad04b2881bf57e1adf91bf2668aecdac2a70ef4b5fdfd940e7f"),
 }
 
 

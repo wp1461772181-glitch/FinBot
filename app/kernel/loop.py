@@ -36,12 +36,11 @@ READ_TOOLS: tuple[str, ...] = ("query_financials", "query_stock_prices", "query_
     "query_alerts", "query_holdings_overview", "read_workspace", "query_system_status", "query_research_queue", "list_routines", "list_models", "list_work", "list_watch_rules",
     "read_attachment", "make_file")
 logger = logging.getLogger(__name__)
-MAX_STEPS = 12
-DEEP_MAX_STEPS = 40   # a deep-research turn (tier max): the owner asked for it and is not waiting on the page
+MAX_STEPS = tiers.BASE_STEPS
+DEEP_MAX_STEPS = tiers.DEEP_STEPS   # a deep-research turn (tier max): the owner asked for it and is not waiting on the page
 MAX_SETS = 6          # as the old engine: the last six result sets of a conversation
-SOFT_SECONDS = 180
-DEEP_SOFT_SECONDS = 600   # well inside the stream's own MAX_TURN_SECONDS (1200): a last step and the closing call (each up to the
-                          # provider's 180 s, plus a retry) still end before it, so the wrap-up comes first
+SOFT_SECONDS = tiers.BASE_SECONDS
+DEEP_SOFT_SECONDS = tiers.DEEP_SECONDS
 IDLE_SECONDS = 300
 RETRY_WAIT_SECONDS = 1
 # Mirrors the old turn's RETRYABLE_PROVIDER list minus provider_protocol_too_large (resending the same request cannot cure it).
@@ -49,6 +48,7 @@ RETRYABLE_DETAILS = frozenset({"provider_incomplete_stream", "provider_incomplet
                                "provider_network_error", "provider_error", "provider_incompatible_response"})
 EMPTY_NOTE = "系统事实：上一步没有给出回答。请现在直接回答用户，不要再调用工具。"
 EMPTY_ANSWER = "这次没能生成回答，请再发一次。"
+NEAR_CAP_NOTE = "系统事实：这一轮快到上限了，还能再调用工具 {steps} 步、约 {seconds} 秒。先把最要紧的查完，然后用手头的资料回答；来不及查的部分在回答里明说。"
 CAP_NOTE = "系统事实：已达到本轮的查询上限。请用现有资料直接回答，不要再调用工具；资料不足的部分明说。"
 
 
@@ -112,6 +112,7 @@ class _Run:
     narration: list = field(default_factory=list)
     checklist: list = field(default_factory=list)
     inbox: object | None = None      # the running turn's inbox (``inbox.Inbox``): what the owner says while it works; None for a turn without one
+    near_cap_told: tuple | None = None      # the budget (steps, seconds) whose end the model has been told is near
     is_helper: bool = False          # a helper's run (``helper.run``): the kernel's own tools are not its to call
     pausable: bool = True            # a message arriving while the answer is being written stops the writing (not in the closing steps)
     partial: str = ""                # the half-written answer an arriving message cut off: kept for a stop, which ends the turn with it
@@ -550,14 +551,35 @@ async def _finish(run: _Run, message: dict, stop_reason: str | None, may_ask_aga
     return _result(run, cleaned, stop_reason)
 
 
+def _elapsed(run: _Run) -> float:
+    return time.monotonic() - run.started
+
+
+def _budget(run: _Run) -> tuple[int, int]:
+    """The model steps and the seconds this turn may spend at its present tier (``tiers``: the numbers the model is told)."""
+    if run.tier == tiers.DEEP:
+        return DEEP_MAX_STEPS, DEEP_SOFT_SECONDS
+    if tiers.widened(run):
+        return tiers.high_budget()
+    return MAX_STEPS, SOFT_SECONDS
+
+
 async def _loop(run: _Run) -> dict:
     stop = "step_cap"
     steps = 0
-    while steps < (DEEP_MAX_STEPS if run.tier == tiers.DEEP else MAX_STEPS):
-        steps += 1
-        if time.monotonic() - run.started > (DEEP_SOFT_SECONDS if run.tier == tiers.DEEP else SOFT_SECONDS):
+    while steps < _budget(run)[0]:      # read again every step: ``escalate`` changes the tier, and with it the budget
+        max_steps, seconds = _budget(run)
+        left = seconds - _elapsed(run)
+        if left < 0:
             stop = "time_cap"
             break
+        # Said once, while there is still room to act on it: two steps left, or a quarter of the time.
+        # Once per budget: a turn that goes up after the note has a new limit, and is told again when that one is near.
+        if steps and run.near_cap_told != (max_steps, seconds) and (max_steps - steps <= 2 or left <= seconds / 4):
+            run.near_cap_told = (max_steps, seconds)
+            run.audit["near_cap_note"] = steps
+            run.messages.append({"role": "system", "content": NEAR_CAP_NOTE.format(steps=max_steps - steps, seconds=int(left))})
+        steps += 1
         await _intake(run)
         message = await _step(run)
         if not message.get("tool_calls"):
