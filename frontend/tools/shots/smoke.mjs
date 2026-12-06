@@ -6756,7 +6756,9 @@ async function priceChartScroll(ctx) {
     await page.mouse.wheel(0, 100); await page.waitForTimeout(60);
     const ratio = days(await state()) / days(near);
     assert(ratio > 1.1 && ratio < 1.6, `one notch changed the span by ${ratio.toFixed(2)}×`);
-    assert((await chart.locator('a[href*="tradingview.com"]').count()) === 1, "the library's attribution link is not on the chart");
+    // the library's mark is off the chart; the credit line under it carries the name and the link the licence asks for
+    assert((await chart.locator('a[href*="tradingview.com"]').count()) === 0, "the library's mark is still on the chart");
+    assert((await page.locator('[data-testid=price-chart-credit] a[href="https://www.tradingview.com/"]').count()) === 1, "the credit line has no link to the library's maker");
     assert((await page.locator("[data-testid=price-chart-credit]").innerText()).includes("TradingView Lightweight Charts™"), "the attribution is not said in words");
     // ten years fit a phone: 全部 still starts at the first saved session at 390
     await page.setViewportSize({ width: 390, height: 844 });
