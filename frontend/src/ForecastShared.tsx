@@ -10,7 +10,7 @@ export type ResourceState<T> =
 export function formatTime(value: string | null) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, getLocalePreference(), "UTC");
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, getLocalePreference());
 }
 
 export function modelStatusText(status: V2Workspace["joint_model_status"] | V2TimelineEntry["model_status"]) {

@@ -159,6 +159,6 @@ function SavedList({ state }: { state: { kind: "loading" } | { kind: "ready"; it
 function formatTime(value: string | null | undefined) {
   if (!value) return getLocalePreference() === "en-US" ? "Time not recorded" : "时间未记录";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, getLocalePreference(), "UTC");
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, getLocalePreference());
 }
 
