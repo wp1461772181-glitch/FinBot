@@ -929,18 +929,52 @@ def test_cancel_with_the_right_code_sends_the_cancel_value_and_no_space_is_fine(
     assert ask.calls[1][1:] == ("cancel:tok", {"conversation_id": "cid-9", "pending_request_id": "card-1", "display_message": "取消"})
 
 
-def test_a_wrong_code_forwards_nothing_and_explains():
+def test_a_number_this_bridge_never_issued_is_ordinary_chat():
+    """Fable 12-06: 「取消 0700」 (a Hong Kong ticker) or 「确认 1000」 (a share count) with no such code reached nobody; now only numbers this
+    process issued answer a card, and any other goes to the model as he typed it, pressing nothing."""
     ask = CardAsk()
 
     async def go():
         b, ilink = await _with_card(ask)
-        wrong = "0000" if _code_of(ilink) != "0000" else "1111"
-        await b.handle(_message(f"确认 {wrong}"))
+        wrong = "0700" if _code_of(ilink) != "0700" else "1111"
+        await b.handle(_message(f"取消 {wrong}"))
         await _drain(b)
-        return ilink
+        return b, wrong
 
-    ilink = run(go())
-    assert len(ask.calls) == 1 and ilink.sent[-1][1] == bridge.CODE_REFUSED_TEXT
+    b, wrong = run(go())
+    assert ask.calls[1] == ("bot-1", f"取消 {wrong}", {}) and len(b.codes) == 1
+
+
+def test_a_used_code_is_still_answered_as_a_code_and_never_drawn_again():
+    ask = CardAsk()
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        code = _code_of(ilink)
+        await b.handle(_message(f"确认 {code}"))
+        await _drain(b)
+        seen = {b._new_code() for _ in range(3000)}
+        await b.handle(_message(f"确认 {code}"))       # sent twice by mistake
+        await _drain(b)
+        return ilink, code, seen
+
+    ilink, code, seen = run(go())
+    assert len(ask.calls) == 2 and ilink.sent[-1][1] == bridge.CODE_REFUSED_TEXT and code not in seen
+
+
+def test_a_code_is_forgotten_a_day_after_it_expired():
+    ask, clock = CardAsk(), Clock()
+
+    async def go():
+        b, ilink = await _with_card(ask, clock)
+        code = _code_of(ilink)
+        clock.now += bridge.CODE_SECONDS + bridge.KNOWN_SECONDS + 1
+        await b.handle(_message(f"确认 {code}"))
+        await _drain(b)
+        return code
+
+    code = run(go())
+    assert ask.calls[1] == ("bot-1", f"确认 {code}", {})          # chat by now, pressing nothing
 
 
 def test_an_expired_code_forwards_nothing():
@@ -1014,8 +1048,9 @@ def test_a_restart_forgets_every_code():
         await _drain(fresh)
         return ilink
 
-    ilink = run(go())
-    assert len(ask.calls) == 1 and ilink.sent[-1][1] == bridge.CODE_REFUSED_TEXT
+    run(go())
+    # the new process issued nothing: the old reply is chat, and typing presses no card (the server needs pending_request_id)
+    assert len(ask.calls) == 2 and ask.calls[1][2] == {} and not ask.calls[1][1].startswith("confirm:")
 
 
 def test_a_card_without_a_cancel_value_says_so_and_keeps_the_code():
@@ -1222,3 +1257,173 @@ def test_draft_on_a_normal_card_is_refused_and_forwards_nothing():
 
     b, ilink = run(go())
     assert len(ask.calls) == 1 and ilink.sent[-1][1] == bridge.NO_DRAFT_TEXT and len(b.codes) == 1
+
+
+# --- Fable 12-06 on #103 ---------------------------------------------------------------------------------------------------------------
+
+def test_a_press_whose_stream_broke_says_the_result_is_unknown_not_send_again():
+    ask = FailingSecondAsk(RuntimeError("stream broke"))
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        await b.handle(_message(f"确认 {_code_of(ilink)}"))
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    assert ilink.sent[-1][1] == bridge.PRESS_UNKNOWN_TEXT and not b.codes and not b.inflight
+
+
+def test_an_ordinary_message_that_broke_still_says_send_again():
+    async def ask(bot_id, text, on_event=None, **kw):
+        raise RuntimeError("stream broke")
+
+    async def go():
+        ilink = FakeIlink()
+        b = bridge.Bridge(ilink, _state(), owner="owner-hash", route=_route, ask=ask, now=Clock())
+        await b.handle(_message("英伟达怎么样"))
+        await _drain(b)
+        return ilink
+
+    assert run(go()).sent[-1][1] == bridge.FAILED_TEXT
+
+
+class LineAsk(CardAsk):
+    """The first message gets a card; the next ordinary message runs until ``release`` is set, and a card answer sent meanwhile gets the
+    server's 409 (a press is never merged into a running answer), so it waits in line behind it."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = asyncio.Event()
+        self.running = False
+
+    async def __call__(self, bot_id, text, on_event=None, **kw):
+        if not self.calls:
+            return await super().__call__(bot_id, text, on_event, **kw)
+        if "pending_request_id" in kw and self.running:
+            raise bridge.ConversationBusy("conversation_busy")
+        self.calls.append((bot_id, text, kw))
+        if "pending_request_id" not in kw:
+            self.running = True
+            await self.release.wait()
+            self.running = False
+            return "那边答完了。", [], "cid-9"
+        return ("已取消。" if text.startswith("cancel:") else "已记下。"), [], "cid-9"
+
+
+def test_a_cancel_while_the_confirm_waits_in_line_turns_it_into_the_cancel(monkeypatch):
+    monkeypatch.setattr(bridge, "BUSY_RETRY_DELAY", 0.01)
+    ask = LineAsk()
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        code = _code_of(ilink)
+        await b.handle(_message("顺便问一下现金还剩多少"))
+        await asyncio.sleep(0.02)
+        await b.handle(_message(f"确认 {code}"))
+        await asyncio.sleep(0.02)
+        await b.handle(_message(f"取消 {code}"))
+        await asyncio.sleep(0.02)
+        ask.release.set()
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    presses = [c for c in ask.calls if "pending_request_id" in c[2]]
+    assert [c[1] for c in presses] == ["cancel:tok"] and presses[0][2]["display_message"] == "取消"
+    texts = [t for _, t, _ in ilink.sent]
+    assert bridge.CANCEL_SWAPPED_TEXT in texts and texts[-1] == "已取消。" and not b.inflight and not b.codes
+
+
+def test_a_cancel_after_the_confirm_went_out_is_told_so_and_changes_nothing():
+    ask = CardAsk()
+    gate = asyncio.Event()
+
+    async def slow(bot_id, text, on_event=None, **kw):
+        if not ask.calls:
+            return await ask(bot_id, text, on_event, **kw)
+        ask.calls.append((bot_id, text, kw))
+        await gate.wait()
+        return "已记下。", [], "cid-9"
+
+    async def go():
+        ilink = FakeIlink()
+        b = bridge.Bridge(ilink, _state(), owner="owner-hash", route=_route, ask=slow, now=Clock())
+        await b.handle(_message("记一笔买入"))
+        await _drain(b)
+        code = _code_of(ilink)
+        await b.handle(_message(f"确认 {code}"))
+        await asyncio.sleep(0.02)
+        await b.handle(_message(f"取消 {code}"))
+        await b.handle(_message(f"确认 {code}"))
+        gate.set()
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    texts = [t for _, t, _ in ilink.sent]
+    assert [c[1] for c in ask.calls[1:]] == ["confirm:tok"]
+    assert bridge.IN_FLIGHT_TEXT in texts and bridge.ALREADY_SENT_TEXT in texts and texts[-1] == "已记下。" and not b.inflight
+
+
+def test_a_card_is_shown_with_its_whole_wording():
+    long_title = "很长的说明" * 60
+    card = {**CARD, "display": {**CARD["display"], "targets": [{"title": long_title}], "alternative": "代价：" + "细节" * 400}}
+
+    async def go():
+        b, ilink = await _with_card(CardAsk([card]))
+        return ilink
+
+    sent = "".join(t for _, t, _ in run(go()).sent)
+    assert long_title in sent and "细节" * 400 in sent and "…" not in sent
+
+
+def test_a_newer_code_of_the_same_card_also_reaches_the_queued_confirm(monkeypatch):
+    """Fable 12-06 re-check: a turn that ends with the card still waiting shows it again with a fresh code; 「取消」 with that newer code
+    while the confirm (old code) waits in line must turn it into the cancel, not queue a second press behind it."""
+    import re
+    monkeypatch.setattr(bridge, "BUSY_RETRY_DELAY", 0.01)
+    ask = LineAsk()
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        old = _code_of(ilink)
+        await b.handle(_message("顺便问一下现金还剩多少"))
+        await asyncio.sleep(0.02)
+        await b.handle(_message(f"确认 {old}"))
+        await asyncio.sleep(0.02)
+        newer = re.search(r"确认 (\d{4})", b._card_texts([CARD], {"bot_id": "bot-1", "bot_name": "FinBot"}, "cid-9")).group(1)
+        await b.handle(_message(f"取消 {newer}"))
+        await asyncio.sleep(0.02)
+        ask.release.set()
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    presses = [c for c in ask.calls if "pending_request_id" in c[2]]
+    assert [c[1] for c in presses] == ["cancel:tok"] and bridge.CANCEL_SWAPPED_TEXT in [t for _, t, _ in ilink.sent]
+
+
+def test_a_new_code_retires_the_older_live_code_of_the_same_card():
+    async def go():
+        b, ilink = await _with_card(CardAsk())
+        old = _code_of(ilink)
+        b._card_texts([CARD], {"bot_id": "bot-1", "bot_name": "FinBot"}, "cid-9")
+        await b.handle(_message(f"确认 {old}"))
+        await _drain(b)
+        return b, ilink, old
+
+    b, ilink, old = run(go())
+    assert old not in b.codes and len(b.codes) == 1 and ilink.sent[-1][1] == bridge.CODE_REFUSED_TEXT
+
+
+def test_a_cancel_whose_stream_broke_says_so_in_its_own_words():
+    ask = FailingSecondAsk(RuntimeError("stream broke"))
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        await b.handle(_message(f"取消 {_code_of(ilink)}"))
+        await _drain(b)
+        return ilink
+
+    assert run(go()).sent[-1][1] == bridge.CANCEL_UNKNOWN_TEXT

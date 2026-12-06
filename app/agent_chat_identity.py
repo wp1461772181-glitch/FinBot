@@ -8,6 +8,8 @@ import json
 import os
 import threading
 import time
+import weakref
+from collections import OrderedDict
 from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -17,10 +19,25 @@ from pydantic import BaseModel, Field
 from .agent_chat_store import list_conversations, set_conversation_title, set_conversation_archived
 
 router = APIRouter(prefix="/agent-chat", tags=["agent-chat-identity"])
-_attempts: dict[str, list[float]] = {}
+# Key -> its attempts in the window, least recently tried first (each attempt moves its key to the end), so dropping what is stale or over
+# the bound only ever looks at the front: no scan of the table under the lock on the event loop (Fable 12-06: a flood of distinct sources
+# made every login scan every key).  Past _KEYS_MAX keys the least recently tried go even inside the window: someone holding thousands of
+# /64s gets their oldest counters reset, which a bounded table cannot avoid; the owner's own key is the newest whenever he logs in.
+_attempts: "OrderedDict[str, list[float]]" = OrderedDict()
 _attempts_lock = threading.Lock()
 _WINDOW, _MAX_ATTEMPTS = 900, 8
-_PRUNE_ABOVE = 2048  # distinct keys; past this, drop keys whose attempts are all outside the window
+_KEYS_MAX = 4096
+# pbkdf2 runs in the shared default thread pool: at most two at a time, so a flood of logins cannot take every worker thread.  One
+# semaphore per event loop (an asyncio primitive belongs to the loop it first waits on).
+_HASH_SLOTS = 2
+_hash_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    if loop not in _hash_slots:
+        _hash_slots[loop] = asyncio.Semaphore(_HASH_SLOTS)
+    return _hash_slots[loop]
 
 def _limiter_key(request: Request) -> str:
     """Who the login limiter counts: ``request.client.host`` as uvicorn gives it.  Behind Tailscale Funnel (which proxies to
@@ -34,6 +51,8 @@ def _limiter_key(request: Request) -> str:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return host
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)      # ::ffff:a.b.c.d is an IPv4 source (a dual-stack listener writes it so): its own key, not ::/64
     if ip.version == 6:
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
     return host
@@ -47,15 +66,20 @@ def _decode(value: str) -> bytes:
 def _allowed(ip: str) -> bool:
     now = time.monotonic()
     with _attempts_lock:
-        if len(_attempts) > _PRUNE_ABOVE:
-            for key in [k for k, v in _attempts.items() if not any(now - at < _WINDOW for at in v)]:
-                del _attempts[key]
+        while _attempts:
+            key, old = next(iter(_attempts.items()))
+            fits = len(_attempts) < _KEYS_MAX or (ip in _attempts and len(_attempts) == _KEYS_MAX)
+            if key == ip or (fits and old and now - old[-1] < _WINDOW):
+                break
+            del _attempts[key]
         times = [at for at in _attempts.get(ip, []) if now - at < _WINDOW]
         if len(times) >= _MAX_ATTEMPTS:
             _attempts[ip] = times
+            _attempts.move_to_end(ip)
             return False
         times.append(now)
         _attempts[ip] = times
+        _attempts.move_to_end(ip)
         return True
 
 def _load_config():
@@ -94,7 +118,8 @@ async def personal_login(body: LoginBody, request: Request):
         return JSONResponse(status_code=503, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     salt, expected, iterations, credential = config
     # >= 100k iterations: off the event loop, or every other request waits for it.
-    actual = await asyncio.to_thread(hashlib.pbkdf2_hmac, "sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
+    async with _slots():
+        actual = await asyncio.to_thread(hashlib.pbkdf2_hmac, "sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
     if not hmac.compare_digest(actual, expected):
         return JSONResponse(status_code=401, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     return JSONResponse({"credential": credential}, headers={"Cache-Control": "no-store"})
