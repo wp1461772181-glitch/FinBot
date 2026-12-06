@@ -69,8 +69,18 @@ NO_DRAFT_TEXT = "这张卡没有「草稿」这一项。"
 CODE_REFUSED_TEXT = "这个确认码不对或已经过期了（10 分钟内有效，桥重启后作废）。要做的话请再说一遍，或到网页里确认。"
 NO_CANCEL_TEXT = "这张卡没有「取消」这一项，请到网页里处理，或让它过期。"
 NO_CONFIRM_TEXT = "这张卡没有「确认」这一项。"
+FAILED_TEXT = "这次没有处理成功，稍后再发一次。"
+# Fable 12-06 on #103: a press whose stream broke after it was posted may have run; asking him to send again could record a trade twice.
+PRESS_UNKNOWN_TEXT = ("确认发出去以后连接断了，不确定这一步有没有执行。确认码已经用掉，不会自动重试；"
+                      "请到网页这段对话里看结果，先别再做一次同样的操作。")
+CANCEL_SWAPPED_TEXT = "好，这张卡改成取消了：前面的回答结束后发出的是取消，不会执行。"
+IN_FLIGHT_TEXT = "这个确认已经发出、正在执行，取消不了了；结果出来会告诉你。"
+ALREADY_SENT_TEXT = "这张卡的回复已经在处理了，结果出来会告诉你。"
+# A code stays known this long after it expires: 「确认 NNNN」 naming it is still answered as a code (never as chat), and no new card draws
+# it, so a late or repeated reply can never press another card.  A number this process never issued is ordinary chat (「取消 0700」 is a
+# Hong Kong ticker; Fable 12-06: refusing it was a hidden front filter).
+KNOWN_SECONDS = 86400
 TARGET_KEYS = ("symbol", "title", "decision", "kind")     # what a card target shows, in this order
-LINE_CHARS = 160
 STALE_ALERT = "微信通道的登录失效了，需要重新扫码才能继续收发。我已暂停一小时再试，登录恢复前，原本要发到微信的消息会改发 Telegram。"
 
 
@@ -153,6 +163,10 @@ class Bridge:
         self.take, self.made_bytes, self.now = take, made_bytes, now
         # Live card codes -> what the answer sends.  Memory only, by design: a restart forgets them (default deny).
         self.codes: dict[str, dict] = {}
+        # Every code this process issued -> until when it is still recognised (live, used or expired; see KNOWN_SECONDS).
+        self.issued: dict[str, float] = {}
+        # Codes whose answer is dispatched but not finished -> its target: a 「取消」 while it still waits in line turns it into the cancel.
+        self.inflight: dict[str, dict] = {}
         # Per bot, the files of messages still being fetched: a later message of his waits for them, so a file and the question he types
         # right after it reach the API in the order he sent them (review 11-29: the question would otherwise overtake the file).
         self.preparing: dict[str, set[asyncio.Task]] = {}
@@ -257,8 +271,9 @@ class Bridge:
             self.state.setdefault("context_tokens", {})[uid] = token
         text = wx.inbound_text(message)
         answer = CODE_ANSWER.fullmatch(text.strip())
-        # 「确认 NNNN」 that carries files is an ordinary message (the files must not be dropped); only a bare one answers a card.
-        if answer and (self.take is None or not wx.inbound_media(message)):
+        # 「确认 NNNN」 that carries files is an ordinary message (the files must not be dropped); only a bare one answers a card, and only
+        # with a number this process issued.
+        if answer and (self.take is None or not wx.inbound_media(message)) and self._known(answer.group(2)):
             await self._card_answer(message, uid, token, answer.group(1), answer.group(2))
             return
         media = wx.inbound_media(message) if self.take is not None else []
@@ -313,13 +328,14 @@ class Bridge:
                     answer, cards, cid = BUSY_GIVEUP_TEXT, [], None
                 except Exception as exc:  # noqa: BLE001
                     _log("turn_failed", error=type(exc).__name__)
-                    answer, cards, cid = "这次没有处理成功，稍后再发一次。", [], None
+                    answer, cards, cid = _failed(target), [], None
                 finally:
                     slow.cancel()
                     progress.stop()
                 await self._send_outcome(uid, token, target, answer, cards, seen, cid)
         finally:
             self.active[target["bot_id"]] = self.active.get(target["bot_id"], 1) - 1
+            self._landed(target)
 
     def _recorder(self, uid: str, token: str | None, seen: dict, progress: _Progress):
         async def on_event(kind: str, data: dict) -> None:
@@ -380,6 +396,7 @@ class Bridge:
                 blocks.append(OPTIONS_TEXT)
             elif "confirm" in values and card_id and cid:
                 code = self._new_code()
+                self.issued[code] = now + CODE_SECONDS + KNOWN_SECONDS
                 self.codes[code] = {"confirm": values["confirm"], "cancel": values.get("cancel"), "draft": draft["value"] if draft else None, "card_id": str(card_id),
                                     "conversation_id": cid, "bot_id": target["bot_id"], "bot_name": target.get("bot_name"),
                                     "expires": now + CODE_SECONDS}
@@ -397,16 +414,37 @@ class Bridge:
         return "\n\n".join(blocks)
 
     def _new_code(self) -> str:
+        """A code no live, waiting or recently issued card has: a late or repeated reply can only ever name its own card.  (Only if
+        thousands were issued in a day does it fall back to any code that is neither live nor waiting.)"""
+        self._sweep_issued()
+        for _ in range(500):
+            code = f"{secrets.randbelow(10000):04d}"
+            if code not in self.issued and code not in self.codes and code not in self.inflight:
+                return code
         while True:
             code = f"{secrets.randbelow(10000):04d}"
-            if code not in self.codes:
+            if code not in self.codes and code not in self.inflight:
                 return code
+
+    def _sweep_issued(self) -> None:
+        now = self.now()
+        self.codes = {code: entry for code, entry in self.codes.items() if entry["expires"] > now}
+        self.issued = {code: until for code, until in self.issued.items() if until > now or code in self.codes or code in self.inflight}
+
+    def _known(self, code: str) -> bool:
+        """Whether 「确认/取消/草稿 NNNN」 names a code of this process (live, waiting, used or lately expired); any other number is chat."""
+        self._sweep_issued()
+        return code in self.issued or code in self.codes or code in self.inflight
 
     async def _card_answer(self, message: dict, uid: str, token: str | None, word: str, code: str) -> None:
         """He sent exactly 「确认 NNNN」 or 「取消 NNNN」.  A code that is wrong or old forwards nothing; a right one is used up and the card's
         confirm or cancel value goes to the API as a button press (``pending_request_id``), so the server's checks are the web page's."""
         if not wx.from_owner(message, self.state):      # the poll already filtered; a write channel checks again where it acts
             _log("card_code_rejected", reason="not_owner")
+            return
+        flight = self.inflight.get(code)
+        if flight is not None:
+            await self._answer_in_flight(uid, token, word, code, flight)
             return
         entry = self.codes.get(code)
         if entry is None or entry["expires"] <= self.now():
@@ -424,12 +462,39 @@ class Bridge:
         target = {"bot_id": entry["bot_id"], "bot_name": entry["bot_name"], "text": value, "shown": f"{word} {code}", "via": "card",
                   "card": {"conversation_id": entry["conversation_id"], "pending_request_id": entry["card_id"], "display_message": word},
                   "code": (code, entry)}
+        self.inflight[code] = target
         self._dispatch(uid, token, target)
+
+    async def _answer_in_flight(self, uid: str, token: str | None, word: str, code: str, flight: dict) -> None:
+        """A reply naming a card whose answer is dispatched but not finished.  「取消」 while it still waits in line (another answer is
+        running) turns it into the card's cancel; once its request is on its way, or for any other word, he is told what is happening."""
+        entry = flight["code"][1]
+        if word != "取消" or flight["card"]["display_message"] == "取消":
+            await self.reply(uid, token, ALREADY_SENT_TEXT)
+            return
+        if flight.get("sending"):
+            _log("card_code_rejected", reason="already_sent")
+            await self.reply(uid, token, IN_FLIGHT_TEXT)
+            return
+        if not entry.get("cancel"):
+            await self.reply(uid, token, NO_CANCEL_TEXT)
+            return
+        flight["text"], flight["shown"] = entry["cancel"], f"取消 {code}"
+        flight["card"]["display_message"] = "取消"
+        _log("card_code_used", action="cancel_queued", bot=entry["bot_name"])
+        await self.reply(uid, token, CANCEL_SWAPPED_TEXT)
+
+    def _landed(self, target: dict) -> None:
+        """A card answer's turn is over (answered, failed or put back): its code is no longer waiting."""
+        pair = target.get("code")
+        if pair and self.inflight.get(pair[0]) is target:
+            del self.inflight[pair[0]]
 
     def _restore_code(self, target: dict) -> None:
         """The request of a card answer never reached the server's card (no connection, or the conversation stayed busy and we gave up), so
         the card is still waiting: its code comes back with its original expiry and the same reply works again.  Nothing else restores it."""
         pair = target.get("code")
+        self._landed(target)
         if pair and pair[0] not in self.codes:
             self.codes[pair[0]] = pair[1]
             _log("card_code_restored", bot=pair[1].get("bot_name"))
@@ -494,13 +559,16 @@ class Bridge:
     async def _interject(self, uid: str, token: str | None, target: dict) -> None:
         """A message sent while the bot's answer is running: posted at once, no lock, no local queue."""
         if not await self._prepared(target):
+            self._landed(target)
             return
         progress = _Progress(lambda text: self._send_progress(uid, token, text))
         seen: dict = {}
         try:
+            target["sending"] = True        # set with the text read, no await between: a 「取消」 from here on is told it is on its way
             answer, cards, cid = await self.ask(target["bot_id"], target["text"],
                                                 on_event=self._recorder(uid, token, seen, progress), **_files(target))
         except ConversationBusy:
+            target["sending"] = False       # 409: nothing reached the card; it waits in line and can still become the cancel
             # An engine that cannot take it answers 409: wait in line the old way.
             bot = target["bot_id"]
             self.active[bot] = self.active.get(bot, 0) + 1
@@ -511,10 +579,13 @@ class Bridge:
             answer, cards, cid = BACKEND_DOWN_TEXT, [], None
         except Exception as exc:  # noqa: BLE001
             _log("turn_failed", error=type(exc).__name__)
-            answer, cards, cid = "这次没有处理成功，稍后再发一次。", [], None
+            answer, cards, cid = _failed(target), [], None
         finally:
             progress.stop()
-        await self._send_outcome(uid, token, target, answer, cards, seen, cid)
+        try:
+            await self._send_outcome(uid, token, target, answer, cards, seen, cid)
+        finally:
+            self._landed(target)
 
     async def _send_progress(self, uid: str, token: str | None, text: str) -> None:
         try:
@@ -534,8 +605,10 @@ class Bridge:
         while True:
             try:
                 progress.start()  # the 10 s clock runs from the stream, not from waiting in line
+                target["sending"] = True    # set with the text read, no await between (see _interject)
                 return await self.ask(target["bot_id"], target["text"], on_event=on_event, **_files(target))
             except ConversationBusy as busy:
+                target["sending"] = False
                 progress.stop()
                 if busy.code != "conversation_busy" or time.monotonic() - started > BUSY_WAIT_SECONDS:
                     raise
@@ -543,6 +616,11 @@ class Bridge:
                     told = True
                     await self.reply(uid, token, BUSY_WAITING_TEXT)
                 await asyncio.sleep(BUSY_RETRY_DELAY)
+
+
+def _failed(target: dict) -> str:
+    """What he is told when a turn broke after its request went out: for a card answer the result is unknown, not 'send again'."""
+    return PRESS_UNKNOWN_TEXT if target.get("via") == "card" else FAILED_TEXT
 
 
 def _files(target: dict) -> dict:
@@ -558,14 +636,10 @@ def _card_block(card: dict) -> str:
         if isinstance(item, dict):
             line = " ".join(str(item[k]).strip() for k in TARGET_KEYS if item.get(k))
             if line:
-                lines.append("· " + _short(line))
+                lines.append("· " + line)       # the card's whole wording (Fable 12-06): reply() splits a long message
     if str(display.get("alternative") or "").strip():
-        lines.append(_short(str(display["alternative"]).strip(), 600))
+        lines.append(str(display["alternative"]).strip())
     return "\n".join(lines) + "\n\n"
-
-
-def _short(text: str, limit: int = LINE_CHARS) -> str:
-    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def parse_turn(raw: str):

@@ -57,13 +57,61 @@ def test_uvicorn_defaults_still_make_client_host_the_real_source(monkeypatch):
     config = uvicorn.Config(app=FastAPI())
     assert config.proxy_headers is True
     allowed = {h.strip() for h in str(config.forwarded_allow_ips).split(",")}
-    assert "*" in allowed or "127.0.0.1" in allowed
+    # Only the local proxy may be trusted: with "*" uvicorn would take the first X-Forwarded-For entry, which anyone can write (Fable 12-06).
+    assert "127.0.0.1" in allowed and "*" not in allowed
 
 
-def test_attempts_dict_is_pruned(monkeypatch):
+def test_stale_keys_go_from_the_front_and_the_table_is_bounded_inside_the_window(monkeypatch):
     identity._attempts.clear()
-    monkeypatch.setattr(identity, "_PRUNE_ABOVE", 5)
     for i in range(10):
-        identity._attempts[f"10.0.0.{i}"] = [-10_000_000.0]
+        identity._attempts[f"10.0.0.{i}"] = [-10_000_000.0]       # all outside the window
     assert identity._allowed("203.0.113.1")
     assert list(identity._attempts) == ["203.0.113.1"]
+    monkeypatch.setattr(identity, "_KEYS_MAX", 5)
+    for i in range(20):                                           # twenty sources inside the window: the oldest go, the newest stay
+        assert identity._allowed(f"198.51.100.{i}")
+    assert list(identity._attempts) == [f"198.51.100.{i}" for i in range(15, 20)]
+
+
+def test_a_key_tried_again_moves_to_the_back_and_keeps_its_count(monkeypatch):
+    identity._attempts.clear()
+    monkeypatch.setattr(identity, "_KEYS_MAX", 3)
+    for host in ("a", "b", "c"):
+        identity._allowed(host)
+    identity._allowed("a")
+    identity._allowed("d")                                        # over the bound: b is the least recently tried
+    assert list(identity._attempts) == ["c", "a", "d"] and len(identity._attempts["a"]) == 2
+
+
+def test_an_ipv4_mapped_source_is_keyed_as_its_ipv4_address(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    assert _burn(_client("::ffff:203.0.113.5"))[-1] == 429
+    assert _burn(_client("::ffff:198.51.100.77"), 1) == [401]     # another IPv4 source behind the same listener is separate
+    assert _burn(_client("203.0.113.5"), 1) == [429]               # and the mapped form is the same source as the plain one
+
+
+def test_at_most_two_hashes_run_at_once(tmp_path, monkeypatch):
+    import asyncio, hashlib, threading, time as _time
+    _setup(tmp_path, monkeypatch)
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def slow(*args, **kwargs):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        _time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return b"1" * 32
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", slow)
+
+    class Req:
+        def __init__(self, i):
+            self.client = type("C", (), {"host": f"192.0.2.{i}"})()
+
+    async def go():
+        await asyncio.gather(*(identity.personal_login(identity.LoginBody(code="x"), Req(i)) for i in range(6)))
+
+    asyncio.run(go())
+    assert peak[0] == identity._HASH_SLOTS
