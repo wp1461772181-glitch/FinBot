@@ -28,6 +28,7 @@ from .sec_filings import (
     SUPPORTED_SEC_TICKERS,
     SecEdgarProvider,
     SecFilingsError,
+    SecTickerNotListedError,
     fetch_inventory_content,
     scan_sec_filings,
 )
@@ -66,6 +67,7 @@ class SymbolMonitorResult:
     skipped_count: int = 0
     filings: list[MonitoredFiling] = field(default_factory=list)
     error: str | None = None
+    not_listed: bool = False   # SEC has no such ticker (an ETF or fund): nothing to monitor, not a failure
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,9 @@ def run_once(
                 provider=active_provider,
                 observed_at=run_time,
             )
+        except SecTickerNotListedError:
+            results.append(SymbolMonitorResult(symbol=symbol, not_listed=True))
+            continue
         except SecFilingsError as exc:
             results.append(SymbolMonitorResult(symbol=symbol, error=str(exc)))
             continue
@@ -276,13 +281,16 @@ def record_run(
             "discovered_count": item.discovered_count, "created_count": item.created_count,
             "skipped_count": item.skipped_count, "filings": len(item.filings), "error": item.error,
         }
+        if item.not_listed:
+            per_symbol[item.symbol] = {"not_listed": True}
         if item.error:
             errors[item.symbol] = item.error[:500]
     if error is not None:
         status = "failed"
         errors["monitor"] = error[:500]
     elif errors:
-        status = "failed" if len(errors) == len(per_symbol) else "partial"
+        listed = sum(1 for value in per_symbol.values() if not value.get("not_listed"))
+        status = "failed" if len(errors) >= listed else "partial"
     else:
         status = "succeeded"
     try:

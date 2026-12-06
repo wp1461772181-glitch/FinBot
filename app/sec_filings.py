@@ -97,6 +97,11 @@ class SecFilingNotFoundError(SecFilingsError):
     """The requested accession is not present for the requested symbol."""
 
 
+class SecTickerNotListedError(SecFilingsError):
+    """SEC's ticker list has no such symbol: an ETF, a fund or a foreign listing that files nothing with SEC.  Not a failure to
+    reach SEC; the monitor counts such a symbol as not applicable instead of failed."""
+
+
 @dataclass(frozen=True)
 class DiscoveredSecFiling:
     cik: str
@@ -906,7 +911,7 @@ def _cik_for_symbol(tickers: dict, symbol: str) -> str:
                 return f"{int(cik):010d}"
             except (TypeError, ValueError) as exc:
                 raise SecFilingsError("SEC ticker mapping is invalid") from exc
-    raise SecFilingsError("SEC does not list this ticker; check the symbol spelling or share class")
+    raise SecTickerNotListedError("SEC does not list this ticker; check the symbol spelling or share class")
 
 
 def _recent_filings(payload: dict, cik: str, *, limit: int | None = MAX_DISCOVERED_FILINGS) -> list[DiscoveredSecFiling]:
