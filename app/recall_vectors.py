@@ -10,6 +10,7 @@ searches by words alone.
 
     python -m app.recall_vectors            # how many rows have a vector, how many are missing or stale (reads only)
     python -m app.recall_vectors --apply    # embed the missing and stale ones
+    python -m app.recall_vectors --ask "上次聊电动车"   # the closest rows and their cosines (to check FLOOR against real text)
 """
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ def _store(db, rows, vectors, model: str) -> None:
 _down_until = 0.0      # monotonic time until which the embedding is taken as down (one process; a wrong value costs one request)
 
 
-def rank(owner: str, query: str, rows: list, *, embedder=None) -> tuple[dict[tuple[uuid.UUID, int], float], str | None]:
+def rank(owner: str, query: str, rows: list, *, embedder=None, top_up_rows: int = TOP_UP_ROWS) -> tuple[dict[tuple[uuid.UUID, int], float], str | None]:
     """Cosine of the question with each of ``rows`` that has a current vector, as ``{(conversation_id, seq): cosine}``, and None;
     or ``{}`` and why meaning could not be used.  ``rows`` are plain values (conversation_id, seq, owner_hash, title, text), not
     session-bound objects.  Rows without a current vector are embedded with the question, the newest ``TOP_UP_ROWS`` of them, so
@@ -145,7 +146,7 @@ def rank(owner: str, query: str, rows: list, *, embedder=None) -> tuple[dict[tup
             current[(row.conversation_id, row.seq)] = numpy.frombuffer(have[1], dtype="<f4")
         elif row.text.strip() or row.title.strip():
             missing.append(row)
-    top_up = missing[:TOP_UP_ROWS]
+    top_up = missing[:max(0, top_up_rows)]
     began = time.monotonic()
     try:
         vectors = embedder([query[:TEXT_CHARS], *(row_text(r.title, r.text) for r in top_up)])
@@ -206,6 +207,28 @@ def backfill(owner: str | None = None, *, embedder=None) -> dict:
     return {"embedded": done, "failed": failed}
 
 
+def probe(question: str, top: int = 8) -> list[dict]:
+    """The rows closest to a question and how close, for looking at FLOOR against real conversations.  Embeds nothing but the question."""
+    from collections import Counter
+
+    from sqlalchemy import select
+
+    from .agent_chat_models import AgentConversationRecall as Row
+    from .database import SessionLocal
+    with SessionLocal() as db:
+        rows = db.scalars(select(Row)).all()
+    if not rows:
+        return []
+    owner = Counter(r.owner_hash for r in rows).most_common(1)[0][0]
+    mine = [r for r in rows if r.owner_hash == owner]
+    cosines, why = rank(owner, question, mine, top_up_rows=0)
+    if why:
+        return [{"unavailable": why}]
+    by_key = {(r.conversation_id, r.seq): r for r in mine}
+    return [{"cosine": round(c, 3), "shown": c >= FLOOR, "title": by_key[k].title[:40], "text": by_key[k].text[:60].replace("\n", " ")}
+            for k, c in sorted(cosines.items(), key=lambda kv: kv[1], reverse=True)[:top]]
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import json
@@ -215,7 +238,11 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
     parser = argparse.ArgumentParser(description="Vectors of the past-conversation index.")
     parser.add_argument("--apply", action="store_true", help="embed the missing and stale rows; without it only the counts are printed")
+    parser.add_argument("--ask", help="print the closest index rows to this question, with their cosines (of the owner with the most rows)")
     args = parser.parse_args(argv)
+    if args.ask:
+        print(json.dumps(probe(args.ask), ensure_ascii=False, indent=1))
+        return 0
     report = {"before": status()}
     if args.apply:
         report["run"] = backfill()

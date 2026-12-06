@@ -102,3 +102,14 @@ def test_backfill_embeds_what_is_missing_and_reports_a_failed_batch():
     def down(_texts):
         raise RuntimeError("embedding_status_429")
     assert rv.backfill(embedder=down) == {"embedded": 0, "failed": 1}
+
+
+def test_the_probe_shows_the_closest_rows_with_their_cosines_and_embeds_only_the_question():
+    _talk("TSLA 交付量", "TSLA 三季度交付量怎么看")
+    _talk("英伟达", "NVDA 的 GPU 供给")
+    rv.backfill(embedder=fake_embed)
+    fake_embed.calls.clear()
+    _talk("还没有向量的", "TSLA 续航")
+    shown = rv.probe("电动车")
+    assert [(row["title"], row["cosine"], row["shown"]) for row in shown] == [("TSLA 交付量", 1.0, True), ("英伟达", 0.0, False)]
+    assert fake_embed.calls == [["电动车"]] and rv.status()["to_embed"] == 1
