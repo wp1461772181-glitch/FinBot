@@ -45,12 +45,12 @@ export default function MoreDrawer({ open, onOpenChange, props }: { open: boolea
           <p className={sectionTitle}>{t("切换 bot")}</p>
           <BotSwitchList bots={botLinks} activeBotId={props.activeBotId} lineStatus={props.lineStatus} onNavigate={close} onNewBot={props.onNewBot} />
         </>}
-        <details open={onAdvancedPage(props.path)} data-slot="advanced-group">
+        {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.length > 0 && <details open={onAdvancedPage(props.path)} data-slot="advanced-group">
           <summary className="flex min-h-11 cursor-pointer items-center px-4 text-caption font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{t("研究")} · {t(ADVANCED_LABEL)}</summary>
           <ul className="flex flex-col">
             {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.map(item => <li key={item.id}><Link to={areaPath("research", props.symbol, item.id)} onClick={close} aria-current={assistantItem === item.id && onAdvancedPage(props.path) ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}
           </ul>
-        </details>
+        </details>}
         <p className={sectionTitle}>{t("助手")}</p>
         <ul className="flex flex-col">
           {areaItems("assistant", { personal: props.personal }).map(item => <li key={item.id}><Link to={areaPath("assistant", props.symbol, item.id)} onClick={close} aria-current={props.path.startsWith("/assistant") && assistantItem === item.id ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}

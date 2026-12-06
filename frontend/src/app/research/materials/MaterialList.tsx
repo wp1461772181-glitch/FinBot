@@ -8,7 +8,6 @@ import { DelayedSkeleton, SkeletonRows } from "@/components/state/Skeleton";
 import { cn } from "@/lib/utils";
 import type { MaterialItem } from "../../../types";
 import { formatDate as formatLocalizedDate, getLocalePreference, translatePhrase, useLocale } from "../../../i18n";
-import { paths } from "../../../routes.mjs";
 import { PAGE_SIZE, SOURCE_PHRASE, isNarrowed, pageRange, statusKind, statusPhrase, type Filters } from "./materials-model.mjs";
 
 /** `key` names the request a ready page answers (the filters, the offset and the refresh count), so a reader of the page can tell when it is the page that was asked for. */
@@ -24,9 +23,9 @@ function formatDate(value: string | null) {
  * The list of the library (design 4.7): a row per material with its title, kind, publication time and an analysis status badge (words from the old table,
  * one fixed icon and tone per status); the chosen row is marked; a page is ten rows and Previous / Next turn it.  A row that the address named is scrolled into view.
  */
-export function MaterialList({ symbol, page, filters, offset, selected, scrollTo, showSymbol, onSelect, onOffset, onRetry, onClear }: {
+export function MaterialList({ symbol, page, filters, offset, selected, scrollTo, showSymbol, onSelect, onOffset, onRetry, onClear, onUpload }: {
   symbol: string; page: PageState; filters: Filters; offset: number; selected: MaterialItem | null; scrollTo: string | null; showSymbol: boolean;
-  onSelect: (item: MaterialItem) => void; onOffset: (offset: number) => void; onRetry: () => void; onClear: () => void;
+  onSelect: (item: MaterialItem) => void; onOffset: (offset: number) => void; onRetry: () => void; onClear: () => void; /** Opens the upload form (the library owns it). */ onUpload: () => void;
 }) {
   const { t } = useLocale();
   const chosen = useRef<HTMLButtonElement | null>(null);
@@ -37,7 +36,7 @@ export function MaterialList({ symbol, page, filters, offset, selected, scrollTo
   if (page.kind === "error") return <ErrorBar message={page.message} onRetry={onRetry} />;
   if (page.items.length === 0) return isNarrowed(filters)
     ? <EmptyState title={t("没有符合筛选条件的材料")} description={t("换一个筛选条件，或清除筛选看全部材料。")} action={{ label: t("清除筛选"), onClick: onClear }} className="rounded-md border border-dashed border-line" />
-    : <EmptyState title={t("这家公司还没有材料")} description={t("没有匹配材料。可在证据页上传媒体材料，或扫描 SEC 资料。")} action={{ label: t("上传媒体材料"), to: paths.evidenceIndex({ symbol, upload: true }) }} className="rounded-md border border-dashed border-line" />;
+    : <EmptyState title={t("这家公司还没有材料")} description={t("可以上传媒体材料，或扫描 SEC 资料。")} action={{ label: t("上传媒体材料"), onClick: onUpload }} className="rounded-md border border-dashed border-line" />;
   return <div className="flex min-w-0 flex-col gap-3">
     <ul data-testid="material-list" aria-label={`${symbol} ${t("的研究材料")}`} className="m-0 flex list-none flex-col gap-1.5 p-0">
       {page.items.map(item => {

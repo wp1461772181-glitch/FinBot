@@ -5,6 +5,7 @@ import json
 import re
 
 from ..agent_chat_identity import owner_credential_matches
+from .. import forecast_freeze
 from ..agent_context import is_catalogue_message
 from ..agent_workflow.fp_flags import flag
 from .skills import EXCEPTION, SKILL_LINE, render_skill
@@ -201,7 +202,7 @@ def _without_label(message: dict) -> dict:
 # prompt says why, so a refusal is not a surprise.  Both are the same text every time (one more block after the bot's, cache-stable).
 UNATTENDED_NOTE = ("这一次是他设定的定时任务在运行，没有人在看：\n"
                    "- 没有人能回答追问（这一轮没有 ask），按任务说明尽力做完；缺的资料直接说明。\n"
-                   "- 研究队列、抓取和导入资料、分析、预测这类操作照样用 act 提出：它们会放进他的收件箱「待你确认」，这一轮不会执行。"
+                   f"- 研究队列、抓取和导入资料、分析{'、预测' if forecast_freeze.model_tools_offered() else ''}这类操作照样用 act 提出：它们会放进他的收件箱「待你确认」，这一轮不会执行。"
                    "改他的记忆、持仓、定时任务、技能和设置的操作只凭他自己在对话里说，这里不能提。\n"
                    "- 任务说明里说了有值得告诉他的就发给他时，用 notify_telegram 发；没有新东西就不要发。")
 GUEST_NOTE = ("现在和你说话的是访客，不是登录的所有者：可以查资料、回答问题；记住、记交易、建定时任务、保存资料这类操作只有所有者登录后才能做。"
@@ -344,7 +345,7 @@ def wake_system_text() -> str:
 - 恰好调用一次 decide：decision 是上面四个之一；reason 用 500 字以内说清为什么这么选（给你自己和日后复盘的人看，如实写，不要客套）。
 - 选 tell_now 时再给 message：用你自己的话直接对他说，1500 字以内，结论先说；不要写 [编号] 之类的引用标记；可以给看法供他参考，决定权在他，你不能替他下单。其余三个选择不要写 message。
 - 调用 decide 之后这一轮就结束了。
-- 回答用简体中文。"""
+- 回答用简体中文。""".replace("、已保存的预测", "" if not forecast_freeze.model_tools_offered() else "、已保存的预测")
 
 
 def _data(value) -> str:

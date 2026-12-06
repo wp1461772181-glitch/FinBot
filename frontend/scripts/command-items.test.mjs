@@ -90,7 +90,9 @@ test("every page of the route table that has no parameter is offered, and each o
   const pages = pageItems({ personal: true });
   const paths = pages.map((page) => page.path.split("?")[0]);
   const expected = Object.entries(PATTERNS).filter(([name, pattern]) => !pattern.includes(":") && !/^(login|devKit)/.test(name)).map(([, pattern]) => pattern);
-  for (const pattern of expected) assert.ok(paths.includes(pattern), `missing page ${pattern}`);
+  // the four retired research pages keep their routes and are offered nowhere
+  const retired = ["/research/forecasts", "/research/evidence", "/research/scores", "/research/replay"];
+  for (const pattern of expected) assert.equal(paths.includes(pattern), !retired.includes(pattern), `page ${pattern}`);
   for (const section of ["models", "notifications", "appearance", "data", "account"]) assert.ok(paths.includes(`/settings/${section}`), section);
   assert.equal(new Set(pages.map((page) => page.id)).size, pages.length);
   for (const page of pages) assert.ok(page.area && page.label, page.path);
@@ -99,7 +101,9 @@ test("every page of the route table that has no parameter is offered, and each o
 test("a guest is not offered the pages that need a login", () => {
   const guest = pageItems({ personal: false }).map((page) => page.path);
   for (const closed of ["/portfolio", "/routines", "/assistant/bots", "/assistant/skills"]) assert.ok(!guest.includes(closed), closed);
-  for (const open of ["/chat", "/chat/history", "/research", "/research/forecasts", "/settings/models"]) assert.ok(guest.includes(open), open);
+  for (const open of ["/chat", "/chat/history", "/research", "/research/materials?symbol=AAPL", "/settings/models"]) assert.ok(guest.includes(open), open);
+  // the retired research pages are not offered to anyone
+  for (const personal of [true, false]) for (const gone of ["/research/forecasts", "/research/evidence?symbol=AAPL", "/research/scores", "/research/replay"]) assert.ok(!pageItems({ personal }).some((page) => page.path === gone), gone);
 });
 
 test("a recent conversation is found by its title and opens at its address; an untitled one gets a name", () => {

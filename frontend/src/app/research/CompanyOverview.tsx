@@ -115,7 +115,7 @@ export function CompanyOverview({ symbol, prices, reloadPrices }: { symbol: stri
     filings: filings.kind === "ready" ? filings.value.filings.length : null,
   });
   if (empty) {
-    return <div data-testid="company-empty" className="flex flex-col gap-4"><OwnerViewCard symbol={symbol} /><EmptyState title={locale === "en-US" ? `No data for ${symbol} yet` : `还没有 ${symbol} 的任何数据`} description={t("没有行情、预测、材料和官方申报。可以先初始化一年行情，再去材料库扫描 SEC 或创建预测。")} className="rounded-md border border-line bg-surface">
+    return <div data-testid="company-empty" className="flex flex-col gap-4"><OwnerViewCard symbol={symbol} /><EmptyState title={locale === "en-US" ? `No data for ${symbol} yet` : `还没有 ${symbol} 的任何数据`} description={t("没有行情、材料和官方申报。可以先初始化一年行情，再去材料库扫描 SEC。")} className="rounded-md border border-line bg-surface">
       <InitPrices symbol={symbol} onDone={reloadPrices} />
     </EmptyState></div>;
   }
@@ -149,8 +149,8 @@ export function CompanyOverview({ symbol, prices, reloadPrices }: { symbol: stri
           </OpinionCard>
           : <section className="flex flex-col gap-3 rounded-md border border-line bg-surface p-4" data-testid="judgment-none">
             <h2 className="text-title-s text-ink">{t("最新判断")}</h2>
-            <p className="m-0 text-small text-muted-foreground">{t("这家公司还没有正式预测。历史行情与材料仍可查看，也可以直接创建预测。")}</p>
-            <Link to={paths.forecasts({ symbol })} data-testid="create-forecast" className={rowLink}>{t("创建预测")}<ArrowRight aria-hidden="true" className="size-3.5" /></Link>
+            {/* No way into making one from here: forecasting is frozen and its pages are off the menus (2026-12-06). */}
+            <p className="m-0 text-small text-muted-foreground">{t("这家公司还没有正式预测。历史行情与材料仍可查看。")}</p>
           </section>)}
       </div>
       <div className="grid gap-4 md:grid-cols-2 lg:col-start-1 lg:row-start-2">

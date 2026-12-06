@@ -36,6 +36,7 @@ export function CompanyUnknown({ raw }: { raw: string }) {
 
 /**
  * 公司页 (#/research/c/:symbol, ?tab=overview|forecasts|materials; design 4.5): the title row (code, name, last close and change, 问 bot, ★), then the tabs.  The
+ * The 预测 tab is off the strip (forecasting is frozen and its pages are off the menus, 2026-12-06); ?tab=forecasts still opens it.  The
  * company is in the address, so a reload, a link and the back button all land on the same company and tab.  A company that is not in the watchlist can be read; its
  * title row offers 加入自选.
  */
@@ -85,7 +86,7 @@ export function CompanyPage({ symbol }: { symbol: string }) {
       </div>
     </header>
     <CompanyTabs label={t("公司页签")} value={tab as CompanyTab} onChange={value => navigate(paths.company(symbol, value))}
-      tabs={[{ value: "overview", label: t("概览"), testId: "tab-overview" }, { value: "forecasts", label: t("预测"), testId: "tab-forecasts" }, { value: "materials", label: t("材料"), testId: "tab-materials" }]}>
+      tabs={[{ value: "overview", label: t("概览"), testId: "tab-overview" }, { value: "materials", label: t("材料"), testId: "tab-materials" }]}>
       {tab === "overview" && <CompanyOverview symbol={symbol} prices={prices} reloadPrices={reloadPrices} />}
       {tab === "forecasts" && <Suspense fallback={<SkeletonCard />}><ForecastsTab symbol={symbol} /></Suspense>}
       {tab === "materials" && <Suspense fallback={<SkeletonCard />}><MaterialsTab symbol={symbol} /></Suspense>}

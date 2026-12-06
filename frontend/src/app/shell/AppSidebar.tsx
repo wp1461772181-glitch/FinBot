@@ -51,6 +51,8 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
   const Icon = AREA_ICON[area];
   const { main: items, advanced } = splitAdvanced(areaItems(area, { personal: props.personal }));
   const label = t(AREA_LABEL[area]);
+  // On a page the menu does not list (a retired research page, opened from a saved link) the area's own row carries the highlight.
+  const onListed = item !== null && [...items, ...advanced].some(sub => sub.id === item);
   if (state === "collapsed") {
     const button = (onClick?: () => void) => <SidebarMenuButton isActive={current} tooltip={label} aria-label={label} aria-haspopup="menu" aria-expanded={false} onClick={onClick}><Icon aria-hidden="true" /><span>{label}</span></SidebarMenuButton>;
     return <SidebarMenuItem>
@@ -62,8 +64,8 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
   }
   return <SidebarMenuItem>
     <Collapsible open={open} onOpenChange={setOpen}>
-      <SidebarMenuButton asChild isActive={current && !item}>
-        <Link to={areaPath(area, props.symbol)} aria-current={current && !item ? "page" : undefined}><Icon aria-hidden="true" /><span>{label}</span>{area === "research" && <MonitorDot />}</Link>
+      <SidebarMenuButton asChild isActive={current && !onListed}>
+        <Link to={areaPath(area, props.symbol)} aria-current={current && !onListed ? "page" : undefined}><Icon aria-hidden="true" /><span>{label}</span>{area === "research" && <MonitorDot />}</Link>
       </SidebarMenuButton>
       <CollapsibleTrigger asChild>
         <SidebarMenuAction aria-label={`${open ? t("收起") : t("展开")}${label}`} className="data-[state=open]:rotate-90"><ChevronRight aria-hidden="true" /></SidebarMenuAction>
