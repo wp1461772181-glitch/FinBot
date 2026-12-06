@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, load_only
 
 from .database import SessionLocal
-from .dashboard import dashboard_price_history
+from .dashboard import FULL_HISTORY_CANDLE_LIMIT, dashboard_price_history
 from .evidence_context import EvidenceContextError, freeze_evidence_context
 from .forecast_baseline import BASELINE_VERSION, naive_vol_probabilities, score_against_label
 from .forecast_evaluation_v2 import LOG_LOSS_EPSILON
@@ -591,13 +591,14 @@ def get_v2_stock_workspace(symbol: str, db: Session = Depends(get_v2_db)) -> dic
 
 
 @router.get("/stocks/{symbol}/prices", response_model=V2StockPricesResponse)
-def get_v2_stock_prices(symbol: str, db: Session = Depends(get_v2_db)) -> dict[str, Any]:
-    """Return the dashboard's bounded, currently visible price history read-only."""
+def get_v2_stock_prices(symbol: str, span: Literal["recent", "all"] = "recent", db: Session = Depends(get_v2_db)) -> dict[str, Any]:
+    """Return the currently visible price history read-only: the last 250 sessions, or with span=all everything saved (for the chart that scrolls back)."""
     try:
         normalized = _supported_symbol(symbol)
+        history = dashboard_price_history(normalized, db, limit=FULL_HISTORY_CANDLE_LIMIT) if span == "all" else dashboard_price_history(normalized, db)
         return {
             "symbol": normalized,
-            "price_history": dashboard_price_history(normalized, db),
+            "price_history": history,
         }
     except V2RequestError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

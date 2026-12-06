@@ -59,5 +59,28 @@ export const emptyPrices = (symbol) => ({ symbol, price_history: { source: "mark
 export const lastClose = (symbol) => candles(symbol).at(-1).close;
 export const prices = (symbol) => ({ symbol, price_history: { source: "market_data", latest_trading_date: candles(symbol).at(-1).trading_date, candles: candles(symbol) } });
 
+/** Everything saved (?span=all): about ten more years of sessions before the year above (as many as the box holds for the main stocks), walked backwards from its first open; the last 252 are the same rows. */
+const olderCache = new Map();
+export function allCandles(symbol) {
+  if (olderCache.has(symbol)) return olderCache.get(symbol);
+  const recent = candles(symbol);
+  const random = rng(hashSeed(`${symbol}:older`));
+  const gauss = () => { let sum = 0; for (let i = 0; i < 6; i += 1) sum += random(); return (sum - 3) / 0.7071; };
+  const days = businessDays(252 + 2400).slice(0, 2400);
+  const fix = (value) => Math.round(value * 100) / 100;
+  let next = recent[0].open;
+  const older = [];
+  for (let i = days.length - 1; i >= 0; i -= 1) {
+    const close = next;
+    const open = Math.max(5, close / (1 + (DRIFT[symbol] ?? 0.0005) + gauss() * (VOL[symbol] ?? 0.015)));
+    older.unshift({ trading_date: days[i], open: fix(open), high: fix(Math.max(open, close) * (1 + random() * 0.008)), low: fix(Math.min(open, close) * (1 - random() * 0.008)), close: fix(close), volume: Math.round((18 + random() * 40) * 1_000_000), benchmark_close: null });
+    next = open * (1 + gauss() * 0.003);
+  }
+  const rows = [...older, ...recent];
+  olderCache.set(symbol, rows);
+  return rows;
+}
+export const pricesAll = (symbol) => ({ symbol, price_history: { source: "market_data", latest_trading_date: candles(symbol).at(-1).trading_date, candles: allCandles(symbol) } });
+
 export const COMPANY_NAMES = { AAPL: "Apple Inc.", TSLA: "Tesla, Inc.", NVDA: "NVIDIA Corporation", AMD: "Advanced Micro Devices, Inc.", MSFT: "Microsoft Corporation", GOOGL: "Alphabet Inc.", AMZN: "Amazon.com, Inc." };
 export { WATCHLIST };
