@@ -8,11 +8,12 @@ or publish a forecast version.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+import gzip
 import math
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -591,11 +592,17 @@ def get_v2_stock_workspace(symbol: str, db: Session = Depends(get_v2_db)) -> dic
 
 
 @router.get("/stocks/{symbol}/prices", response_model=V2StockPricesResponse)
-def get_v2_stock_prices(symbol: str, span: Literal["recent", "all"] = "recent", db: Session = Depends(get_v2_db)) -> dict[str, Any]:
-    """Return the currently visible price history read-only: the last 250 sessions, or with span=all everything saved (for the chart that scrolls back)."""
+def get_v2_stock_prices(request: Request, symbol: str, span: Literal["recent", "all"] = "recent", db: Session = Depends(get_v2_db)) -> Any:
+    """Return the currently visible price history read-only: the last 250 sessions, or with span=all everything saved (for the chart that scrolls back).
+
+    Ten years of candles are about 480 kB of JSON; a client that accepts gzip gets them compressed (about 80 kB).
+    """
     try:
         normalized = _supported_symbol(symbol)
         history = dashboard_price_history(normalized, db, limit=FULL_HISTORY_CANDLE_LIMIT) if span == "all" else dashboard_price_history(normalized, db)
+        if span == "all" and "gzip" in request.headers.get("accept-encoding", "").lower():
+            body = V2StockPricesResponse(symbol=normalized, price_history=history).model_dump_json().encode()
+            return Response(gzip.compress(body, 5), media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
         return {
             "symbol": normalized,
             "price_history": history,

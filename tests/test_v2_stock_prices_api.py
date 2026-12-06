@@ -153,3 +153,26 @@ def test_span_all_returns_everything_saved_and_the_default_stays_at_250(client, 
         with SessionLocal() as db:
             db.query(MarketPriceRevision).filter(MarketPriceRevision.id.in_(row_ids)).delete(synchronize_session=False)
             db.commit()
+
+
+def test_span_all_is_gzipped_for_a_client_that_accepts_it_and_plain_for_one_that_does_not(client):
+    start = date(1902, 1, 1)
+    now = datetime.now(UTC) - timedelta(hours=1)
+    rows = [MarketPriceRevision(symbol="NVDA", trading_date=start + timedelta(days=i), open=1.0, high=2.0, low=0.5, close=1.5, volume=10,
+                                source=YAHOO_SOURCE, revision_number=1, content_hash=f"{i:064x}", available_at=now, observed_at=now) for i in range(40)]
+    with SessionLocal() as db:
+        db.add_all(rows)
+        db.commit()
+        row_ids = [row.id for row in rows]
+    try:
+        packed = client.get("/v2/stocks/NVDA/prices?span=all", headers={"Accept-Encoding": "gzip"})
+        plain = client.get("/v2/stocks/NVDA/prices?span=all", headers={"Accept-Encoding": "identity"})
+        assert packed.status_code == plain.status_code == 200
+        assert packed.headers["content-encoding"] == "gzip" and "content-encoding" not in plain.headers
+        assert packed.json() == plain.json() and len(packed.json()["price_history"]["candles"]) == 40
+        # the short default read is left as it was
+        assert "content-encoding" not in client.get("/v2/stocks/NVDA/prices", headers={"Accept-Encoding": "gzip"}).headers
+    finally:
+        with SessionLocal() as db:
+            db.query(MarketPriceRevision).filter(MarketPriceRevision.id.in_(row_ids)).delete(synchronize_session=False)
+            db.commit()

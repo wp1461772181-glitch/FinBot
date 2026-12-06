@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils";
 import { readMonitorStatus } from "./monitor/read-monitor";
 import { getMaterialLibrary } from "../../api/material-library";
 import { getFilingInventory, initializeMarketData } from "../../api/market-data";
-import { getV2PricesAll } from "../../api/prices";
 import type { PriceHistory } from "../../types";
 import { companyIsEmpty } from "../../company-page.mjs";
 import { monitorChip, signedChange, usableCandles } from "../../data-display.mjs";
@@ -43,15 +42,12 @@ function InitPrices({ symbol, onDone, compact = false }: { symbol: string; onDon
 const PriceChart = lazy(() => import("./PriceChart").then(m => ({ default: m.PriceChart })));
 
 /**
- * The market card (fact material): the chart and the readout of the session the pointer is on.  It draws at once from the page's own read (the last 250
- * sessions) and reads everything saved behind it; when that arrives the chart can be scrolled back through it.  If that read fails the chart keeps the 250.
+ * The market card (fact material): the chart and the readout of the session the pointer is on, drawn from the page's one read of everything saved.
  */
 function MarketCard({ symbol, prices, reloadPrices }: { symbol: string; prices: Read<{ price_history: PriceHistory }>; reloadPrices: () => void }) {
   const { t, locale } = useLocale();
   const history = prices.kind === "ready" ? prices.value.price_history : null;
-  const [full] = useRead(`prices-all:${symbol}`, signal => getV2PricesAll(symbol, signal), prices.kind === "ready");
-  const older = full.kind === "ready" ? full.value.price_history.candles : null;
-  const candles = useMemo(() => { const all = usableCandles(older, 10000); return all.length ? all : usableCandles(history?.candles, 10000); }, [history, older]);
+  const candles = useMemo(() => usableCandles(history?.candles, 10000), [history]);
   const [active, setActive] = useState<string | null>(null);
   const shown = candles.find(candle => candle.trading_date === active) ?? candles.at(-1) ?? null;
   const shownChange = shown ? signedChange(shown.close - shown.open, { digits: 2 }) : null;
