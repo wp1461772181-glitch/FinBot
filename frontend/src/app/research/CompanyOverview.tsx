@@ -1,31 +1,22 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { ArrowRight, ExternalLink } from "lucide-react";
-import { buttonVariants } from "@/components/ui/button";
 import { CandlestickChart } from "../../CandlestickChart";
 import { EmptyState } from "@/components/state/EmptyState";
 import { ErrorBar } from "@/components/state/ErrorBar";
 import { SkeletonCard } from "@/components/state/Skeleton";
 import { StatefulButton } from "@/components/state/StatefulButton";
 import { notify } from "@/components/state/notify";
-import { OpinionCard } from "@/components/OpinionCard";
-import { ProbabilityBar } from "@/components/ProbabilityBar";
 import { StatTile, Change } from "@/components/StatTile";
-import { StatusBadge } from "@/components/StatusBadge";
 import { cn } from "@/lib/utils";
-import { getEarningsJudgments, getV2Forecasts } from "../../api/forecast-v2";
 import { readMonitorStatus } from "./monitor/read-monitor";
 import { getMaterialLibrary } from "../../api/material-library";
 import { getFilingInventory, initializeMarketData } from "../../api/market-data";
 import type { PriceHistory } from "../../types";
 import { companyIsEmpty } from "../../company-page.mjs";
 import { monitorChip, signedChange, usableCandles } from "../../data-display.mjs";
-import { forecastBySymbol, judgmentLane } from "../../forecast-home.mjs";
 import { formatDate, getLocalePreference, useLocale } from "../../i18n";
-import { researchRecord } from "../../portfolio-items.mjs";
-import { appHref } from "../../legacy-routes.mjs";
 import { paths } from "../../routes.mjs";
-import { useWorkspace } from "../workspace";
 import { actionMessage } from "./support";
 import { OwnerViewCard } from "./OwnerViewCard";
 import { useRead, type Read } from "./use-read";
@@ -48,8 +39,8 @@ function InitPrices({ symbol, onDone, compact = false }: { symbol: string; onDon
     onError={error => notify.error(actionMessage(error, "行情初始化失败，请登录个人账户后重试。"))}>{t("初始化一年行情")}</StatefulButton>;
 }
 
-/** The market card (fact material): the saved candles with the forecast's time marks on them, and the readout of the candle the pointer or focus is on. */
-function MarketCard({ symbol, prices, reloadPrices, forecast }: { symbol: string; prices: Read<{ price_history: PriceHistory }>; reloadPrices: () => void; forecast: { decision_at: string; target_end_date: string | null } | null }) {
+/** The market card (fact material): the saved candles and the readout of the candle the pointer or focus is on. */
+function MarketCard({ symbol, prices, reloadPrices }: { symbol: string; prices: Read<{ price_history: PriceHistory }>; reloadPrices: () => void }) {
   const { t } = useLocale();
   const history = prices.kind === "ready" ? prices.value.price_history : null;
   const candles = useMemo(() => usableCandles(history?.candles), [history]);
@@ -66,8 +57,7 @@ function MarketCard({ symbol, prices, reloadPrices, forecast }: { symbol: string
     {prices.kind === "ready" && (candles.length === 0
       ? <EmptyState title={t("本地没有可展示的行情")} description={t("初始化会从数据供应商取回约一年的日线并保存到本地。")} className="py-6"><InitPrices symbol={symbol} onDone={reloadPrices} /></EmptyState>
       : <>
-        <CandlestickChart candles={candles} symbol={symbol} activeDate={shown!.trading_date} onInspect={setActive}
-          cutoffDate={forecast?.decision_at.slice(0, 10)} targetEndDate={forecast?.target_end_date ?? undefined} />
+        <CandlestickChart candles={candles} symbol={symbol} activeDate={shown!.trading_date} onInspect={setActive} />
         <p data-testid="candle-readout" aria-live="polite" className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-caption tabular-nums text-muted-foreground">
           <span className="text-ink">{shown!.trading_date}</span>
           <span>{t("开盘")} {shown!.open.toFixed(2)}</span><span>{t("最高")} {shown!.high.toFixed(2)}</span><span>{t("最低")} {shown!.low.toFixed(2)}</span><span>{t("收盘")} {shown!.close.toFixed(2)}</span>
@@ -88,29 +78,20 @@ function FactList({ title, label, children, more }: { title: string; label: stri
 const rowLink = "inline-flex items-center gap-1 rounded-sm text-brand underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * The overview tab (design 4.5): four key numbers, the market card, the latest judgment (the opinion material), the latest materials and the official filings
- * (fact material).  Each block reads and fails on its own; a company with nothing at all gets one empty state with the way to start (the prices).
+ * The overview tab (design 4.5): three key numbers, the market card, the latest materials and the official filings (fact material).  The forecast count, the
+ * latest forecast card and the forecast's marks on the chart went with the retired forecast pages (owner, 2026-12-06); nothing here reads a forecast.  Each block reads and fails on its own; a company with nothing at all gets one empty state with the way to start (the prices).
  */
 export function CompanyOverview({ symbol, prices, reloadPrices }: { symbol: string; prices: Read<{ price_history: PriceHistory }>; reloadPrices: () => void }) {
   const { t, locale } = useLocale();
-  const ws = useWorkspace();
-  const [forecasts, retryForecasts] = useRead(`forecasts:${symbol}`, signal => getV2Forecasts({ symbols: [symbol], state: "all", limit: 20 }, signal));
   const [materials, retryMaterials] = useRead(`materials:${symbol}`, signal => getMaterialLibrary(symbol, { order: "recent", limit: 5, signal }));
   const [filings, retryFilings] = useRead(`filings:${symbol}`, signal => getFilingInventory(symbol, signal));
   const [monitor] = useRead("monitor", signal => readMonitorStatus(signal));
-  const [judgments] = useRead(`judgments:${symbol}`, signal => getEarningsJudgments({ limit: 100 }, signal).then(value => ({ lane: judgmentLane({ status: "fulfilled", value }) })).catch(reason => ({ lane: judgmentLane({ status: "rejected", reason }) })), ws.personal);
 
-  const rows = forecasts.kind === "ready" ? forecasts.value.forecasts : [];
-  const own = forecastBySymbol(rows).get(symbol.toUpperCase()) ?? [];
-  const latest = own.find(row => !row.expired) ?? own[0] ?? null;
-  const jobs = forecasts.kind === "ready" ? forecasts.value.job_alerts.filter(alert => alert.symbol === symbol && (alert.status === "queued" || alert.status === "running")).length : 0;
-  const lane = judgments.kind === "ready" ? judgments.value.lane : null;
-  const judgment = researchRecord(symbol, rows, (lane?.lane === "ready" ? lane.judgments : []) as Parameters<typeof researchRecord>[2]).judgment;
   const chip = monitor.kind === "ready" ? monitorChip(monitor.value.health) : null;
 
   const empty = companyIsEmpty({
     prices: prices.kind === "ready" ? usableCandles(prices.value.price_history.candles).length : null,
-    forecasts: forecasts.kind === "ready" ? own.length : null,
+    forecasts: 0,
     materials: materials.kind === "ready" ? materials.value.total : null,
     filings: filings.kind === "ready" ? filings.value.filings.length : null,
   });
@@ -124,36 +105,15 @@ export function CompanyOverview({ symbol, prices, reloadPrices }: { symbol: stri
   const lastSuccess = monitor.kind === "ready" ? monitor.value.last_success?.completed_at : null;
   return <div data-testid="company-overview" className="flex flex-col gap-4">
     <OwnerViewCard symbol={symbol} />
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t("当前研究状态")}>
-      <StatTile label={t("独立预测数")} value={forecasts.kind === "ready" ? own.length : "—"} footnote={jobs ? `${jobs} ${t("项任务处理中")}` : t("按当前预测记录统计")} />
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label={t("当前研究状态")}>
       <StatTile label={t("材料总数")} value={dash(materials.kind === "ready" ? materials.value.total : null)} footnote={t("已保存官方和上传材料")} />
       <StatTile label={t("SEC 官方材料")} value={dash(filings.kind === "ready" ? filings.value.filings.length : null)} footnote={filings.kind === "error" ? t("官方资料目录暂不可用") : t("当前股票已保存的官方文件")} />
       <StatTile label={t("监控状态")} value={monitor.kind === "loading" ? t("正在读取") : chip ? t(chip.phrase) : t("暂不可用")}
         footnote={monitor.kind === "error" ? t("无法读取监控状态") : lastSuccess ? `${t("最近成功")} ${day(lastSuccess)}` : monitor.kind === "ready" ? t("尚无成功运行记录") : t("正在读取监控记录")} />
     </div>
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
-      <div className="lg:col-start-1 lg:row-start-1"><MarketCard symbol={symbol} prices={prices} reloadPrices={reloadPrices} forecast={latest} /></div>
-      <div className="lg:col-start-2 lg:row-span-2 lg:row-start-1" data-testid="company-judgment">
-        {forecasts.kind === "loading" && <SkeletonCard />}
-        {forecasts.kind === "error" && <ErrorBar message={t("暂时无法读取预测。")} onRetry={retryForecasts} />}
-        {forecasts.kind === "ready" && (latest
-          ? <OpinionCard model={latest.decider.actual_model ?? t("未记录")} version={`v${latest.latest_version_no}`} time={day(latest.decision_at)} disclaimer>
-            <h2 className="sr-only">{t("最新判断")}</h2>
-            <ProbabilityBar probabilities={latest.probabilities} status={latest.model_status} />
-            <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-small">
-              <dt className="text-muted-foreground">{t("目标日")}</dt><dd data-testid="judgment-target" className="m-0 font-mono tabular-nums text-ink">{latest.target_end_date ?? "—"}{latest.expired && <> <StatusBadge kind="neutral" className="ml-1 h-5">{t("已到期")}</StatusBadge></>}</dd>
-              <dt className="text-muted-foreground">{t("决策日")}</dt><dd className="m-0 font-mono tabular-nums text-ink">{day(latest.decision_at)}</dd>
-            </dl>
-            {judgment && <p className="m-0 text-small text-ink-2"><a className={rowLink} href={appHref(judgment.hash)}>{t(judgment.typeLabel)}</a> · {t(judgment.direction)} · {t(judgment.result)}</p>}
-            <Link to={paths.forecast(latest.id)} data-testid="open-forecast" className={cn(buttonVariants({ variant: "outline" }), "w-fit")}>{t("打开这项预测")}<ArrowRight aria-hidden="true" /></Link>
-          </OpinionCard>
-          : <section className="flex flex-col gap-3 rounded-md border border-line bg-surface p-4" data-testid="judgment-none">
-            <h2 className="text-title-s text-ink">{t("最新判断")}</h2>
-            {/* No way into making one from here: forecasting is frozen and its pages are off the menus (2026-12-06). */}
-            <p className="m-0 text-small text-muted-foreground">{t("这家公司还没有正式预测。历史行情与材料仍可查看。")}</p>
-          </section>)}
-      </div>
-      <div className="grid gap-4 md:grid-cols-2 lg:col-start-1 lg:row-start-2">
+    <div className="flex flex-col gap-4">
+      <MarketCard symbol={symbol} prices={prices} reloadPrices={reloadPrices} />
+      <div className="grid gap-4 md:grid-cols-2">
         <FactList title={t("最近材料")} label={t("最近材料")} more={<Link className={rowLink} to={paths.company(symbol, "materials")}>{t("全部材料")}<ArrowRight aria-hidden="true" className="size-3.5" /></Link>}>
           {materials.kind === "loading" && <SkeletonCard className="border-0 bg-transparent p-0" />}
           {materials.kind === "error" && <ErrorBar message={t("暂时读不到，稍后再试。")} onRetry={retryMaterials} />}

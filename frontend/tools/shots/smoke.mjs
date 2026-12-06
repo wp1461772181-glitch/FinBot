@@ -542,7 +542,8 @@ async function backButtonChain(ctx) {
     const step = async (act, ready) => { await act(); await page.waitForFunction((last) => location.hash !== last, trail.at(-1), { timeout: 10000 }); await waitReady(page, { ready }); trail.push(await hashOf(page)); };
     await step(() => page.evaluate(() => { location.hash = "#/research"; }), "[data-testid=watchlist-page]");
     await step(() => page.locator("[data-testid=watch-row][data-symbol=AAPL] [data-row-nav=open]").click(), "[data-testid=company-overview]");
-    await step(() => page.locator("[data-testid=open-forecast]").click(), "[data-testid=forecast-page]");
+    // The overview no longer links to a forecast (2026-12-06): its address is opened directly.
+    await step(() => page.evaluate((root) => { location.hash = `#/research/forecasts/${root}`; }, ROOT.aapl), "[data-testid=forecast-page]");
     await step(() => pressNavItem(page, "持仓"), "[data-testid=portfolio-table]");
     assert(trail.join(" ") === `#/chat #/research #/research/c/AAPL #/research/forecasts/${ROOT.aapl} #/portfolio`, `unexpected trail ${trail.join(" ")}`);
     const ready = ["[data-testid=forecast-page]", "[data-testid=company-overview]", "[data-testid=watchlist-page]", "[data-testid=message]"];
