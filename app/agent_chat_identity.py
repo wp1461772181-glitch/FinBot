@@ -1,7 +1,9 @@
 """Personal chat login and owner-scoped conversation listing."""
+import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import threading
@@ -18,6 +20,23 @@ router = APIRouter(prefix="/agent-chat", tags=["agent-chat-identity"])
 _attempts: dict[str, list[float]] = {}
 _attempts_lock = threading.Lock()
 _WINDOW, _MAX_ATTEMPTS = 900, 8
+_PRUNE_ABOVE = 2048  # distinct keys; past this, drop keys whose attempts are all outside the window
+
+def _limiter_key(request: Request) -> str:
+    """Who the login limiter counts: ``request.client.host`` as uvicorn gives it.  Behind Tailscale Funnel (which proxies to
+    http://127.0.0.1:8000) uvicorn's ProxyHeadersMiddleware, on by default and trusting 127.0.0.1/::1, has already put the real source
+    there (11-29 on the box: uvicorn 0.54.0, no FORWARDED_ALLOW_IPS, its access log shows public addresses for Funnel requests and
+    127.0.0.1 only for the local bridges), so X-Forwarded-For is not read here.  A test pins that default.
+    An IPv6 source is keyed by its /64: one end user usually holds a whole /64, so rotating addresses inside it gets no fresh attempts.
+    IPv4, and anything that does not parse, is used as is."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return host
 
 class LoginBody(BaseModel):
     code: str = Field(min_length=1, max_length=256)
@@ -28,6 +47,9 @@ def _decode(value: str) -> bytes:
 def _allowed(ip: str) -> bool:
     now = time.monotonic()
     with _attempts_lock:
+        if len(_attempts) > _PRUNE_ABOVE:
+            for key in [k for k, v in _attempts.items() if not any(now - at < _WINDOW for at in v)]:
+                del _attempts[key]
         times = [at for at in _attempts.get(ip, []) if now - at < _WINDOW]
         if len(times) >= _MAX_ATTEMPTS:
             _attempts[ip] = times
@@ -65,13 +87,14 @@ async def session_status(x_chat_session: str | None = Header(default=None)):
 
 @router.post("/personal-login")
 async def personal_login(body: LoginBody, request: Request):
-    if not _allowed(request.client.host if request.client else "unknown"):
+    if not _allowed(_limiter_key(request)):
         return JSONResponse(status_code=429, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     config = _load_config()
     if config is None:
         return JSONResponse(status_code=503, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     salt, expected, iterations, credential = config
-    actual = hashlib.pbkdf2_hmac("sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
+    # >= 100k iterations: off the event loop, or every other request waits for it.
+    actual = await asyncio.to_thread(hashlib.pbkdf2_hmac, "sha256", body.code.encode("utf-8"), salt, iterations, dklen=32)
     if not hmac.compare_digest(actual, expected):
         return JSONResponse(status_code=401, content={"detail": "login_unavailable"}, headers={"Cache-Control": "no-store"})
     return JSONResponse({"credential": credential}, headers={"Cache-Control": "no-store"})
