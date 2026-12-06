@@ -59,14 +59,14 @@ export const emptyPrices = (symbol) => ({ symbol, price_history: { source: "mark
 export const lastClose = (symbol) => candles(symbol).at(-1).close;
 export const prices = (symbol) => ({ symbol, price_history: { source: "market_data", latest_trading_date: candles(symbol).at(-1).trading_date, candles: candles(symbol) } });
 
-/** Everything saved (?span=all): three more years of sessions before the year above, walked backwards from its first open; the last 252 are the same rows. */
+/** Everything saved (?span=all): about ten more years of sessions before the year above (as many as the box holds for the main stocks), walked backwards from its first open; the last 252 are the same rows. */
 const olderCache = new Map();
 export function allCandles(symbol) {
   if (olderCache.has(symbol)) return olderCache.get(symbol);
   const recent = candles(symbol);
   const random = rng(hashSeed(`${symbol}:older`));
   const gauss = () => { let sum = 0; for (let i = 0; i < 6; i += 1) sum += random(); return (sum - 3) / 0.7071; };
-  const days = businessDays(252 + 756).slice(0, 756);
+  const days = businessDays(252 + 2400).slice(0, 2400);
   const fix = (value) => Math.round(value * 100) / 100;
   let next = recent[0].open;
   const older = [];

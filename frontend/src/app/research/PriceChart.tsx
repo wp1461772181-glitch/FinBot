@@ -79,7 +79,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "transparent" }, fontSize: 12, attributionLogo: true },
       rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, rightOffset: 3, fixLeftEdge: true, minBarSpacing: 0.6 },
+      timeScale: { borderVisible: false, rightOffset: 3, fixLeftEdge: true, minBarSpacing: 0.05 },
       crosshair: { mode: CrosshairMode.Normal },
       handleScroll: { vertTouchDrag: false },      // a vertical swipe on a phone scrolls the page, a sideways one the chart
     });
@@ -95,7 +95,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(onRange);
     const watcher = new MutationObserver(() => setPaint(n => n + 1));
-    watcher.observe(document.documentElement, { attributes: true });
+    watcher.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-updown", "style"] });
     return () => { watcher.disconnect(); chart.remove(); chartRef.current = null; priceRef.current = null; volumeRef.current = null; };
   }, [symbol]);
 
@@ -111,7 +111,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     });
     priceRef.current?.applyOptions({ upColor: css(up), downColor: css(down), wickUpColor: css(up), wickDownColor: css(down) });
     volumeRef.current?.setData(data.current.map(candle => ({ time: candle.trading_date, value: candle.volume, color: css(candle.close >= candle.open ? up : down, 0.45) })));
-  }, [paint, locale, symbol, first, last, candles.length]);
+  }, [paint, locale, symbol, candles]);
 
   // The candles.  When older sessions arrive after the first draw, what the reader is looking at stays where it is.
   useEffect(() => {
@@ -121,7 +121,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     price.setData(candles.map(candle => ({ time: candle.trading_date, open: candle.open, high: candle.high, low: candle.low, close: candle.close })));
     if (before && span === null) chart.timeScale().setVisibleRange(before);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, first, last, candles.length]);
+  }, [symbol, candles]);
 
   // A chosen span ends at the newest session.  Moving the chart by hand lets go of the choice (the buttons then show none as pressed).
   useEffect(() => {
@@ -129,7 +129,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     if (!chart || !span || !last) return;
     const from = spanStart(data.current.map(candle => candle.trading_date), SPANS.find(item => item.id === span)!.months);
     if (from) chart.timeScale().setVisibleRange({ from, to: last });
-  }, [span, symbol, first, last, candles.length]);
+  }, [span, symbol, candles]);
   const release = () => setSpan(null);
 
   const scroll = (bars: number) => { const scale = chartRef.current?.timeScale(); if (scale) { release(); scale.scrollToPosition(scale.scrollPosition() + bars, false); } };
@@ -140,10 +140,14 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     </div>
     {/* Arrow keys move the chart a few sessions at a time; the pointer, the wheel and touch are the library's own. */}
     <div ref={holder} data-testid="price-chart" data-bars={candles.length} data-first={first} data-last={last} data-from={seen?.from ?? ""} data-to={seen?.to ?? ""}
-      role="img" tabIndex={0} aria-label={`${symbol} ${t("日线与成交量")}${seen ? ` ${seen.from} – ${seen.to}` : ""}`}
+      role="group" tabIndex={0} aria-label={`${symbol} ${t("日线与成交量")}${seen ? ` ${seen.from} – ${seen.to}` : ""}`}
       onPointerDown={release} onWheel={release}
       onKeyDown={event => { if (event.key === "ArrowLeft") { event.preventDefault(); scroll(-10); } else if (event.key === "ArrowRight") { event.preventDefault(); scroll(10); } }}
       className="h-[360px] w-full min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:h-[300px]" />
-    <p className="text-caption text-muted-foreground">{t("左右拖动看更早或更近的行情，滚轮或双指缩放。")}</p>
+    <p className="flex flex-wrap gap-x-3 text-caption text-muted-foreground">
+      <span>{t("左右拖动看更早或更近的行情，滚轮或双指缩放。")}</span>
+      {/* The attribution the library's licence asks for, in words (its mark on the chart is the link). */}
+      <span data-testid="price-chart-credit">{t("图表")}{locale === "en-US" ? ": " : "："}<a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">TradingView Lightweight Charts™</a> © TradingView, Inc.</span>
+    </p>
   </div>;
 }

@@ -6709,9 +6709,9 @@ async function priceChartScroll(ctx) {
     const { page } = view;
     const chart = page.locator("[data-testid=price-chart]");
     const state = () => chart.evaluate((el) => ({ bars: Number(el.dataset.bars), first: el.dataset.first, last: el.dataset.last, from: el.dataset.from, to: el.dataset.to }));
-    await until(async () => (await state()).bars > 900 && Boolean((await state()).from), "the full history did not reach the chart");
+    await until(async () => (await state()).bars > 2600 && Boolean((await state()).from), "the full history did not reach the chart");
     const start = await state();
-    assert(view.mock.requests.some((request) => request.path.includes("/prices") && String(request.path + (request.query ?? "")).includes("span=all")) || start.bars > 900, "no read of the full history");
+    assert(view.mock.requests.some((request) => request.path.includes("/prices") && String(request.path + (request.query ?? "")).includes("span=all")) || start.bars > 2600, "no read of the full history");
     assert(start.to === start.last && start.from > start.first, `the first view is not a recent span: ${JSON.stringify(start)}`);
     assert((await page.locator("[data-testid=price-span-1y]").getAttribute("aria-pressed")) === "true", "1 年 is not the pressed span");
     // 全部 shows from the first saved session; 3 个月 a shorter span than 1 年
@@ -6741,6 +6741,11 @@ async function priceChartScroll(ctx) {
     await page.mouse.move(box.x + box.width * 0.4, box.y - 60);
     await until(async () => (await readout()) === start.last, "the readout does not return to the newest session");
     assert((await chart.locator('a[href*="tradingview.com"]').count()) === 1, "the library's attribution link is not on the chart");
+    assert((await page.locator("[data-testid=price-chart-credit]").innerText()).includes("TradingView Lightweight Charts™"), "the attribution is not said in words");
+    // ten years fit a phone: 全部 still starts at the first saved session at 390
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("[data-testid=price-span-all]").click();
+    await until(async () => (await state()).from === start.first && (await state()).to === start.last, `全部 at 390: ${JSON.stringify(await state())}`);
     return `${start.bars} sessions in the chart (${start.first} – ${start.last}); 1 年 first, 全部 / 3 个月 jump, a drag and the arrow keys move through the history, the readout follows the pointer, the attribution link is there`;
   } finally { await view.close(); }
 }

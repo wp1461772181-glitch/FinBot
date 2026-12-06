@@ -2847,5 +2847,6 @@
   "显示范围": "Range",
   "成交量": "Volume",
   "日线与成交量": "daily candles and volume",
-  "左右拖动看更早或更近的行情，滚轮或双指缩放。": "Drag sideways for earlier or later prices; scroll or pinch to zoom."
+  "左右拖动看更早或更近的行情，滚轮或双指缩放。": "Drag sideways for earlier or later prices; scroll or pinch to zoom.",
+  "图表": "Chart"
 }
