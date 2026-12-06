@@ -109,7 +109,7 @@ def test_a_ticker_sec_does_not_list_is_not_a_failure(runs, monkeypatch):
     monkeypatch.setattr(official_monitor, "scan_sec_filings", scan)
     monkeypatch.setattr(official_monitor, "_latest_observed_root", lambda **kw: None)
     with SessionLocal() as db:
-        result = official_monitor.run_once(db=db, symbols=["AAPL", "SMH"], revision_callback=lambda **kw: None)
+        result = official_monitor.run_once(db=db, provider=object(), symbols=["AAPL", "SMH"], revision_callback=lambda **kw: None)
     official_monitor.record_run(started_at=result.observed_at, result=result)
     newest = _rows()[0]
     assert newest.status == "succeeded" and newest.error_summary is None
