@@ -31,6 +31,7 @@ _EVALUATION_MODELS = ("logistic_calibrated", "logistic_raw", "baseline_class_pri
 _DASHBOARD_CANDLE_LIMIT = 250
 # The price chart can be scrolled back through everything saved (about ten years of sessions for the main stocks); the cap keeps one answer bounded.
 FULL_HISTORY_CANDLE_LIMIT = 6000
+_CANDLE_COLUMNS = ("trading_date", "open", "high", "low", "close", "volume")
 
 
 def _utc_now() -> datetime:
@@ -76,9 +77,14 @@ def dashboard_price_history(symbol: str, db: Session, *, limit: int = _DASHBOARD
 
 
 def _visible_price_by_date(symbol: str, *, db: Session, visible_at: datetime) -> dict:
-    """Choose the highest observed revision per date, with legacy fallback."""
+    """Choose the highest observed revision per date, with legacy fallback.
+
+    Only the columns a candle needs are read: building a full mapped object for
+    each of ten years of rows took over a second on the box, the query itself
+    a few hundredths.
+    """
     revisions = (
-        db.query(MarketPriceRevision)
+        db.query(*(getattr(MarketPriceRevision, name) for name in _CANDLE_COLUMNS))
         .filter(
             MarketPriceRevision.symbol == symbol,
             MarketPriceRevision.source == YAHOO_SOURCE,
@@ -90,7 +96,7 @@ def _visible_price_by_date(symbol: str, *, db: Session, visible_at: datetime) ->
     )
     visible = {row.trading_date: row for row in revisions}
     legacy_rows = (
-        db.query(MarketPrice)
+        db.query(*(getattr(MarketPrice, name) for name in _CANDLE_COLUMNS))
         .filter(MarketPrice.symbol == symbol, MarketPrice.source == YAHOO_SOURCE)
         .all()
     )

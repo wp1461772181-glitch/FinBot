@@ -7,7 +7,7 @@ import { SkeletonCard } from "@/components/state/Skeleton";
 import { confirm } from "@/components/state/confirm";
 import { notify } from "@/components/state/notify";
 import { Change } from "@/components/StatTile";
-import { getV2Prices } from "../../api/prices";
+import { getV2PricesAll } from "../../api/prices";
 import { companyName } from "../../company-page.mjs";
 import { checkWatchAdd } from "../../watchlist-add.mjs";
 import { restoreAt } from "../../watchlist-rows.mjs";
@@ -46,7 +46,7 @@ export function CompanyPage({ symbol }: { symbol: string }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const tab = companyTab(params);
-  const [prices, reloadPrices] = useRead(`prices:${symbol}`, signal => getV2Prices(symbol, signal));
+  const [prices, reloadPrices] = useRead(`prices-all:${symbol}`, signal => getV2PricesAll(symbol, signal));   // one read of everything saved: the header, the tiles and the chart all draw from it
   const listed = ws.symbols.includes(symbol);
   const change = prices.kind === "ready" ? priceChange(prices.value.price_history.candles) : null;
   const name = companyName(symbol, ws.bots.bots);
