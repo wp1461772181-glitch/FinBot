@@ -6740,6 +6740,22 @@ async function priceChartScroll(ctx) {
     await until(async () => { const day = await readout(); const now = await state(); return day !== start.last && day >= now.from && day <= now.to; }, `the readout does not follow the pointer: ${await readout()}`);
     await page.mouse.move(box.x + box.width * 0.4, box.y - 60);
     await until(async () => (await readout()) === start.last, "the readout does not return to the newest session");
+    // the wheel zooms about the pointer at a usable pace: a year to everything in at most a dozen notches, and back in
+    await page.locator("[data-testid=price-span-1y]").click();
+    await until(async () => (await state()).from === start.from, "1 年 did not come back");
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.4);
+    let notches = 0;
+    while ((await state()).from !== start.first && notches < 40) { await page.mouse.wheel(0, 100); notches += 1; await page.waitForTimeout(20); }
+    assert(notches <= 12, `zooming out from a year to everything took ${notches} wheel notches`);
+    assert((await state()).to === start.last && (await page.locator("[data-testid^=price-span-][aria-pressed=true]").count()) === 0, `after zooming out: ${JSON.stringify(await state())}`);
+    for (let i = 0; i < 6; i += 1) { await page.mouse.wheel(0, -100); await page.waitForTimeout(20); }
+    const near = await state();
+    assert(near.from > start.first && near.from < near.to, `zooming in did not narrow the span: ${JSON.stringify(near)}`);
+    // one notch is a step, not a jump: the span changes by about a quarter
+    const days = (v) => (Date.parse(v.to) - Date.parse(v.from)) / 86400000;
+    await page.mouse.wheel(0, 100); await page.waitForTimeout(60);
+    const ratio = days(await state()) / days(near);
+    assert(ratio > 1.1 && ratio < 1.6, `one notch changed the span by ${ratio.toFixed(2)}×`);
     assert((await chart.locator('a[href*="tradingview.com"]').count()) === 1, "the library's attribution link is not on the chart");
     assert((await page.locator("[data-testid=price-chart-credit]").innerText()).includes("TradingView Lightweight Charts™"), "the attribution is not said in words");
     // ten years fit a phone: 全部 still starts at the first saved session at 390
