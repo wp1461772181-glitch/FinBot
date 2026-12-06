@@ -106,7 +106,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
     if (!node) return;
     const chart = createChart(node, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, fontSize: 12, attributionLogo: true },
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, fontSize: 12, attributionLogo: false },
       rightPriceScale: { borderVisible: false },
       timeScale: { borderVisible: false, rightOffset: 3, fixLeftEdge: true, minBarSpacing: 0.05 },
       crosshair: { mode: CrosshairMode.Normal },
@@ -188,7 +188,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
       className="h-[360px] w-full min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:h-[300px]" />
     <p className="flex flex-wrap gap-x-3 text-caption text-muted-foreground">
       <span>{t("左右拖动看更早或更近的行情，滚轮或双指缩放。")}</span>
-      {/* The attribution the library's licence asks for, in words (its mark on the chart is the link). */}
+      {/* The attribution the library's licence asks for: the name and the link.  The mark on the chart is off, so this line must stay. */}
       <span data-testid="price-chart-credit">{t("图表")}{locale === "en-US" ? ": " : "："}<a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">TradingView Lightweight Charts™</a> © TradingView, Inc.</span>
     </p>
   </div>;
