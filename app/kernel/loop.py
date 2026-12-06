@@ -112,6 +112,7 @@ class _Run:
     narration: list = field(default_factory=list)
     checklist: list = field(default_factory=list)
     inbox: object | None = None      # the running turn's inbox (``inbox.Inbox``): what the owner says while it works; None for a turn without one
+    near_cap_told: tuple | None = None      # the budget (steps, seconds) whose end the model has been told is near
     is_helper: bool = False          # a helper's run (``helper.run``): the kernel's own tools are not its to call
     pausable: bool = True            # a message arriving while the answer is being written stops the writing (not in the closing steps)
     partial: str = ""                # the half-written answer an arriving message cut off: kept for a stop, which ends the turn with it
@@ -573,7 +574,9 @@ async def _loop(run: _Run) -> dict:
             stop = "time_cap"
             break
         # Said once, while there is still room to act on it: two steps left, or a quarter of the time.
-        if steps and not run.audit.get("near_cap_note") and (max_steps - steps <= 2 or left <= seconds / 4):
+        # Once per budget: a turn that goes up after the note has a new limit, and is told again when that one is near.
+        if steps and run.near_cap_told != (max_steps, seconds) and (max_steps - steps <= 2 or left <= seconds / 4):
+            run.near_cap_told = (max_steps, seconds)
             run.audit["near_cap_note"] = steps
             run.messages.append({"role": "system", "content": NEAR_CAP_NOTE.format(steps=max_steps - steps, seconds=int(left))})
         steps += 1

@@ -388,17 +388,17 @@ def test_a_high_turn_he_waits_on_may_take_more_steps(env):
 
 def test_a_high_turn_stops_at_its_own_cap(env):
     env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
-    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(tiers.HIGH_STEPS), step(text="只能这样")])
+    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(tiers.HIGH_STEPS - 1), step(text="只能这样")])
     result, _ = run(context=make_context())
-    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == tiers.HIGH_STEPS + 1
+    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == tiers.HIGH_STEPS + 1 and result["answer"] == "只能这样"
     assert fake.calls[-1]["messages"][-1] == {"role": "system", "content": loop.CAP_NOTE}
 
 
 def test_an_unattended_high_turn_keeps_the_base_limits_and_is_told_so(env):
     env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
-    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(loop.MAX_STEPS), step(text="只能这样")])
+    fake = script(env, [step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(loop.MAX_STEPS - 1), step(text="只能这样")])
     result, _ = run(context=make_context(unattended=True))
-    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == loop.MAX_STEPS + 1
+    assert result["audit"]["stop_reason"] == "step_cap" and len(fake.calls) == loop.MAX_STEPS + 1 and result["answer"] == "只能这样"
     assert tool_message(fake, 1)["note"].endswith(f"这一轮从开始算起最多 {loop.MAX_STEPS} 步、约 3 分钟；要查的尽量在同一步里一起提出。")
 
 
@@ -435,3 +435,24 @@ def test_the_high_limits_can_be_set_within_bounds(env):
     env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_STEPS", "500")      # over a deep turn's: ignored
     env.monkeypatch.setenv("FINBOT_KERNEL_HIGH_SECONDS", "abc")
     assert tiers.high_budget() == (tiers.HIGH_STEPS, tiers.HIGH_SECONDS)
+
+
+def test_a_turn_that_goes_up_after_the_note_is_told_again_at_its_new_limit(env):
+    env.monkeypatch.setenv("FINBOT_KERNEL_LOOKUP_TIER", "same")
+    base = loop.MAX_STEPS
+    # Ten reads (the note comes with two steps left), then the turn goes up: twelve more steps are now its own.
+    fake = script(env, [*_reads(base - 2), step(calls=[call("c1", "escalate", {"depth": "high"})]), *_reads(tiers.HIGH_STEPS - base + 1), step(text="只能这样")])
+    result, _ = run(context=make_context())
+    notes = [m["content"] for m in fake.calls[-1]["messages"] if m.get("role") == "system" and "快到上限" in m["content"]]
+    assert result["audit"]["stop_reason"] == "step_cap" and len(notes) == 2 and all("还能再调用工具 2 步" in n for n in notes)
+    assert result["audit"]["near_cap_note"] == tiers.HIGH_STEPS - 2
+
+
+def test_a_high_turn_has_the_longer_time_and_others_do_not(env):
+    from types import SimpleNamespace as NS
+    waited, alone = NS(unattended=False), NS(unattended=True)
+    assert loop._budget(NS(tier="high", is_helper=False, context=waited)) == (tiers.HIGH_STEPS, tiers.HIGH_SECONDS) == (24, 420)
+    assert loop._budget(NS(tier="high", is_helper=False, context=alone)) == (loop.MAX_STEPS, loop.SOFT_SECONDS)
+    assert loop._budget(NS(tier="high", is_helper=True, context=waited)) == (loop.MAX_STEPS, loop.SOFT_SECONDS)
+    assert loop._budget(NS(tier="mid", is_helper=False, context=waited)) == (loop.MAX_STEPS, loop.SOFT_SECONDS)
+    assert loop._budget(NS(tier="max", is_helper=False, context=waited)) == (loop.DEEP_MAX_STEPS, loop.DEEP_SOFT_SECONDS)
