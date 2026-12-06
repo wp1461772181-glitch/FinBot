@@ -58,6 +58,35 @@ export function spanStart(dates: string[], months: number): string | null {
   return dates.find(date => date >= want) ?? dates[0];
 }
 
+const WHEEL_GAIN = 0.0025;      // a mouse notch (100 px) changes the span by about a quarter
+const PINCH_GAIN = 0.01;        // a trackpad pinch arrives as small ctrl+wheel steps
+const MIN_BARS = 10, RIGHT_GAP = 3;
+
+/** One wheel event as pixels, whatever unit the browser reports it in, bounded so a flick is not a jump to the end. */
+export function wheelAmount(event: { deltaY: number; deltaMode: number; ctrlKey: boolean }): number {
+  const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+  return Math.max(-300, Math.min(300, pixels)) * (event.ctrlKey ? PINCH_GAIN : WHEEL_GAIN);
+}
+
+/**
+ * The visible range after one wheel step: the span grows or shrinks by e^amount about the session under the pointer, between ten sessions
+ * and everything saved.  Null when nothing would change.
+ */
+export function zoomStep(range: { from: number; to: number }, pointer: number | null, amount: number, bars: number): { from: number; to: number } | null {
+  const width = range.to - range.from;
+  if (!(width > 0) || !amount || bars < 2) return null;
+  const wanted = Math.min(Math.max(width * Math.exp(amount), Math.min(MIN_BARS, bars)), bars + RIGHT_GAP);
+  if (Math.abs(wanted - width) < 1e-6) return null;
+  const anchor = Math.min(range.to, Math.max(range.from, pointer ?? range.to));
+  const ratio = wanted / width;
+  let from = anchor - (anchor - range.from) * ratio, to = anchor + (range.to - anchor) * ratio;
+  // what would fall before the first session or past the gap after the last is given to the other side
+  if (from < -0.5) { to += -0.5 - from; from = -0.5; }
+  const end = bars - 1 + RIGHT_GAP;
+  if (to > end) { from = Math.max(-0.5, from - (to - end)); to = end; }
+  return { from, to };
+}
+
 export function PriceChart({ candles, symbol, onInspect, className }: { candles: PriceCandle[]; symbol: string; onInspect: (date: string | null) => void; className?: string }) {
   const { t, locale } = useLocale();
   const holder = useRef<HTMLDivElement | null>(null);
@@ -82,6 +111,7 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
       timeScale: { borderVisible: false, rightOffset: 3, fixLeftEdge: true, minBarSpacing: 0.05 },
       crosshair: { mode: CrosshairMode.Normal },
       handleScroll: { vertTouchDrag: false },      // a vertical swipe on a phone scrolls the page, a sideways one the chart
+      handleScale: { mouseWheel: false },          // the wheel is zoomStep's below: the library's own step is a tenth per notch
     });
     const price = chart.addSeries(CandlestickSeries, { borderVisible: false, priceLineVisible: false }, 0);
     const volume = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, 1);
@@ -94,9 +124,21 @@ export function PriceChart({ candles, symbol, onInspect, className }: { candles:
       setSeen(from && to ? { from, to } : null);
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(onRange);
+    // The wheel zooms about the session under the pointer.  The library's step (10% a notch) took 26 notches, or about 90 trackpad
+    // events, from a year to ten; this one takes about ten notches.  A sideways wheel is still the library's scroll.
+    const onWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      const scale = chart.timeScale(), range = scale.getVisibleLogicalRange();
+      if (!range) return;
+      const at = scale.coordinateToLogical(event.clientX - node.getBoundingClientRect().left);
+      const next = zoomStep(range, at, wheelAmount(event), data.current.length);
+      if (next) scale.setVisibleLogicalRange(next);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
     const watcher = new MutationObserver(() => setPaint(n => n + 1));
     watcher.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-updown", "style"] });
-    return () => { watcher.disconnect(); chart.remove(); chartRef.current = null; priceRef.current = null; volumeRef.current = null; };
+    return () => { node.removeEventListener("wheel", onWheel); watcher.disconnect(); chart.remove(); chartRef.current = null; priceRef.current = null; volumeRef.current = null; };
   }, [symbol]);
 
   // Colours and the date language.
