@@ -126,3 +126,12 @@ def test_only_unlisted_tickers_and_one_failure_is_failed(runs):
 def test_the_unlisted_error_is_still_a_sec_filings_error():
     from app.sec_filings import SecFilingsError, SecTickerNotListedError
     assert issubclass(SecTickerNotListedError, SecFilingsError)    # every existing handler still catches it
+
+
+def test_the_monitor_logs_a_summary_line_not_every_filing(runs, monkeypatch, caplog):
+    monkeypatch.setattr(official_monitor, "run_once", lambda **kw: OfficialMonitorResult(observed_at=datetime.now(UTC), symbols=[
+        SymbolMonitorResult(symbol="AAPL", created_count=2), SymbolMonitorResult(symbol="SMH", not_listed=True),
+        SymbolMonitorResult(symbol="NVDA", error="SEC returned 429")]))
+    with caplog.at_level("INFO", logger="app.background"):
+        background.run_sec_monitor()
+    assert "sec monitor: symbols=3 new=2 not_listed=1 errors=['NVDA']" in caplog.text

@@ -472,3 +472,36 @@ def test_two_operations_of_one_card_are_told_apart(job_status):
         db.commit()
         card = {"action": "forecast", "request_key": f"{consent.id}.1"}
         assert work._what(consent, card) == "预测 AAPL 和 MSFT（第 2 项）"
+
+
+# ---- 12-06: a job whose own row is gone (a purge) is never "running" ----
+
+def _all_tables():
+    import app.forecast_v2_models, app.material_analysis, app.agent_chat_models  # noqa: F401,E401  (register the job and memory tables)
+    from app.database import Base
+    Base.metadata.create_all(engine)
+
+
+def test_a_job_whose_record_is_gone_is_missing_not_running(job_status):
+    from app.agent_workflow import actions
+    _all_tables()
+    conversation = _conversation()
+    for action in ("forecast", "analyze"):
+        request, _ = _card_job(conversation, action=action, status="queued")          # no live status: the real helper reads the job tables
+        with SessionLocal() as db:
+            row = dict(db.execute(text("SELECT * FROM agent_action_requests WHERE id=:i"), {"i": request}).mappings().one())
+            state = actions._status(db, row)
+        assert state["status"] == "job_missing" and state["error_code"] == "job_missing" and not state["ok"]
+
+
+def test_the_list_shows_a_missing_job_as_stopped_and_the_watcher_gives_it_up_once(job_status):
+    _all_tables()
+    conversation = _conversation()
+    request, _ = _card_job(conversation, status="running")
+    items = [item for item in work.list_for(OWNER) if item["kind"] == "job"]
+    assert [item["status"] for item in items] == [work.STOPPED]
+    assert work.report_job_ends() == 0 and len(_messages(conversation)) == 2               # nothing posted into the conversation
+    work.report_job_ends()
+    with SessionLocal() as db:
+        given = db.scalars(select(work.AgentWork).where(work.AgentWork.kind == work.CARD_JOB, work.AgentWork.ref == request)).all()
+    assert len(given) == 1 and given[0].status == "stopped" and "任务记录已不在" in given[0].reason
