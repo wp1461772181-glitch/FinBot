@@ -37,9 +37,12 @@ GOLDEN = {
     # 11-29 files, step 1: read_attachment joins the owner's reads; step 2: make_file.
     # 11-29 P0: act loses go_ahead (his words in a chat never lift a turn to the full mode; the mode is his setting).
     # 12-05: web_research reads one page on by offset (pre-hardcode audit S3).
+    # 11-30: the identity says a finance assistant, still chatting about anything, declining work that touches no money in a sentence.
+    # 11-29 review fixes: act's directory also writes the research queue, scan_official, create_routine, set_watch_preset and the two save operations in full, plus a choice note; more_tools runs a tool with no required argument.
+    # 11-29 tools: load when used (step 1): twelve rarely used reads move behind the one entry tool more_tools, act's directory writes twelve
+    # operations in full and names the rest, the system text gains the more_tools line.
     "owner": ("89d93815d31bf339455de5b77206df53494be647defb4f34538268a4be352526",
                "21df840d2f2602898776104bf3f392d8f8a5a726e409512788152ec4e3044cd0"),
-    # 11-30: the identity says a finance assistant, still chatting about anything, declining work that touches no money in a sentence.
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.
     # 11-28 活人感 step 3: act gains follow_up and cancel_follow_up; the system text says when to keep a promise.

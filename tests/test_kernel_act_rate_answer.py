@@ -172,7 +172,7 @@ def test_each_tier_one_line_names_its_arguments_from_the_schema():
     lines = {line.split("：", 1)[0]: line for line in act.ACT_SCHEMA["function"]["description"].splitlines()}
     assert lines["rate_answer"].endswith("参数：verdict（good/bad）、reason（可省）")
     assert "参数：verdict（useful/not_useful）、about（alert/brief，可省）、symbol（可省）、quote" in lines["rate_alert"]
-    for name in act.TIER1:
+    for name in (n for n in act.TIER1 if n in act.COMMON):      # the rest of tier 1 is a name; its arguments come with a lookup
         assert "参数：" in lines[name], name
         for key in act._schema(name).get("properties", {}):
             if not key.startswith("_") and key != "say":

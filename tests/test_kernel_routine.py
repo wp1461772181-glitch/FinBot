@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app import agent_telegram as telegram
-from app.kernel import act, loop, notify, prompt
+from app.kernel import act, lazy, loop, notify, prompt
 from tests.test_kernel_loop import (TOKEN, act_call, call, env, fake_consent, make_context, run, script, step,  # noqa: F401
                                     tool_results)
 
@@ -32,7 +32,7 @@ def test_a_live_owner_turn_keeps_ask_and_gets_no_notify(env, monkeypatch):
     fake = script(env, [step(text="好")])
     run(context=make_context(conversation_id="conv"))
     offered = fake.calls[0]["tools"]
-    assert "ask" in offered and "search_x" in offered and notify.NOTIFY not in offered
+    assert "ask" in offered and "more_tools" in offered and notify.NOTIFY not in offered     # search_x is behind more_tools
 
 
 def test_a_scheduled_run_puts_a_proposal_in_the_inbox_and_makes_no_card(env, fake_consent):

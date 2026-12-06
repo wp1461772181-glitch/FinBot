@@ -3,7 +3,7 @@ import copy
 import json
 
 from app.agent_workflow import tools
-from app.kernel import loop, progress, toolrun
+from app.kernel import lazy, loop, progress, toolrun
 from tests.test_kernel_loop import Script, call, env, kinds, make_context, run, script, step  # noqa: F401  (env is a fixture)
 
 SAY = progress.SAY_DESCRIPTION
@@ -215,7 +215,7 @@ def test_every_offered_tool_has_say_and_the_set_is_stable(env):
             assert list(properties)[:2] == ["say", "item"] and properties["say"]["description"] == SAY
             assert "say" not in schema["function"]["parameters"].get("required", [])
         names = [s["function"]["name"] for s in schemas]
-        assert names[-4:] == ["act", "ask", "plan", "escalate"] and set(names[:-4]) <= set(loop.READ_TOOLS) | {"open_page"} and names[:-4]
+        assert names[-4:] == ["act", "ask", "plan", "escalate"] and set(names[:-4]) <= set(loop.READ_TOOLS) | {"open_page", "more_tools"} and names[:-4]
     assert fake.calls[0]["tools"] == fake.calls[1]["tools"]
 
 

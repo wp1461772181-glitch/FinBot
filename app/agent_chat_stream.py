@@ -19,6 +19,7 @@ from . import work
 from .agent_workflow.fp_flags import flag as fp_flag
 from .kernel.ask import ASK
 from .kernel import inbox as inboxes
+from .kernel import lazy
 from .kernel.progress import PLAN
 from .kernel.skills import LIST_TEXT, USE_SKILL
 from .kernel.tiers import ESCALATE
@@ -27,7 +28,7 @@ LOCKS={}
 # Event-stream heartbeat: a comment frame (no event name) while a turn is quiet, so no read sits idle for long.
 HEARTBEAT_SECONDS=15
 HEARTBEAT_FRAME=": hb\n\n"
-KERNEL_OWN_TOOLS=frozenset({PLAN,ESCALATE,ASK,USE_SKILL,inboxes.HANDLE})  # the kernel's own tools (act stays: a write belongs in the record), kept out of the stored tool traces
+KERNEL_OWN_TOOLS=frozenset({PLAN,ESCALATE,ASK,USE_SKILL,inboxes.HANDLE,lazy.USE_TOOL})  # the kernel's own tools (act stays: a write belongs in the record), kept out of the stored tool traces
 # Strong references to the detached cancelled-turn writes, so they are not collected before they finish.
 _BACKGROUND: set=set()
 # FP13: a turn sent with detach=true runs as a task that outlives its response; TURNS holds the running ones by conversation.
@@ -1082,8 +1083,8 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
     known={item.get("call_id") for item in traces}
     # A call with no stored result was not necessarily a failure: proposals and cards answer through
     # the turn's clarification instead.  "submitted" says only that no tool result was recorded.
-    traces.extend({"call_id":call.get("id"),"name":call.get("function",{}).get("name","tool"),"arguments":call.get("function",{}).get("arguments"),"status":"submitted"}
-                 for call in calls if call.get("id") not in known and call.get("function",{}).get("name") not in KERNEL_OWN_TOOLS)
+    traces.extend({"call_id":call.get("id"),"name":lazy.effective_name(call.get("function",{})) or "tool","arguments":call.get("function",{}).get("arguments"),"status":"submitted"}
+                 for call in calls if call.get("id") not in known and lazy.effective_name(call.get("function",{})) not in KERNEL_OWN_TOOLS)
   elif row.get("role")=="tool":
    trace_list=traces_by_turn.get(row["turn_id"],[])
    try:result=json.loads(row["content"])

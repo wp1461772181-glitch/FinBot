@@ -2,7 +2,7 @@
 // Only messages that carry `narration`, `checklist` or a `tier` above low get a model; every other message gets null and renders as it always did.
 
 /** The kernel's own tools.  Their tool_start / tool_result events arrive like any tool's, but they are not lookups. */
-export const KERNEL_TOOLS = ["escalate", "plan"];
+export const KERNEL_TOOLS = ["escalate", "plan", "more_tools"];
 
 const STATUSES = ["pending", "doing", "done", "failed"];
 const TIER_LABELS = { mid: "中档", high: "高档", max: "深度研究" };

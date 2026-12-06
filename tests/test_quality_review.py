@@ -123,13 +123,15 @@ def test_the_kernels_own_steps_are_not_tools_and_a_failed_one_is_named():
         db.add(conversation)
         db.flush()
         turn = uuid.uuid4()
-        calls = [{"id": "p", "function": {"name": "plan"}}, {"id": "q", "function": {"name": "query_financials"}}]
+        calls = [{"id": "p", "function": {"name": "plan"}}, {"id": "q", "function": {"name": "query_financials"}},
+                 {"id": "w", "function": {"name": "more_tools", "arguments": json.dumps({"tool": "list_routines", "arguments": {}})}},
+                 {"id": "d", "function": {"name": "more_tools", "arguments": json.dumps({"tool": "query_research_faq"})}}]      # a lookup of the format is not a tool
         db.add_all([AgentMessage(conversation_id=conversation.id, turn_id=turn, sequence=1, role="assistant", content="", tool_calls={"calls": calls}),
                     AgentMessage(conversation_id=conversation.id, turn_id=turn, sequence=2, role="tool", tool_call_id="q",
                                  content=json.dumps({"ok": False, "error_code": "history_citation_not_found"}))])
         db.commit()
         used, failed = qr._turn_tools(db, conversation.id, turn)
-    assert (used, failed) == (["query_financials"], ["query_financials（history_citation_not_found）"])
+    assert (used, failed) == (["query_financials", "list_routines"], ["query_financials（history_citation_not_found）"])
 
 
 def test_the_sorting_reads_what_the_model_meant():

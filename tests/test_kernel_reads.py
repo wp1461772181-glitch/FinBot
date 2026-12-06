@@ -10,7 +10,7 @@ import pytest
 
 from app.agent_tool_catalog import schemas
 from app.agent_workflow import tools
-from app.kernel import loop, progress, toolrun
+from app.kernel import lazy, loop, progress, toolrun
 
 NEW_READS = ("query_latest_forecast", "query_materials", "query_material_analysis", "search_material_analysis", "read_workspace",
              "query_research_queue", "query_research_faq", "query_system_status", "query_holdings_overview", "query_alerts",
@@ -68,7 +68,7 @@ def execute(monkeypatch, name):
 def offered(owner, monkeypatch, scope=None):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: owner)
     context = SimpleNamespace(identity_credential="x", tool_scope=scope)
-    return [s["function"]["name"] for s in loop._tool_schemas(context)]
+    return lazy.offered_names(loop._tool_schemas(context))      # the lazy reads count: they are offered through more_tools
 
 
 def test_every_new_read_is_in_read_tools_in_catalogue_order():
@@ -80,9 +80,8 @@ def test_every_new_read_is_in_read_tools_in_catalogue_order():
 def test_owner_is_offered_all_new_reads_before_the_kernels_own_tools(monkeypatch):
     names = offered(True, monkeypatch)
     assert all(n in names for n in NEW_READS)
-    assert names[-4:] == ["act", "ask", "plan", "escalate"] and all(names.index(n) < names.index("act") for n in NEW_READS)
-    order = [s["function"]["name"] for s in schemas(owner=True)]
-    assert [n for n in names if n in NEW_READS] == [n for n in order if n in NEW_READS]
+    assert all(names.index(n) < names.index("act") or n in lazy.LAZY_TOOLS for n in NEW_READS)
+    assert [n for n in names if n in NEW_READS and n not in lazy.LAZY_TOOLS] == [n for n in (s["function"]["name"] for s in schemas(owner=True)) if n in NEW_READS and n not in lazy.LAZY_TOOLS]
 
 
 def test_guest_is_offered_none_of_the_owner_only_new_reads(monkeypatch):

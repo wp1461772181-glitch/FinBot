@@ -155,6 +155,22 @@ def cost_note(name: str, args: dict) -> str:
 
 
 _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
+# The operations written out in full in the description (one line with its summary, and for tier 1 its arguments); every other one is
+# only a name under its tier's heading, and a call with just its ``operation`` returns the summary and argument format (``describe``).
+# 11-29 (step 1 of "tools: load when used"): of the 49 operations 5 were used in 14 days (fetch_sec 18, record_trade 5, remember 2,
+# set_available_funds 2 in the new kernel's audit, plus initialize_prices before it).  Kept in full: those five, and the ones the system
+# prompt or another tool's text sends the model to (remember, follow_up, report_missed, record_trade), plus the tier-1 ones whose
+# argument guess is costly (a wrong guess after a read goes onto a card, which WeChat cannot press): forget, cancel_follow_up,
+# record_view, rate_answer, rate_alert.  Review fix: the operations the system prompt or another tool's text names or routes to stay
+# in full too (the research queue the prompt's memory line names; scan_official, the official directory fetch; set_watch_preset,
+# whose summary says it is not his own rules (set_watch_rule's choice guidance is ``_CHOICES``: its metric list stays behind a lookup); save_material_evidence and ingest_web_source, which say
+# which one a pasted text or a web page goes to; create_routine, which says it can watch filings and prices): the choice guidance in a
+# summary is only worth anything where the model sees it before the call, not after a lookup.
+COMMON = ("remember", "forget", "add_to_research_queue", "remove_from_research_queue", "follow_up", "cancel_follow_up", "record_view",
+          "rate_answer", "rate_alert", "report_missed", "fetch_sec", "scan_official", "initialize_prices", "record_trade", "set_available_funds",
+          "create_routine", "set_watch_preset", "save_material_evidence", "ingest_web_source")
+_REST_NOTES = {1: "同样直接生效；第一次用先只带 operation 看参数格式，再提出", 2: "同样放进确认卡；不确定参数先只带 operation 看格式",
+               3: "不确定参数先只带 operation 看格式"}
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
           "哪些当场执行、哪些放进确认卡，由他选的权限档位决定，结果里会写明：status 是 done 就是已经做了，awaiting_confirmation 就是等他点卡。"
           "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，等他确认。想少出卡，得他自己在设置里把权限改成「完全放行」"
@@ -194,7 +210,18 @@ def _schema(name: str) -> dict:
     return definitions()[name].args_schema.model_json_schema()
 
 
-_DIRECTORY = "\n\n".join(f"{heading}：\n" + "\n".join(_line(name, names is TIER1) for name in names) for heading, names in _HEADINGS)
+def _section(heading: str, names: tuple, tier: int) -> str:
+    full = [name for name in names if name in COMMON]
+    rest = [name for name in names if name not in COMMON]
+    lines = [_line(name, names is TIER1) for name in full]
+    if rest:
+        lines.append(("另有（" + _REST_NOTES[tier] + "）：" if full else f"（{_REST_NOTES[tier]}）：") + "、".join(rest))
+    return f"{heading}：\n" + "\n".join(lines)
+
+
+_CHOICES = ("选哪个：要读内容才能判断的条件（新闻、政策、「出利空」）不是盯防规则（set_watch_rule 只收涨跌、价格、成交量、持仓占比这类指标），"
+            "用 remember 记成长期指令；改系统默认规则用 set_watch_preset，用户自己设的规则用 set_watch_rule。")
+_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
 
 ACT_SCHEMA: dict = {
     "type": "function",
@@ -927,7 +954,7 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
             try:
                 await asyncio.to_thread(_usable_model, args["catalog_model"])
             except model_catalog.CatalogError as failure:
-                return _failure(str(failure), hint="用 list_models 看有哪些模型可用，换一个名字重新提出。")
+                return _failure(str(failure), hint="用 list_models（通过 more_tools 调用）看有哪些模型可用，换一个名字重新提出。")
         elif name in {"fetch_sec", "refresh_sec"}:
             try:
                 operation = await asyncio.to_thread(sec_sources.prepare_filing, name, args, financial_only=False)

@@ -127,7 +127,7 @@ def test_the_seven_operations_are_tier_two_owner_only_cards():
         assert name in act.TIER2 and name in act.OPERATIONS and act.SUMMARIES[name], name
         policy = definitions()[name]
         assert policy.level == "reversible" and name in OWNER_ONLY and policy.confirmation, name
-        assert f"\n{name}：" in act.ACT_SCHEMA["function"]["description"]
+        assert name in act.ACT_SCHEMA["function"]["description"]
     assert "delete_bot" not in act.OPERATIONS and not any("delete_bot" in s for s in act.SUMMARIES.values())
     assert act.describe("update_bot")["tier"] == 2
 
