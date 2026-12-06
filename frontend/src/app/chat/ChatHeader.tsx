@@ -64,7 +64,7 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
           </div></>;
         })()}
       </> : <>
-        <h1 id="chat-title" className="min-w-0 flex-1 truncate text-title-m text-ink">{t("模型对话")}</h1>
+        <h1 id="chat-title" className="min-w-0 flex-1 truncate text-title-m text-ink">{t("对话")}</h1>
         <button type="button" data-testid="history-toggle" className={`${iconButton} lg:hidden`} aria-expanded={historyOpen} aria-label={t("历史对话")} title={t("历史对话")} onClick={() => setHistoryOpen(x => !x)}><History aria-hidden="true" /></button>
       </>}
       <div className="flex shrink-0 items-center gap-1">

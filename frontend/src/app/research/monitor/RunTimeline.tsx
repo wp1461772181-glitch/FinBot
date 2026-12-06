@@ -7,7 +7,7 @@ import { RUN_STATUS_PHRASE, runMoments } from "./monitor-model.mjs";
 /** The recent runs (design 4.8, the shared Timeline): the last run, and the last fully successful one when that is another run.  The server keeps those two records. */
 export function RunTimeline({ status }: { status: V2MonitorStatus }) {
   const { t, locale } = useLocale();
-  const at = (value: string | null) => (value ? formatDateTime(value, locale, "UTC") : "—");
+  const at = (value: string | null) => (value ? formatDateTime(value, locale) : "—");
   const moments = runMoments(status);
   const items: TimelineItem[] = moments.map(moment => ({
     id: moment.id,

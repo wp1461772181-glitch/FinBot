@@ -1,4 +1,5 @@
 import { agentChatUrl } from "../agent-chat-url.mjs";
+import { newId } from "../new-id.mjs";
 import { apiErrorMessage } from "../api-errors.mjs";
 import { activeChatCredential, applyChatIdentity, changeChatMode, currentChatMode } from "../chat-identity.mjs";
 
@@ -24,7 +25,7 @@ export function setChatMode(mode: ChatMode, credential?: string): void {
   changeChatMode(window.localStorage,window.sessionStorage,mode,credential);
 }
 function chatCredential(): string {
-  return activeChatCredential(window.localStorage,window.sessionStorage,()=>`${crypto.randomUUID()}${crypto.randomUUID()}`);
+  return activeChatCredential(window.localStorage,window.sessionStorage,()=>`${newId()}${newId()}`);
 }
 
 function agentPath(path:string):string { return agentChatUrl("stream", configuredApiBaseUrl).replace(/stream$/, path); }
@@ -38,9 +39,7 @@ export class ApiError extends Error {
 }
 
 function newIdempotencyKey(): string {
-  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `ui-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return newId();
 }
 
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {

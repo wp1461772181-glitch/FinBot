@@ -78,7 +78,9 @@ export function comma(locale: Locale = getLocalePreference()) { return locale ==
 export function quoted(text: string, locale: Locale = getLocalePreference()) { return locale === "en-US" ? ` "${text}"` : `「${text}」`; }
 export function parens(text: string, locale: Locale = getLocalePreference()) { return locale === "en-US" ? ` (${text})` : `（${text}）`; }
 
-export function formatDateTime(value: string | Date, locale: Locale, timeZone = "UTC") {
+/** A moment, in the reader's own time zone unless one is named (12-06: the research pages showed UTC, which the owner in Beijing
+ *  had to add eight hours to).  The zone's short name is always part of the text.  Date-only values keep `formatDate` and UTC. */
+export function formatDateTime(value: string | Date, locale: Locale, timeZone?: string) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.valueOf())) return String(value);
   return new Intl.DateTimeFormat(locale, {

@@ -28,11 +28,11 @@ export default function EmptyChat({ bot, verified, onPick }: { bot?: Bot | null;
         {companies.length > 0 && <ul data-testid="welcome-companies" aria-label={t("关注公司")} className="flex flex-wrap justify-center gap-1.5">
           {companies.map((symbol) => <li key={symbol} className="rounded-full border border-line bg-sunken px-2.5 py-0.5 font-mono text-caption text-ink-2">{symbol}</li>)}
         </ul>}
-        {!verified && <p className="text-body text-muted-foreground">{t("登录个人聊天后才能对话：模型由服务器模型目录提供。")}</p>}
+        {!verified && <p className="text-body text-muted-foreground">{t("这里是只读浏览。登录后才能对话，可以先看看各个页面。")}</p>}
       </>
       : <>
         <h2 className="text-title-m text-ink">{t("从一个问题开始")}</h2>
-        <p className="text-body text-muted-foreground">{t(verified ? "连接已就绪，可以输入问题或选择下方建议。" : "登录个人聊天后才能对话：模型由服务器模型目录提供。")}</p>
+        <p className="text-body text-muted-foreground">{t(verified ? "连接已就绪，可以输入问题或选择下方建议。" : "这里是只读浏览。登录后才能对话，可以先看看各个页面。")}</p>
       </>}
     {starters.length > 0 && <div data-testid="starters" role="group" aria-label={t("起手问题")} className="flex flex-wrap justify-center gap-2">
       {starters.map((starter) => {

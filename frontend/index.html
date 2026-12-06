@@ -11,6 +11,14 @@
     <link rel="icon" type="image/png" sizes="64x64" href="%BASE_URL%favicon.png?v=peek" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg?v=peek" />
     <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png?v=peek" />
+    <!-- Opened over plain http (GitHub Pages cannot enforce https for this domain yet): go to https before anything loads.
+         The same rule as httpsAddress in src/new-id.mjs, which has the tests. -->
+    <script>
+      (function (l) {
+        var local = l.hostname === "localhost" || l.hostname === "127.0.0.1" || l.hostname === "[::1]" || /\.(localhost|test)$/.test(l.hostname);
+        if (l.protocol === "http:" && !local) l.replace("https://" + l.host + l.pathname + l.search + l.hash);
+      })(window.location);
+    </script>
     <title>FinBot | 研究工作台</title>
   </head>
   <body>

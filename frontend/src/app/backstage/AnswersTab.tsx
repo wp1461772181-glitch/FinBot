@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { listAnswers, type AnswerItem } from "../../api/backstage";
-import { ANSWER_ENGINES, ANSWER_FILTER_DEFAULTS, ANSWER_STATUSES, answerRow, answerStatus, slowRuleText, type AnswerFilters, type AnswerRow } from "../../backstage-view.mjs";
+import { ANSWER_FILTER_DEFAULTS, ANSWER_STATUSES, answerRow, answerStatus, slowRuleText, type AnswerFilters, type AnswerRow } from "../../backstage-view.mjs";
 import { colon, useLocale } from "../../i18n";
 import { BotFilter } from "../routines/BotFilter";
 import { useWorkspace } from "../workspace";
@@ -59,12 +59,6 @@ export function AnswersTab() {
   return <div data-testid="answers-tab" className="flex min-w-0 flex-col gap-3">
     <div role="search" aria-label={t("筛选回答")} className="flex flex-wrap items-end gap-x-3 gap-y-2">
       <BotFilter bots={ws.bots.bots} value={filters.botId} onChange={botId => set({ botId })} />
-      <label className="flex flex-col gap-1 text-caption text-muted-foreground">{t("流程")}
-        <select data-testid="filter-engine" value={filters.engine} onChange={event => set({ engine: event.target.value })} className={field}>
-          <option value="">{t("全部")}</option>
-          {ANSWER_ENGINES.map(engine => <option key={engine.value} value={engine.value}>{t(engine.label)}</option>)}
-        </select>
-      </label>
       <label className="flex flex-col gap-1 text-caption text-muted-foreground">{t("状态")}
         <select data-testid="filter-status" value={filters.status} onChange={event => set({ status: event.target.value })} className={field}>
           <option value="">{t("全部")}</option>

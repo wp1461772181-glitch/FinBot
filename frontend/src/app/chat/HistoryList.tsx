@@ -3,6 +3,7 @@ import { getChatMode } from "../../api/base";
 import { listAgentConversations, renameAgentConversation, archiveAgentConversation, type ConversationSummary } from "../../api/conversations";
 import { type Bot } from "../../api/bots";
 import { useLocale } from "../../i18n";
+import { errorReason } from "@/components/state/error-message";
 import { Archive, Pencil, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SkeletonRows, DelayedSkeleton } from "@/components/state/Skeleton";
@@ -50,9 +51,9 @@ function HistoryRow({item,current,onOpen,onRename,onArchive}:{item:ConversationS
 export function HistoryList({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | null; historyOpen: boolean; setHistoryOpen: Dispatch<SetStateAction<boolean>> }) {
   const { t } = useLocale(), c = useChat();
   const [history,setHistory]=useState<ConversationSummary[]>([]),[historyHasMore,setHistoryHasMore]=useState(false),[historyError,setHistoryError]=useState(""),[historyLoading,setHistoryLoading]=useState(false),mode=getChatMode();
-  async function refreshHistory(){setHistoryLoading(true);setHistoryError("");try{const result=await listAgentConversations();setHistory(result.conversations);setHistoryHasMore(result.hasMore)}catch(e){setHistoryError(e instanceof Error?t(e.message):t("历史对话暂时无法加载。"))}finally{setHistoryLoading(false)}}
+  async function refreshHistory(){setHistoryLoading(true);setHistoryError("");try{const result=await listAgentConversations();setHistory(result.conversations);setHistoryHasMore(result.hasMore)}catch(e){setHistoryError(errorReason(e,t))}finally{setHistoryLoading(false)}}
   useEffect(()=>{void refreshHistory()},[c.state,mode]);
-  async function loadMoreHistory(){try{const result=await listAgentConversations(history.length);setHistory(items=>[...items,...result.conversations]);setHistoryHasMore(result.hasMore)}catch(e){setHistoryError(e instanceof Error?t(e.message):t("历史对话暂时无法加载。"))}}
+  async function loadMoreHistory(){try{const result=await listAgentConversations(history.length);setHistory(items=>[...items,...result.conversations]);setHistoryHasMore(result.hasMore)}catch(e){setHistoryError(errorReason(e,t))}}
   async function openHistory(item:ConversationSummary){await c.openConversation(item.id,item.created_at);setHistoryOpen(false)}
   async function renameHistory(item:ConversationSummary,title:string){
     const saved=await renameAgentConversation(item.id,title);

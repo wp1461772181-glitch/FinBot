@@ -10,7 +10,7 @@ const HIDDEN_ROWS = new Set(["probabilities", "times"]);
 
 function Items({ items }: { items: Array<{ t: string } | { v: string } | { time: string | null }> }) {
   const { t, locale } = useLocale();
-  return <>{items.map((item, index) => <span key={index}>{"t" in item ? t(item.t) : "v" in item ? item.v : item.time ? formatDateTime(new Date(item.time), locale, "UTC") : "—"}</span>)}</>;
+  return <>{items.map((item, index) => <span key={index}>{"t" in item ? t(item.t) : "v" in item ? item.v : item.time ? formatDateTime(new Date(item.time), locale) : "—"}</span>)}</>;
 }
 
 /**

@@ -11,7 +11,7 @@ export function SymbolResults({ run }: { run: V2MonitorRun }) {
   const { t, locale } = useLocale();
   const rows = symbolRows(run);
   const time = run.completed_at ?? run.started_at;
-  const shown = formatDateTime(time, locale, "UTC");
+  const shown = formatDateTime(time, locale);
   const note = (row: (typeof rows)[number]) => row.error ?? `${t("发现")} ${row.discovered} · ${t("新增")} ${row.created} · ${t("入队")} ${row.queued}`;
   const result = (row: (typeof rows)[number]) => <StatusBadge kind={SYMBOL_STATUS_KIND[row.status]} className="h-5">{translatePhrase(SYMBOL_STATUS_PHRASE[row.status])}</StatusBadge>;
   return <section data-testid="monitor-symbols" aria-labelledby="monitor-symbols-title" className="flex min-w-0 flex-col gap-3">

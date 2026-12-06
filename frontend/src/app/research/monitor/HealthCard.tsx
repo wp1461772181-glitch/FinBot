@@ -7,7 +7,7 @@ import { monitorState, staleHours } from "./monitor-model.mjs";
 // The edge colour of each state: success, the action colour (amber), failure, neutral.  A colour is never the only sign: the badge carries the icon and the words.
 const EDGE: Record<string, string> = { success: "border-l-success", action: "border-l-action", failure: "border-l-danger", neutral: "border-l-line-strong" };
 
-const when = (value: string | null | undefined, locale: "zh-CN" | "en-US") => (value ? formatDateTime(value, locale, "UTC") : null);
+const when = (value: string | null | undefined, locale: "zh-CN" | "en-US") => (value ? formatDateTime(value, locale) : null);
 
 /**
  * The health of the automatic monitor (design 4.8): the state in words with its fixed icon and colour, when it last succeeded and when it is next due.  The state is
