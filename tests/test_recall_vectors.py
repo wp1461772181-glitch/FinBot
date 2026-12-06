@@ -30,6 +30,7 @@ def world(monkeypatch, disposable_database):
             db.query(model).delete()
         db.commit()
     fake_embed.calls = []
+    monkeypatch.setattr(rv, "_down_until", 0.0)
     monkeypatch.setattr(rv, "_key", lambda *a, **k: "k")
     monkeypatch.setattr(rv, "embed", fake_embed)
 
@@ -86,6 +87,13 @@ def test_without_the_embedding_the_search_goes_by_words_and_says_so(monkeypatch)
     assert [i["conversation_id"] for i in recall.search(OWNER, "TSLA 交付", info=info)] == [tsla]
     assert info["by_meaning"] == "unavailable: embedding_ConnectTimeout" and "只按字面" in recall.retrieval_note(info)
     assert recall.search(OWNER, "电动车") == []
+    # the service just failed: the next searches do not wait for it again
+    calls = []
+    monkeypatch.setattr(rv, "embed", lambda texts, **_k: calls.append(texts) or fake_embed(texts))
+    recall.search(OWNER, "TSLA", info=info)
+    assert calls == [] and info["by_meaning"] == "unavailable: embedding_recently_failed"
+    monkeypatch.setattr(rv, "_down_until", 0.0)
+    assert recall.search(OWNER, "电动车", info=info) and info["by_meaning"] == "used" and len(calls) == 1
     monkeypatch.setattr(rv, "_key", lambda *a, **k: None)
     recall.search(OWNER, "TSLA", info=info)
     assert info["by_meaning"] == "unavailable: no_embedding_key"
@@ -113,3 +121,29 @@ def test_the_probe_shows_the_closest_rows_with_their_cosines_and_embeds_only_the
     shown = rv.probe("电动车")
     assert [(row["title"], row["cosine"], row["shown"]) for row in shown] == [("TSLA 交付量", 1.0, True), ("英伟达", 0.0, False)]
     assert fake_embed.calls == [["电动车"]] and rv.status()["to_embed"] == 1
+
+
+def test_a_missing_vector_table_or_a_failed_write_leaves_the_search_working_by_words(monkeypatch):
+    tsla = _talk("TSLA 交付量", "TSLA 三季度交付量怎么看")
+    AgentConversationRecallVector.__table__.drop(engine)
+    try:
+        info = {}
+        assert [i["conversation_id"] for i in recall.search(OWNER, "TSLA 交付", info=info)] == [tsla]
+        assert info["by_meaning"].startswith("unavailable: vectors_unavailable_")
+    finally:
+        Base.metadata.create_all(engine)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(rv, "_store", broken)
+    found = recall.search(OWNER, "电动车", info=info)          # the vectors of this search are still used
+    assert [i["conversation_id"] for i in found] == [tsla] and info["by_meaning"] == "used"
+
+
+def test_a_question_with_nothing_to_look_for_gets_the_newest_conversations_and_no_embedding_request():
+    tsla = _talk("TSLA 交付量", "TSLA 三季度交付量怎么看")
+    for question in ("我们上次聊过什么", "之前说过的", ""):
+        info = {}
+        assert [i["conversation_id"] for i in recall.search(OWNER, question, info=info)] == [tsla]
+        assert info == {"by_meaning": "not_asked"} and "最近" in recall.retrieval_note(info)
+    assert fake_embed.calls == []
