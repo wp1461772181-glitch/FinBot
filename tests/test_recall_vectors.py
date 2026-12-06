@@ -105,7 +105,7 @@ def test_backfill_embeds_what_is_missing_and_reports_a_failed_batch():
     assert rv.status()["to_embed"] == 3
     assert rv.backfill(embedder=fake_embed) == {"embedded": 3, "failed": 0} and rv.status()["to_embed"] == 0
     assert rv.backfill(embedder=fake_embed) == {"embedded": 0, "failed": 0}
-    _talk("新的", "NVDA")
+    _talk("新的一次", "NVDA 的 GPU 供给")
 
     def down(_texts):
         raise RuntimeError("embedding_status_429")
@@ -154,3 +154,11 @@ def test_the_question_is_embedded_without_the_words_that_only_say_remember_when(
     assert recall.meaning_query("上次我们聊过电动车的那个") == "电动车的" and recall.meaning_query("上次之前") == "上次之前"
     recall.search(OWNER, "上次我们聊过电动车的那个")
     assert fake_embed.calls[0][0] == "电动车的"
+
+
+def test_a_row_of_a_few_characters_is_not_compared_by_meaning_but_is_still_found_by_its_words(monkeypatch):
+    hello = _talk("你好", "你好")
+    monkeypatch.setattr(rv, "embed", lambda texts, **_k: fake_embed.calls.append(list(texts)) or [[1.0] + [0.0] * 1023 for _ in texts])   # everything "alike"
+    assert recall.search(OWNER, "电动车") == [] and fake_embed.calls[-1] == ["电动车"]
+    assert [i["conversation_id"] for i in recall.search(OWNER, "你好")] == [hello]
+    assert rv.status(OWNER) == {"rows": 0, "current": 0, "to_embed": 0}

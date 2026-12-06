@@ -34,6 +34,13 @@ TEXT_CHARS = 2400               # of a row's title and text; the model reads abo
 # never discussed (a recipe, a football result) peaked at 0.43-0.47 and questions about things discussed at 0.55-0.66.  What passes
 # is a hint, shown as found by meaning, for the reading model to weigh.
 FLOOR = 0.5
+# A row of a few characters (a conversation that is only 「你好」) has no subject to compare; its vector came out near 0.5 to
+# almost any question on the box.  Such a row is still found by its words.
+MIN_ROW_CHARS = 8
+
+
+def comparable(title: str, text: str) -> bool:
+    return len((title if title != text else "").strip()) + len(text.strip()) >= MIN_ROW_CHARS
 
 
 def row_text(title: str, text: str) -> str:
@@ -150,8 +157,9 @@ def rank(owner: str, query: str, rows: list, *, embedder=None, top_up_rows: int 
         have = stored.get((row.conversation_id, row.seq))
         if have is not None and have[0] == text_hash(row.title, row.text):
             current[(row.conversation_id, row.seq)] = numpy.frombuffer(have[1], dtype="<f4")
-        elif row.text.strip() or row.title.strip():
+        elif comparable(row.title, row.text):
             missing.append(row)
+    current = {key: vector for key, vector in current.items() if key in {(r.conversation_id, r.seq) for r in rows if comparable(r.title, r.text)}}
     top_up = missing[:max(0, top_up_rows)]
     began = time.monotonic()
     try:
@@ -182,7 +190,7 @@ def status(owner: str | None = None) -> dict:
     with SessionLocal() as db:
         rows = db.scalars(select(Row) if owner is None else select(Row).where(Row.owner_hash == owner)).all()
         stored = {(v.conversation_id, v.seq): v.text_hash for v in db.scalars(select(Vector).where(Vector.model == EMBED_MODEL))}
-    live = [r for r in rows if r.text.strip() or r.title.strip()]
+    live = [r for r in rows if comparable(r.title, r.text)]
     current = sum(1 for r in live if stored.get((r.conversation_id, r.seq)) == text_hash(r.title, r.text))
     return {"rows": len(live), "current": current, "to_embed": len(live) - current}
 
@@ -199,7 +207,7 @@ def backfill(owner: str | None = None, *, embedder=None) -> dict:
     with SessionLocal() as db:
         rows = db.scalars(select(Row) if owner is None else select(Row).where(Row.owner_hash == owner)).all()
         stored = {(v.conversation_id, v.seq): v.text_hash for v in db.scalars(select(Vector).where(Vector.model == box_index.EMBED_MODEL))}
-        todo = [r for r in rows if (r.text.strip() or r.title.strip()) and stored.get((r.conversation_id, r.seq)) != text_hash(r.title, r.text)]
+        todo = [r for r in rows if comparable(r.title, r.text) and stored.get((r.conversation_id, r.seq)) != text_hash(r.title, r.text)]
         for start in range(0, len(todo), BATCH):
             part = todo[start:start + BATCH]
             try:
