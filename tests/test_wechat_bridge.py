@@ -1376,3 +1376,54 @@ def test_a_card_is_shown_with_its_whole_wording():
 
     sent = "".join(t for _, t, _ in run(go()).sent)
     assert long_title in sent and "细节" * 400 in sent and "…" not in sent
+
+
+def test_a_newer_code_of_the_same_card_also_reaches_the_queued_confirm(monkeypatch):
+    """Fable 12-06 re-check: a turn that ends with the card still waiting shows it again with a fresh code; 「取消」 with that newer code
+    while the confirm (old code) waits in line must turn it into the cancel, not queue a second press behind it."""
+    import re
+    monkeypatch.setattr(bridge, "BUSY_RETRY_DELAY", 0.01)
+    ask = LineAsk()
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        old = _code_of(ilink)
+        await b.handle(_message("顺便问一下现金还剩多少"))
+        await asyncio.sleep(0.02)
+        await b.handle(_message(f"确认 {old}"))
+        await asyncio.sleep(0.02)
+        newer = re.search(r"确认 (\d{4})", b._card_texts([CARD], {"bot_id": "bot-1", "bot_name": "FinBot"}, "cid-9")).group(1)
+        await b.handle(_message(f"取消 {newer}"))
+        await asyncio.sleep(0.02)
+        ask.release.set()
+        await _drain(b)
+        return b, ilink
+
+    b, ilink = run(go())
+    presses = [c for c in ask.calls if "pending_request_id" in c[2]]
+    assert [c[1] for c in presses] == ["cancel:tok"] and bridge.CANCEL_SWAPPED_TEXT in [t for _, t, _ in ilink.sent]
+
+
+def test_a_new_code_retires_the_older_live_code_of_the_same_card():
+    async def go():
+        b, ilink = await _with_card(CardAsk())
+        old = _code_of(ilink)
+        b._card_texts([CARD], {"bot_id": "bot-1", "bot_name": "FinBot"}, "cid-9")
+        await b.handle(_message(f"确认 {old}"))
+        await _drain(b)
+        return b, ilink, old
+
+    b, ilink, old = run(go())
+    assert old not in b.codes and len(b.codes) == 1 and ilink.sent[-1][1] == bridge.CODE_REFUSED_TEXT
+
+
+def test_a_cancel_whose_stream_broke_says_so_in_its_own_words():
+    ask = FailingSecondAsk(RuntimeError("stream broke"))
+
+    async def go():
+        b, ilink = await _with_card(ask)
+        await b.handle(_message(f"取消 {_code_of(ilink)}"))
+        await _drain(b)
+        return ilink
+
+    assert run(go()).sent[-1][1] == bridge.CANCEL_UNKNOWN_TEXT

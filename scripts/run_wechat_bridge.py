@@ -71,8 +71,9 @@ NO_CANCEL_TEXT = "这张卡没有「取消」这一项，请到网页里处理�
 NO_CONFIRM_TEXT = "这张卡没有「确认」这一项。"
 FAILED_TEXT = "这次没有处理成功，稍后再发一次。"
 # Fable 12-06 on #103: a press whose stream broke after it was posted may have run; asking him to send again could record a trade twice.
-PRESS_UNKNOWN_TEXT = ("确认发出去以后连接断了，不确定这一步有没有执行。确认码已经用掉，不会自动重试；"
+PRESS_UNKNOWN_TEXT = ("你的回复发出去以后连接断了，不确定这一步有没有执行。确认码已经用掉，不会自动重试；"
                       "请到网页这段对话里看结果，先别再做一次同样的操作。")
+CANCEL_UNKNOWN_TEXT = "取消发出去以后连接断了，不确定有没有取消成功（这一步不会因此被执行）。请到网页这段对话里看这张卡现在的状态。"
 CANCEL_SWAPPED_TEXT = "好，这张卡改成取消了：前面的回答结束后发出的是取消，不会执行。"
 IN_FLIGHT_TEXT = "这个确认已经发出、正在执行，取消不了了；结果出来会告诉你。"
 ALREADY_SENT_TEXT = "这张卡的回复已经在处理了，结果出来会告诉你。"
@@ -396,6 +397,8 @@ class Bridge:
                 blocks.append(OPTIONS_TEXT)
             elif "confirm" in values and card_id and cid:
                 code = self._new_code()
+                for old in [c for c, e in self.codes.items() if e["card_id"] == str(card_id)]:
+                    del self.codes[old]         # one live code per card: the newest (the old one stays known, and is refused as used)
                 self.issued[code] = now + CODE_SECONDS + KNOWN_SECONDS
                 self.codes[code] = {"confirm": values["confirm"], "cancel": values.get("cancel"), "draft": draft["value"] if draft else None, "card_id": str(card_id),
                                     "conversation_id": cid, "bot_id": target["bot_id"], "bot_name": target.get("bot_name"),
@@ -442,11 +445,14 @@ class Bridge:
         if not wx.from_owner(message, self.state):      # the poll already filtered; a write channel checks again where it acts
             _log("card_code_rejected", reason="not_owner")
             return
-        flight = self.inflight.get(code)
+        entry = self.codes.get(code)
+        # A reply for a card whose answer is already on its way: by this code, or by a newer code of the same card (a turn that ends with
+        # the card still waiting shows it again with a fresh code; Fable 12-06).
+        flight = self.inflight.get(code) or next((t for t in self.inflight.values()
+                                                   if entry is not None and t["card"]["pending_request_id"] == entry["card_id"]), None)
         if flight is not None:
             await self._answer_in_flight(uid, token, word, code, flight)
             return
-        entry = self.codes.get(code)
         if entry is None or entry["expires"] <= self.now():
             self.codes.pop(code, None)
             _log("card_code_rejected", reason="unknown_or_expired")
@@ -620,7 +626,9 @@ class Bridge:
 
 def _failed(target: dict) -> str:
     """What he is told when a turn broke after its request went out: for a card answer the result is unknown, not 'send again'."""
-    return PRESS_UNKNOWN_TEXT if target.get("via") == "card" else FAILED_TEXT
+    if target.get("via") != "card":
+        return FAILED_TEXT
+    return CANCEL_UNKNOWN_TEXT if target["card"]["display_message"] == "取消" else PRESS_UNKNOWN_TEXT
 
 
 def _files(target: dict) -> dict:
