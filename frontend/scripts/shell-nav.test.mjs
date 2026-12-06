@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ADVANCED_LABEL, AREAS, ASSISTANT_ITEMS, GUEST_ASSISTANT_ITEMS, RESEARCH_ITEMS, SETTINGS_ITEMS, activeArea, activeItem, areaItems, areaPath, needsLogin, onAdvancedPage, splitAdvanced } from "../src/shell-nav.mjs";
+import { ADVANCED_LABEL, AREAS, ASSISTANT_ITEMS, GUEST_ASSISTANT_ITEMS, OFFERED_RESEARCH_ITEMS, RESEARCH_ITEMS, SETTINGS_ITEMS, activeArea, activeItem, areaItems, areaPath, needsLogin, onAdvancedPage, splitAdvanced } from "../src/shell-nav.mjs";
 import { PATTERNS, paths } from "../src/routes.mjs";
 import { isResearchSection, navGroup } from "../src/workspace-sections.mjs";
 
@@ -91,7 +91,7 @@ test("workspace sections keep the groups the old shell gave them", () => {
 
 test("forecasting is frozen: its pages sit under 「高级」, keep their addresses, and the group opens on them", () => {
   assert.equal(ADVANCED_LABEL, "高级");
-  const { main, advanced } = splitAdvanced(areaItems("research"));
+  const { main, advanced } = splitAdvanced(RESEARCH_ITEMS);
   assert.deepEqual(main.map((i) => i.id), ["watchlist", "materials", "evidence"]);
   assert.deepEqual(advanced.map((i) => i.id), ["forecasts", "scores", "replay"]);
   assert.deepEqual(splitAdvanced(areaItems("settings")).advanced, [], "no other area has a 高级 group");
@@ -106,4 +106,18 @@ test("forecasting is frozen: its pages sit under 「高级」, keep their addres
     assert.equal(activeItem(path), id, path);
   }
   for (const path of ["/research", "/research/materials", "/research/evidence", "/research/c/AAPL", "/chat", "/assistant/memory", "/settings/models"]) assert.equal(onAdvancedPage(path), false, path);
+});
+
+test("the four retired research pages are off every menu; their addresses and highlight stay (owner, 2026-12-06)", () => {
+  assert.deepEqual(RESEARCH_ITEMS.filter((i) => i.retired).map((i) => i.id), ["forecasts", "evidence", "scores", "replay"]);
+  assert.deepEqual(OFFERED_RESEARCH_ITEMS.map((i) => i.id), ["watchlist", "materials"]);
+  for (const personal of [true, false]) assert.deepEqual(areaItems("research", { personal }).map((i) => i.id), ["watchlist", "materials"]);
+  // nothing is left for the 「高级」 group, so no surface draws it
+  assert.deepEqual(splitAdvanced(areaItems("research")).advanced, []);
+  // a saved link still resolves and is still known as that page
+  assert.equal(areaPath("research", "AAPL", "forecasts"), "/research/forecasts");
+  assert.equal(areaPath("research", "AAPL", "evidence"), "/research/evidence?symbol=AAPL");
+  assert.equal(activeItem("/research/evidence"), "evidence");
+  assert.equal(activeItem("/research/replay"), "replay");
+  for (const id of ["forecasts", "evidence", "scores", "replay"]) assert.ok(Object.values(PATTERNS).includes(areaPath("research", null, id).split("?")[0]), id);
 });

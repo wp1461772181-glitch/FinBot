@@ -24,9 +24,11 @@ test("例行任务 stays primary chrome: a sidebar entry with the to-do number a
   assert.doesNotMatch(more, /routines/);
 });
 
-test("预测 lives under 研究 on the sidebar, for guests too; the phone's bar has five items and 更多 opens the drawer", () => {
-  assert.ok(areaItems("research", { personal: false }).some((i) => i.id === "forecasts"));
-  assert.ok(areaItems("research", { personal: true }).some((i) => i.id === "forecasts"));
+test("研究 lists the same pages for a guest and the owner, without the retired 预测; the phone's bar has five items and 更多 opens the drawer", () => {
+  assert.deepEqual(areaItems("research", { personal: false }), areaItems("research", { personal: true }));
+  assert.ok(!areaItems("research", { personal: false }).some((i) => i.id === "forecasts"));
+  // the drawer draws the 「高级」 group only when a page is offered under it
+  assert.match(src("app/shell/MoreDrawer.tsx"), /\.advanced\.length > 0 && <details open=\{onAdvancedPage\(props\.path\)\} data-slot="advanced-group">/);
   const bar = src("app/shell/MobileTabBar.tsx");
   const tabs = bar.slice(bar.indexOf("const TABS"), bar.indexOf("];", bar.indexOf("const TABS")));
   assert.equal((tabs.match(/area: "/g) ?? []).length, 4, "four tabs plus the 更多 button");

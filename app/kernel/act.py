@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 import logging
 
 from .. import agent_context
+from .. import forecast_freeze
 from .. import agent_profile as profile
 from .. import agent_tasks, alert_feedback, answer_feedback, owner_thesis, owner_views, portfolio, thesis_text, watch_presets, watch_rules
 from ..agent_chat_identity import owner_credential_matches
@@ -49,7 +50,17 @@ TIER2 = ("record_trade", "set_available_funds", "set_position_plan", "create_rou
 TIER3 = ("forecast", "analyze", "translate_content", "start_historical_replay",
          "import", "import_sources", "index", "retry_document_index", "review_knowledge_candidate",
          "withdraw_knowledge_document", "save_material_evidence", "ingest_web_source", "revise_forecast")
-OPERATIONS = (*TIER1, *TIER2, *TIER3)
+OPERATIONS = (*TIER1, *TIER2, *TIER3)      # every operation there is: a card already waiting, and a job started from a page, name one of these
+# What the model is offered.  Forecasting is frozen (``forecast_freeze``): its three operations are not in the directory and a call
+# of one is answered as an operation that does not exist.
+FORECAST_OPERATIONS = ("forecast", "start_historical_replay", "revise_forecast")
+
+
+def offered_operations(forecasting: bool) -> tuple:
+    return OPERATIONS if forecasting else tuple(n for n in OPERATIONS if n not in FORECAST_OPERATIONS)
+
+
+OFFERED = offered_operations(forecast_freeze.model_tools_offered())
 
 MEMORY_WRITES = "FINBOT_KERNEL_MEMORY_WRITES"     # the model writes memory on the spot (default on); off: the earlier, narrower ``remember``
 REMEMBER_SUMMARY = "记住用户说的一条偏好、事实或长期要求"
@@ -160,7 +171,7 @@ def cost_note(name: str, args: dict) -> str:
     return model + ("即使这份材料已有分析，也会重新生成一份。" if args.get("force") else "")
 
 
-_HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
+_HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", tuple(n for n in TIER3 if n in OFFERED)))
 # The operations written out in full in the description (one line with its summary, and for tier 1 its arguments); every other one is
 # only a name under its tier's heading, and a call with just its ``operation`` returns the summary and argument format (``describe``).
 # 11-29 (step 1 of "tools: load when used"): of the 49 operations 5 were used in 14 days (fetch_sec 18, record_trade 5, remember 2,
@@ -230,7 +241,11 @@ def _section(heading: str, names: tuple, tier: int) -> str:
 
 _CHOICES = ("选哪个：要读内容才能判断的条件（新闻、政策、「出利空」）不是盯防规则（set_watch_rule 只收涨跌、价格、成交量、持仓占比这类指标），"
             "用 remember 记成长期指令；改系统默认规则用 set_watch_preset，用户自己设的规则用 set_watch_rule。")
-_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
+# The model is told what is gone, here beside the list it picks from: it still reads the old forecasts and knows the confirmation card, and
+# without this line it offers to save a new one (shadow run, 2026-12-06).  No operation name in it: the names are simply not on the list.
+_RETIRED = "已停用、这里没有的：生成新预测、修订预测、历史回放（预测功能已冻结，已存的旧预测只能读）。不要答应替他生成或保存正式预测。"
+_DIRECTORY = ("\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
+              + ("" if OFFERED == OPERATIONS else "\n\n" + _RETIRED))
 
 ACT_SCHEMA: dict = {
     "type": "function",
@@ -239,7 +254,7 @@ ACT_SCHEMA: dict = {
         "description": f"{_INTRO}\n\n{_DIRECTORY}",
         "parameters": {
             "type": "object",
-            "properties": {"operation": {"type": "string", "enum": list(OPERATIONS)},
+            "properties": {"operation": {"type": "string", "enum": list(OFFERED)},
                            "arguments": {"type": "object"}},
             "required": ["operation"],
             "additionalProperties": False,
@@ -1370,7 +1385,7 @@ async def handle(run, args: dict) -> dict:
     Every call leaves exactly one line in ``run.writes``, whatever happens inside.
     """
     name = args.get("operation")
-    known = isinstance(name, str) and name in OPERATIONS
+    known = isinstance(name, str) and name in OFFERED
     line = {"operation": name if known else None, "tier": tier_of(name) if known else None, "outcome": "failed:tool_failed"}
     try:
         result, line["outcome"] = await _handle(run, name, args)
@@ -1404,7 +1419,7 @@ def _direct_after_reads(run, prepared: Prepared) -> bool:
 
 
 async def _handle(run, name, args: dict) -> tuple[dict, str]:
-    if not isinstance(name, str) or name not in OPERATIONS:
+    if not isinstance(name, str) or name not in OFFERED:
         return _failure("unknown_operation"), "refused:unknown_operation"
     context = run.context
     if not owner_credential_matches(getattr(context, "identity_credential", "")):
@@ -1497,4 +1512,4 @@ async def _mode(run) -> str:
 
 def unattended_suggestions() -> frozenset:
     """The operations a scheduled run may put in his inbox: the research queue, a filing to review, and every third-tier operation."""
-    return frozenset({"add_to_research_queue", "remove_from_research_queue", "review_filing", *PUBLIC_FETCH, *(n for n in OPERATIONS if tier_of(n) == 3)})
+    return frozenset({"add_to_research_queue", "remove_from_research_queue", "review_filing", *PUBLIC_FETCH, *(n for n in OFFERED if tier_of(n) == 3)})

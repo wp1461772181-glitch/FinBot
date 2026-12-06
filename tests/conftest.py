@@ -55,6 +55,10 @@ os.environ["FINBOT_HELPER"] = "off"
 os.environ.setdefault("FINBOT_KERNEL_START_TIER", "low")
 # The 「此刻」 line (time and channel) is on in the app; the kernel tests describe the messages without it, tests/test_humanlike.py turns it on.
 os.environ["FINBOT_KERNEL_SCENE"] = "off"
+# Forecasting is frozen (12-06) and the model is not offered it in production.  The kernel's tests use ``forecast`` and
+# ``revise_forecast`` as their examples of a paid, third-tier operation and of a card with materials to tick, and that code still
+# serves the pages and cards already waiting; they run with it offered.  tests/test_forecast_model_tools.py covers the default.
+os.environ["FORECAST_MODEL_TOOLS"] = "on"
 
 # These imports must remain after DATABASE_URL is set so every application
 # module and test shares the disposable database engine.

@@ -790,7 +790,8 @@ async function sidebarCollapsePersists(ctx) {
     const menu = page.getByRole("menu");
     await menu.waitFor({ timeout: 10000 });
     const listed = await menu.getByRole("menuitem").allInnerTexts();
-    assert(["自选", "预测", "材料库", "证据", "模型成绩", "历史回放"].every((name) => listed.includes(name)), `the collapsed 研究 menu lists: ${listed.join(", ")}`);
+    // 预测, 证据, 模型成绩 and 历史回放 are off the menus (2026-12-06): the menu is the two pages left, with no 「高级」 group.
+    assert(sameJson(listed, ["自选", "材料库"]), `the collapsed 研究 menu lists: ${listed.join(", ")}`);
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "detached", timeout: 5000 });
     await page.locator('[data-slot="sidebar-trigger"]').click();
@@ -1257,10 +1258,14 @@ async function commandMenuNavigates(ctx) {
     await open(); await input.fill("持仓"); await rows().first().waitFor();
     assert((await rows().first().innerText()).includes("持仓"), "page row");
     await page.keyboard.press("Enter"); await waitHash(page, "#/portfolio");
-    await open(); await input.fill("证据");
-    const evidenceRow = await rows().first().innerText();
-    assert(evidenceRow.includes("证据") && evidenceRow.includes("研究"), `evidence row names its area: ${evidenceRow}`);
-    await page.keyboard.press("Enter"); await page.waitForFunction(() => location.hash.startsWith("#/research/evidence"), null, { timeout: 5000 });
+    await open(); await input.fill("材料库");
+    const libraryRow = await rows().first().innerText();
+    assert(libraryRow.includes("材料库") && libraryRow.includes("研究"), `the library row names its area: ${libraryRow}`);
+    await page.keyboard.press("Enter"); await page.waitForFunction(() => location.hash.startsWith("#/research/materials"), null, { timeout: 5000 });
+    // The retired research pages (预测, 证据, 模型成绩, 历史回放; 2026-12-06) are not among the pages the palette offers.
+    await open(); await input.fill("历史回放"); await page.waitForTimeout(300);
+    assert((await palette.locator('[data-kind="page"]').count()) === 0, `a retired page is offered: ${(await palette.locator('[data-kind="page"]').allInnerTexts()).join(" | ")}`);
+    await page.keyboard.press("Escape");
     // A recent conversation (the existing history list), opened by its title.
     await open("button");
     await palette.locator('[cmdk-group-heading]', { hasText: "最近对话" }).waitFor({ timeout: 5000 });
@@ -6661,9 +6666,8 @@ async function companySymbolInUrl(ctx) {
     await page.reload({ waitUntil: "load" });
     await waitReady(page, { ready: "[data-testid=company-overview]" });
     assert((await hashOf(page)) === "#/research/c/TSLA" && (await title()) === "TSLA", `after a reload: ${await hashOf(page)} / ${await title()}`);
-    await page.locator("[data-testid=tab-forecasts]").click();
-    await waitHash(page, "#/research/c/TSLA?tab=forecasts");
-    await waitReady(page, { ready: "[data-testid=forecast-home]" });
+    // The strip has no 预测 tab (off the menus, 2026-12-06); its address still opens the tab's page.
+    assert((await page.locator("[data-testid=tab-forecasts]").count()) === 0, "the 预测 tab is on the strip");
     await page.locator("[data-testid=tab-materials]").click();
     await waitHash(page, "#/research/c/TSLA?tab=materials");
     await waitReady(page, { ready: "[data-testid=material-title]" });
@@ -6671,25 +6675,29 @@ async function companySymbolInUrl(ctx) {
     await page.reload({ waitUntil: "load" });
     await waitReady(page, { ready: "[data-testid=material-title]" });
     assert((await hashOf(page)) === "#/research/c/TSLA?tab=materials" && (await tabOf()) === "tab-materials", `the tab did not survive a reload: ${await hashOf(page)}`);
-    await page.goBack(); await waitHash(page, "#/research/c/TSLA?tab=forecasts"); await waitReady(page, { ready: "[data-testid=forecast-home]" });
-    assert((await tabOf()) === "tab-forecasts", `back to forecasts: ${await tabOf()}`);
     await page.goBack(); await waitHash(page, "#/research/c/TSLA"); await waitReady(page, { ready: "[data-testid=company-overview]" });
     assert((await tabOf()) === "tab-overview" && (await title()) === "TSLA", "back to the overview");
     // The tabs are a tab list: arrows move between them, Enter or Space opens one.
     await page.locator("[data-testid=tab-overview]").focus();
     await page.keyboard.press("ArrowRight");
     // Radix moves the focus a tick after the key: wait for the fact, not for a moment.
-    await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "tab-forecasts", null, { timeout: 3000 }).catch(async () => { throw new Error(`ArrowRight did not move to 预测: the focus is on ${await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))}`); });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "tab-materials", null, { timeout: 3000 }).catch(async () => { throw new Error(`ArrowRight did not move to 材料: the focus is on ${await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))}`); });
     assert((await hashOf(page)) === "#/research/c/TSLA", "arrowing alone opened a tab (a history entry per arrow)");
     await page.keyboard.press("Enter");
-    await waitHash(page, "#/research/c/TSLA?tab=forecasts");
+    await waitHash(page, "#/research/c/TSLA?tab=materials");
     // The research bar's picker keeps the tab; the last company is the one opened.
     await page.locator('[data-slot="research-bar"] [role="combobox"]').click();
     await page.locator('[data-slot="command-item"]', { hasText: "NVDA" }).click();
-    await waitHash(page, "#/research/c/NVDA?tab=forecasts");
-    assert((await title()) === "NVDA", `the picker: ${await title()}`);
+    await waitHash(page, "#/research/c/NVDA?tab=materials");
+    await until(async () => (await title()) === "NVDA", "the picker did not change the company in the title");
     assert((await page.evaluate((key) => localStorage.getItem(key), SELECTED_SYMBOL_KEY)) === "NVDA", "the last company was not updated");
-    return "TSLA overview / forecasts / materials survive a reload; a tab press is a history entry and back returns; arrows only move; the picker keeps the tab";
+    // A saved link to the 预测 tab still opens it.
+    await page.goto(`${ctx.server.url}#/research/c/TSLA?tab=forecasts`, { waitUntil: "load" });
+    await waitReady(page, { ready: "[data-testid=forecast-home]" });
+    // While its address is open the tab is on the strip, selected, and is the strip's focus stop.
+    const own = page.locator("[data-testid=tab-forecasts]");
+    assert((await own.getAttribute("aria-selected")) === "true" && (await own.getAttribute("tabindex")) === "0", "on its address the 预测 tab is not the selected one");
+    return "TSLA overview / materials survive a reload, no 预测 tab on the strip and its address still opens; a tab press is a history entry and back returns; arrows only move; the picker keeps the tab";
   } finally { await view.close(); }
 }
 
@@ -7619,6 +7627,15 @@ async function materialsScan(ctx) {
   const view = await openMaterials(ctx, "materials scan", "#/research/materials", { patch: { scanDiscovered: 12, scanCreated: 5 } });
   try {
     const { page } = view;
+    // The upload form opens from this page (the 证据 page, once the only way to it, is off the menus); closing it reads the list again and gives the focus back.
+    const before = listQueries(view).length;
+    await page.locator("[data-testid=material-upload]").click();
+    await page.locator("[data-testid=upload-form]").waitFor({ timeout: 10000 });
+    assert(await page.locator("[data-testid=upload-title]").isEnabled(), "the upload form is not usable from the materials page");
+    await page.keyboard.press("Escape");
+    await page.locator("[data-testid=upload-dialog]").waitFor({ state: "detached", timeout: 5000 });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "material-upload", null, { timeout: 5000 });
+    await until(() => listQueries(view).length > before, "the list was not read again after the upload form closed");
     const reads = listQueries(view).length;
     await page.locator("[data-testid=material-scan]").click();
     const toast = page.locator("[data-sonner-toast]", { hasText: "发现" });

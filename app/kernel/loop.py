@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 
 from .. import agent_chat_provider as provider
+from .. import forecast_freeze
 from .. import agent_model_roles as roles
 from .. import model_usage
 from .. import x_search
@@ -35,6 +36,14 @@ READ_TOOLS: tuple[str, ...] = ("query_financials", "query_stock_prices", "query_
     "query_latest_forecast", "query_materials", "query_research_faq", "query_material_analysis", "search_material_analysis",
     "query_alerts", "query_holdings_overview", "read_workspace", "query_system_status", "query_research_queue", "list_routines", "list_models", "list_work", "list_watch_rules",
     "read_attachment", "make_file")
+
+
+def offered_reads(names: tuple, forecasting: bool) -> tuple:
+    """Forecasting is frozen (``forecast_freeze``): the saved forecasts are a month old and are not offered as a read."""
+    return names if forecasting else tuple(n for n in names if n != "query_latest_forecast")
+
+
+READ_TOOLS = offered_reads(READ_TOOLS, forecast_freeze.model_tools_offered())
 logger = logging.getLogger(__name__)
 MAX_STEPS = tiers.BASE_STEPS
 DEEP_MAX_STEPS = tiers.DEEP_STEPS   # a deep-research turn (tier max): the owner asked for it and is not waiting on the page

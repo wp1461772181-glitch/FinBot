@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatefulButton } from "@/components/state/StatefulButton";
 import { notify } from "@/components/state/notify";
@@ -10,6 +10,7 @@ import { translatePhrase, useLocale, colon, comma } from "../../../i18n";
 import { librarySymbol, usableFocus, type UsableFocus } from "../../../material-focus.mjs";
 import "../../../styles/forecast.css";
 import { MaterialDetail } from "./MaterialDetail";
+import { isSupportedSymbol } from "../support";
 import { usePhone } from "./use-phone";
 import { useDetailLayer } from "../use-detail-layer";
 import { MaterialFilters } from "./MaterialFilters";
@@ -18,6 +19,8 @@ import { DEFAULT_FILTERS, PAGE_SIZE, withoutFilter, type FilterKey, type Filters
 
 // The bar is a chunk of its own, fetched when a task runs (the shell's dock does the same).
 const TaskBar = lazy(() => import("@/components/state/TaskBar").then(m => ({ default: m.TaskBar })));
+// The upload form opens from a button: its chunk is fetched then (the 证据 page, which used to be the only way to it, is off the menus).
+const UploadDialog = lazy(() => import("../evidence/UploadDialog").then(m => ({ default: m.UploadDialog })));
 
 /**
  * 材料库 (design 4.7): a list on the left with its filter bar above, the chosen material on the right (a full-screen drawer on a phone).  A focus comes from the
@@ -38,6 +41,7 @@ export function MaterialLibrary({ symbol, focus, onScan, embedded = false }: { s
   const [selected, setSelected] = useState<MaterialItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [scrollTo, setScrollTo] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const selectedRef = useRef<MaterialItem | null>(null);
   const pageRequestRef = useRef(0);
   selectedRef.current = selected;
@@ -145,14 +149,19 @@ export function MaterialLibrary({ symbol, focus, onScan, embedded = false }: { s
       {/* On the company page the tab already says 材料: the title stays for screen readers and the one-line note remains. */}
       <div className={embedded ? "sr-only" : "min-w-0"}><p className="text-caption text-muted-foreground mb-3">{symbol} / {t("研究材料")}</p><Heading id="material-library-title" className="text-title-m text-ink mb-3.5">{t("材料库")}</Heading></div>
       <p className="hidden text-caption text-muted-foreground sm:block mb-3">{t("每页 10 条 · 分析版本与原文分开保存")}</p>
-      <StatefulButton type="button" variant="outline" data-testid="material-scan" className="ml-auto max-sm:h-11" onClick={scan} onError={scanFailed}>{t("扫描 SEC 资料")}</StatefulButton>
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" data-testid="material-upload" aria-haspopup="dialog" className="max-sm:h-11" onClick={() => setUploading(true)}><Upload aria-hidden="true" />{t("上传媒体材料")}</Button>
+        <StatefulButton type="button" variant="outline" data-testid="material-scan" className="max-sm:h-11" onClick={scan} onError={scanFailed}>{t("扫描 SEC 资料")}</StatefulButton>
+      </div>
     </header>
+    {/* The list is read again when the form closes, so a material that was just saved is in it. */}
+    {uploading && <Suspense fallback={null}><UploadDialog symbol={symbol} supported={isSupportedSymbol(symbol)} onClose={() => { setUploading(false); refresh(); }} returnFocus={() => document.querySelector<HTMLElement>("[data-testid=material-upload]")?.focus()} /></Suspense>}
     <div data-task-strip="" data-testid="material-jobs" className="empty:hidden"><Suspense fallback={null}><TaskBar /></Suspense></div>
     {focusMessage && <p role="status" data-testid="focus-message" className="rounded-md border border-line bg-sunken px-3 py-2 text-small text-ink-2">{focusMessage}</p>}
     <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
       <section aria-label={t("材料列表")} data-testid="material-list-section" data-wanted={wanted} data-loaded={page.kind === "ready" ? page.key ?? "" : ""} className="flex min-w-0 flex-col gap-3">
         <MaterialFilters symbol={symbol} filters={filters} total={page.kind === "ready" ? page.total : null} onChange={change} onClear={clear} />
-        <MaterialList symbol={symbol} page={page} filters={filters} offset={offset} selected={selected} scrollTo={scrollTo} showSymbol={filters.scope === "all"} onSelect={choose} onOffset={setOffset} onRetry={refresh} onClear={clearAll} />
+        <MaterialList symbol={symbol} page={page} filters={filters} offset={offset} selected={selected} scrollTo={scrollTo} showSymbol={filters.scope === "all"} onSelect={choose} onOffset={setOffset} onRetry={refresh} onClear={clearAll} onUpload={() => setUploading(true)} />
       </section>
       <div ref={layer} data-testid={overlay ? "material-drawer" : "material-detail-pane"} {...(overlay ? { role: "dialog", "aria-modal": true, "aria-label": selected?.title } : {})}
       className={overlay ? "fixed inset-0 z-50 flex flex-col bg-background outline-none" : phone ? "hidden" : "min-w-0"}>
