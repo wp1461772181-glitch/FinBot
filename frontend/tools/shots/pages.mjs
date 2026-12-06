@@ -269,11 +269,10 @@ async function watchlistLoaded(page) {
   }, null, { timeout: 30000 });
 }
 
-/** The company overview with its blocks read: the chart is drawn, the judgment card is in, the lists have their rows. */
+/** The company overview with its blocks read: the chart is drawn, the lists have their rows. */
 async function companyLoaded(page) {
   await page.waitForSelector("[data-testid=company-overview]", { state: "visible", timeout: 30000 });
   await page.waitForSelector("[data-testid=company-market] svg.candlestick-chart", { state: "visible", timeout: 30000 });
-  await page.waitForSelector("[data-testid=company-judgment] [data-slot=opinion-card]", { state: "visible", timeout: 30000 });
   await page.waitForFunction(() => document.querySelectorAll("[data-testid=company-overview] [aria-busy=true]").length === 0, null, { timeout: 30000 });
 }
 

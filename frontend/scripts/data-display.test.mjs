@@ -91,9 +91,11 @@ test("each of the four shared components has a data-slot on its root", async () 
   assert.match(await read("StatusBadge"), /<span data-slot="status-badge"/);
 });
 
-test("the disclaimer is said once in each page area: one card of the company overview carries it, the watchlist has it once under its table", async () => {
+test("the disclaimer is said once in each page area: the company overview shows no model opinion and so carries none, the watchlist has it once under its table", async () => {
   const overview = await readFile(new URL("../src/app/research/CompanyOverview.tsx", import.meta.url), "utf8");
-  assert.equal((overview.match(/<OpinionCard [^>]*\bdisclaimer>/g) ?? []).length, 1);
+  // The latest forecast card left the overview with the retired forecast pages (2026-12-06): no opinion card, no forecast read.
+  assert.equal((overview.match(/<OpinionCard\b/g) ?? []).length, 0);
+  assert.doesNotMatch(overview, /getV2Forecasts|ProbabilityBar/);
   assert.equal((overview.match(/OPINION_DISCLAIMER/g) ?? []).length, 0);
   const watchlist = await readFile(new URL("../src/app/research/WatchlistPage.tsx", import.meta.url), "utf8");
   assert.equal((watchlist.match(/t\(OPINION_DISCLAIMER\)/g) ?? []).length, 1);
