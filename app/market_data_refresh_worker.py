@@ -34,6 +34,7 @@ def refresh_once(*, now: datetime | None = None) -> dict[str, object]:
     from .market_data_ingestion import ingest_market_data
     from .models import MarketPrice, MarketPriceRevision
     from .active_symbols import active_symbols
+    from .market_history import history_start
 
     instant = (now or datetime.now(UTC)).astimezone(UTC)
     latest_session = latest_completed_xnys_session(instant)
@@ -61,9 +62,14 @@ def refresh_once(*, now: datetime | None = None) -> dict[str, object]:
             results[symbol] = {"status": "current", "latest_trading_date": latest.isoformat()}
             continue
 
-        # Existing data is extended from its last stored day; a new install
-        # gets a bounded one-year seed so charts are still useful immediately.
-        start_date = latest + timedelta(days=1) if latest is not None else latest_session - timedelta(days=370)
+        # Existing data is extended from its last stored day; a stock with
+        # nothing saved is seeded as far back as the benchmark goes (a year on
+        # an empty install), so its chart scrolls back like the others'.
+        if latest is not None:
+            start_date = latest + timedelta(days=1)
+        else:
+            with SessionLocal() as db:
+                start_date = history_start(db, latest_session)
         try:
             summary = ingest_market_data(
                 [symbol],
