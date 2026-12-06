@@ -286,8 +286,30 @@ def create_tables() -> None:
 _background_tasks: list = []
 
 
+def configure_app_logging() -> bool:
+    """FinBot's own loggers (``app.*``) at INFO to stderr, which systemd keeps in the journal.
+
+    uvicorn configures only its own loggers, so until 12-06 every ``log.info`` here (the monitor, news poll, brief, kernel)
+    was dropped and only WARNING and above reached stderr through logging's last-resort handler.  Third-party loggers
+    (httpx writes a line per request) stay at WARNING: the box's journal is capped at 20 MB on eMMC.  Nothing is changed
+    when the root logger already has a handler (pytest, or a deployment that configured logging itself)."""
+    import logging
+    import sys
+
+    app_logger = logging.getLogger("app")
+    if logging.getLogger().handlers or app_logger.handlers:
+        return False
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
+    app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False      # the root has no handler; without this a WARNING would also go to the last-resort handler
+    return True
+
+
 @app.on_event("startup")
 async def start_background_loops() -> None:
+    configure_app_logging()
     from . import background
     if background.enabled():
         _background_tasks.extend(background.start())

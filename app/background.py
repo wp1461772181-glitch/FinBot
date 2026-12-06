@@ -63,6 +63,11 @@ def run_sec_monitor() -> None:
             record_run(started_at=started, error=f"{type(exc).__name__}: {exc}")
             raise
         record_run(started_at=result.observed_at, result=result)
+        # A summary: the full result lists every symbol and filing, kilobytes an hour in a journal capped at 20 MB.
+        errors = sorted(item.symbol for item in result.symbols if item.error)
+        log.info("sec monitor: symbols=%s new=%s not_listed=%s errors=%s", len(result.symbols),
+                 sum(item.created_count for item in result.symbols), sum(1 for item in result.symbols if item.not_listed), errors)
+        return
     log.info("sec monitor: %s", result.as_dict())
 
 

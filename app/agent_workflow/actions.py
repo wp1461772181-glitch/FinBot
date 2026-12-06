@@ -29,16 +29,24 @@ def _fingerprint(action: str, payload: dict[str, Any]) -> str:
 def _status(db, row: dict[str, Any]) -> dict[str, Any]:
     result = dict(row.get("result") or {})
     kind, job_id = row.get("job_kind"), row.get("job_id")
+    missing = False
     if kind == "analysis" and job_id:
         from ..material_analysis import get_job
         current = get_job(db=db, job_id=job_id)
         if current: result = current
+        else: missing = True
     elif kind == "forecast" and job_id:
         from ..forecast_v2_models import ForecastJobV2
         current = db.get(ForecastJobV2, job_id)
         if current: result = {"job_id": str(current.id), "status": current.status,
                               "result_id": str(current.result_version_id) if current.result_version_id else None}
+        else: missing = True
     status = result.get("status", row["status"])
+    # The job's own row is gone (a purge removed it): the ledger's copy still says "queued", which read as running forever
+    # (12-06: two October jobs).  Its outcome is unknown, so it is neither running nor failed.
+    if missing:
+        return {"ok": False, "status": "job_missing", "job_status": "job_missing", "action": row["action"], "job_id": str(job_id),
+                "error_code": "job_missing", "result": result}
     if row["status"] == "running" and not job_id:
         status = "running" if _action_lock_held(row["owner_hash"], row["request_key"]) else "interrupted_reconcile_required"
     if status in {"queued", "running", "pending"}: state = "running"

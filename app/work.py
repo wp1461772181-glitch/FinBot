@@ -302,7 +302,8 @@ def _item(kind: str, ref: str, title: str, status: str, *, started=None, ended=N
 
 
 JOB_ACTIONS = {"forecast": "预测", "analyze": "分析"}
-JOB_STATES = {"running": RUNNING, "succeeded": DONE, "partially_succeeded": DONE, "failed": FAILED}
+# ``job_missing``: the job's own row is gone (a purge), its outcome unknown: stopped, never running (unknown statuses default to running).
+JOB_STATES = {"running": RUNNING, "succeeded": DONE, "partially_succeeded": DONE, "failed": FAILED, "job_missing": STOPPED}
 JOB_PAGES = {"forecast": "结果在「预测」页。", "analyze": "结果在「资料」页。"}
 # Why a job did not finish, in words a person can read (never the code).  ``blocked_data`` is not an error: the job found it could not be done.
 BLOCKED_REASONS = {"no_content": "这份材料没有可用的正文，这次没有做", "source_snapshot_missing": "没找到这份材料的原文，这次没有做",
@@ -561,6 +562,10 @@ def report_job_ends(now: datetime | None = None) -> int:
                     db.commit()
                     continue
                 state = _job_state(db, request)
+                if state["status"] == "job_missing":
+                    _claim(db, request, status=STOPPED, reason=GIVEN_UP + "任务记录已不在")
+                    db.commit()
+                    continue
                 outcome = JOB_STATES.get(state["status"])
                 if outcome in (DONE, FAILED) and _post_end(db, request, outcome, consent, now):
                     posted += 1
