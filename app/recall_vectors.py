@@ -21,7 +21,8 @@ import uuid
 
 log = logging.getLogger(__name__)
 
-QUERY_TIMEOUT_SECONDS = 8.0     # a question waits this long for its vector, then recall goes on by words
+QUERY_TIMEOUT_SECONDS = 6.0     # a question waits this long for its vector, then recall goes on by words
+DOWN_SECONDS = 60.0             # after a failed request, searches in this time go by words without asking again
 TOP_UP_ROWS = 24                # rows without a current vector that one search embeds along with its question
 BATCH = 48
 TEXT_CHARS = 2400               # of a row's title and text; the model reads about this much well
@@ -61,7 +62,7 @@ def embed(texts: list[str], *, timeout: float = QUERY_TIMEOUT_SECONDS, attempts:
             time.sleep(1.0 * attempt)
         try:
             response = httpx.post(EMBED_URL, json={"model": EMBED_MODEL, "input": list(texts), "encoding_format": "float"},
-                                  headers={"Authorization": "Bearer " + key}, timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)))
+                                  headers={"Authorization": "Bearer " + key}, timeout=httpx.Timeout(timeout, connect=min(3.0, timeout)))
         except Exception as exc:  # noqa: BLE001 - the request's own details (the key) never reach the log
             last = RuntimeError(f"embedding_{type(exc).__name__}")
             continue
@@ -106,30 +107,42 @@ def _store(db, rows, vectors, model: str) -> None:
             set_={k: values[k] for k in ("owner_hash", "text_hash", "model", "vector")}))
 
 
-def rank(db, owner: str, query: str, rows: list, *, embedder=None) -> tuple[dict[tuple[uuid.UUID, int], float], str | None]:
-    """Cosine of the question with each of ``rows`` (the index rows one search looks at) that has a current vector, as
-    ``{(conversation_id, seq): cosine}``, and None; or ``{}`` and why meaning could not be used.  Rows without a current vector are
-    embedded with the question, the newest ``TOP_UP_ROWS`` of them, so the index catches up as it is used."""
+_down_until = 0.0      # monotonic time until which the embedding is taken as down (one process; a wrong value costs one request)
+
+
+def rank(owner: str, query: str, rows: list, *, embedder=None) -> tuple[dict[tuple[uuid.UUID, int], float], str | None]:
+    """Cosine of the question with each of ``rows`` that has a current vector, as ``{(conversation_id, seq): cosine}``, and None;
+    or ``{}`` and why meaning could not be used.  ``rows`` are plain values (conversation_id, seq, owner_hash, title, text), not
+    session-bound objects.  Rows without a current vector are embedded with the question, the newest ``TOP_UP_ROWS`` of them, so
+    the index catches up as it is used.
+
+    It opens its own short sessions and holds none while the request to the embedding service is out.  After a failed request the
+    next ``DOWN_SECONDS`` of searches do not ask again."""
+    global _down_until
     import numpy
     from sqlalchemy import select
 
     from .agent_chat_models import AgentConversationRecallVector as Vector
+    from .database import SessionLocal
     from .knowledge.box_index import EMBED_MODEL
     if not rows:
         return {}, None
     if embedder is None and not _key():
         return {}, "no_embedding_key"
+    if time.monotonic() < _down_until:
+        return {}, "embedding_recently_failed"
     embedder = embedder or embed
     try:
-        stored = {(v.conversation_id, v.seq): v for v in db.scalars(select(Vector).where(Vector.owner_hash == owner, Vector.model == EMBED_MODEL))}
+        with SessionLocal() as db:
+            stored = {(v.conversation_id, v.seq): (v.text_hash, v.vector)
+                      for v in db.scalars(select(Vector).where(Vector.owner_hash == owner, Vector.model == EMBED_MODEL))}
     except Exception as exc:  # noqa: BLE001 - derived data: a missing table is a reason, not a failure of recall
-        db.rollback()
         return {}, f"vectors_unavailable_{type(exc).__name__}"
     current, missing = {}, []
     for row in rows:
         have = stored.get((row.conversation_id, row.seq))
-        if have is not None and have.text_hash == text_hash(row.title, row.text):
-            current[(row.conversation_id, row.seq)] = numpy.frombuffer(have.vector, dtype="<f4")
+        if have is not None and have[0] == text_hash(row.title, row.text):
+            current[(row.conversation_id, row.seq)] = numpy.frombuffer(have[1], dtype="<f4")
         elif row.text.strip() or row.title.strip():
             missing.append(row)
     top_up = missing[:TOP_UP_ROWS]
@@ -137,15 +150,16 @@ def rank(db, owner: str, query: str, rows: list, *, embedder=None) -> tuple[dict
     try:
         vectors = embedder([query[:TEXT_CHARS], *(row_text(r.title, r.text) for r in top_up)])
     except Exception as exc:  # noqa: BLE001 - the caller goes on by words and says so
+        _down_until = time.monotonic() + DOWN_SECONDS
         log.warning("recall by meaning unavailable: %s (%.1fs)", str(exc)[:80], time.monotonic() - began)
         return {}, str(exc)[:80] or type(exc).__name__
     wanted = numpy.asarray(vectors[0], dtype="<f4")
     if top_up:
         try:
-            _store(db, top_up, vectors[1:], EMBED_MODEL)
-            db.commit()
+            with SessionLocal() as db:
+                _store(db, top_up, vectors[1:], EMBED_MODEL)
+                db.commit()
         except Exception:  # noqa: BLE001 - this search still uses them; the next one embeds them again
-            db.rollback()
             log.warning("recall vectors not stored", exc_info=True)
         for row, vector in zip(top_up, vectors[1:]):
             current[(row.conversation_id, row.seq)] = numpy.asarray(vector, dtype="<f4")

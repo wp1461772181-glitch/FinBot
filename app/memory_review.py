@@ -89,7 +89,7 @@ def _window(owner_hash: str, since: datetime | None) -> list[dict]:
             content = str(content or "")
             if not content.strip() or content.startswith(_CONTROL_PREFIXES):
                 continue
-            used += min(len(content), MESSAGE_VIEW_CHARS)
+            used += len(message_view(content))      # what is sent, the gap line included
             if len(picked) >= WINDOW_MESSAGES or used > WINDOW_CHARS:
                 break
             picked.append({"id": str(message_id), "content": content, "date": created.astimezone(UTC).strftime("%Y-%m-%d") if created else "",

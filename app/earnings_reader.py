@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
-READER_VERSION = "earnings-reader-v1"
+# v2 (2026-12-06): the reading call also picks management's words, and the judge reads those as commentary in place of the
+# paragraphs a quote-and-verb filter chose.  A blind-test verdict for v1 does not carry over (earnings_monitor.gate_status).
+READER_VERSION = "earnings-reader-v2"
 ROLE = "earnings"
 MIN_SIGMA_DAYS = 20
 MOVE_FLOOR = 0.03
@@ -417,7 +419,7 @@ JUDGE_PROMPT = """你是读财报的人，要像一个懂这家公司的行业�
 
 def _judge_payload(facts: ReleaseFacts, comparison: Comparison, commentary: str, after_hours_return) -> str:
     from dataclasses import asdict
-    # revenue_step is the consensus line's, not the judge's: its input stays as the blind test saw it
+    # revenue_step is the consensus line's, not the judge's; management goes in as commentary, once
     payload = {"facts": {k: v for k, v in asdict(facts).items() if k not in ("source_text", "revenue_step", "management")},
                "comparison": asdict(comparison), "commentary": commentary or "",
                "after_hours_return": after_hours_return,
