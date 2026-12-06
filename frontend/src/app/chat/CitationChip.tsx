@@ -28,7 +28,7 @@ function Preview({ citation }: { citation: AgentCitation }) {
 }
 
 /**
- * The [n] in an answer: a small chip.  Hover or keyboard focus shows the start of the excerpt; a click (or Enter) finds the source in
+ * The [n] in an answer: a raised number badge (a superscript, set apart from the sentence by its tint; no brackets).  Hover or keyboard focus shows the start of the excerpt; a click (or Enter) finds the source in
  * the right panel's 来源 tab and marks it.  The chip is a button, not a link: it goes to a place in this page, never away from it.
  */
 export function CitationChip({ citation, ordinal, turnKey, children }: { citation: AgentCitation; ordinal: number; turnKey: string; children?: ReactNode }) {
@@ -39,8 +39,8 @@ export function CitationChip({ citation, ordinal, turnKey, children }: { citatio
   return <HoverCard open={peek} onOpenChange={(next) => { if (next && performance.now() < quietUntil.current) return; setPeek(next); }} openDelay={200} closeDelay={80}>
     <HoverCardTrigger asChild>
       <button type="button" data-testid="citation-chip" data-ordinal={ordinal} aria-label={label}
-        className="mx-px inline-flex cursor-pointer items-center rounded-sm bg-sunken px-1 align-baseline font-mono text-caption leading-[1.35] text-ink-2 outline-none transition-colors duration-1 hover:bg-primary hover:text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring [&+&]:ml-1"
-        onClick={(event) => { setPeek(false); quietUntil.current = performance.now() + 600; panel.showSource(turnKey, ordinal, event.currentTarget, event.detail === 0); }}>[{children ?? ordinal}]</button>
+        className="relative -top-[0.5em] ml-0.5 inline-flex h-[1.5em] min-w-[1.5em] cursor-pointer items-center justify-center rounded-full bg-primary/15 px-[0.4em] align-baseline font-mono text-[0.72em] ring-1 ring-inset ring-primary/30 font-semibold leading-none text-primary outline-none transition-colors duration-1 hover:bg-primary hover:text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={(event) => { setPeek(false); quietUntil.current = performance.now() + 600; panel.showSource(turnKey, ordinal, event.currentTarget, event.detail === 0); }}>{children ?? ordinal}</button>
     </HoverCardTrigger>
     <HoverCardContent side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3"><Preview citation={citation} /></HoverCardContent>
   </HoverCard>;
