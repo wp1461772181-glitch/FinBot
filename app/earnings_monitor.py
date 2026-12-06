@@ -99,16 +99,6 @@ def reaction(closes: list[tuple[date, float]], accepted: datetime):
     return close[end] / close[base] - 1, base, end
 
 
-def commentary_from(text: str) -> str:
-    """Paragraphs that look like management commentary: a quote and a speaking verb."""
-    verbs = r"\b(said|says|stated|commented|noted|added|remarked|shared|pointed out|explained|believes|expects)\b"
-    paras = [
-        p.strip() for p in re.split(r"\n\s*\n", text or "")
-        if re.search(r'["“][^"”]{20,}["”]', p) and re.search(verbs, p, re.I)
-    ]
-    return "\n\n".join(paras[:6])[:6_000]
-
-
 def _guidance(data: dict | None):
     from .earnings_reader import Guidance
     return Guidance(**{k: v for k, v in (data or {}).items() if k in Guidance.__dataclass_fields__})
@@ -120,6 +110,9 @@ def _pct(value, signed=True) -> str:
 
 def _pp(value) -> str:
     return "—" if value is None else f"{value:+.1f}"
+
+
+MANAGEMENT_SHOWN = 2      # lines of management's words in the first message
 
 
 def _clip(text: str, limit: int = 300) -> str:
@@ -432,7 +425,7 @@ def _deliver(event: EarningsEvent, kind: str, title: str, body: str, now: dateti
                           post={"head": tasks.post_head("财报监控", now, "UTC"), "citations": []})
 
 
-def render_first(event: EarningsEvent, facts, c, prior_known: bool, commentary: str, consensus: list[str] | None = None) -> tuple[str, str]:
+def render_first(event: EarningsEvent, facts, c, prior_known: bool, consensus: list[str] | None = None) -> tuple[str, str]:
     local = event.accepted_at.astimezone(NY)
     guid = facts.guidance
     lines = [f"{event.symbol} 于美东 {local:%m-%d %H:%M} 发布财报（8-K Item 2.02），{quarter_label(event.accepted_at)} 季度。", "", "关键数字（对比上季指引）"]
@@ -458,7 +451,10 @@ def render_first(event: EarningsEvent, facts, c, prior_known: bool, commentary: 
         lines.append(f"· 毛利率 {_num(guid.gross_margin)}%：对本季 {_pp(c.new_gross_margin_vs_actual_pp)} 个百分点")
     if guid.revenue_low is None and guid.eps is None and guid.gross_margin is None:
         lines.append("· 未从新闻稿中提取到标准格式的下季指引（请以原文为准）")
-    lines += ["", "管理层说法", f"· {_clip(commentary.splitlines()[0])}" if commentary else "· 未匹配到标准格式的高管引语段落（请以原文为准）"]
+    # Management's words as the reading model picked them from the whole release.  One it could not be matched word for word is still
+    # shown, marked: the reader judges.
+    said = [f"· {_clip(item['quote'])}" + ("" if item.get("verified") else "（引文待核对）") for item in (facts.management or [])[:MANAGEMENT_SHOWN]]
+    lines += ["", "管理层说法", *(said or ["· 新闻稿里没有摘到管理层对后市的说法（请以原文为准）"])]
     quality = []
     if c.eps_gaap_minus_nongaap is not None:
         quality.append(f"GAAP 每股收益比非 GAAP 少 {abs(c.eps_gaap_minus_nongaap):.2f}" if c.eps_gaap_minus_nongaap < 0 else f"GAAP 每股收益比非 GAAP 多 {c.eps_gaap_minus_nongaap:.2f}")
@@ -498,7 +494,7 @@ def send_first(event_id, sources, reader, now: datetime) -> None:
     comparison = reader.compare(facts, prior, history, prices_before(closes, event.accepted_at))
     _store_history(event.symbol, event.accession, event.accepted_at, facts, reader.READER_VERSION, closes)
     consensus = _consensus(event, facts)
-    title, body = render_first(event, facts, comparison, prior is not None, commentary_from(text), consensus)
+    title, body = render_first(event, facts, comparison, prior is not None, consensus)
     _deliver(event, "first", title, body, now)
     with SessionLocal() as db:
         row = db.get(EarningsEvent, event_id)
@@ -565,6 +561,7 @@ def send_followup(event_id, sources, reader, now: datetime) -> None:
     gate = gate_status(model["model"], reader.READER_VERSION)
     text = sources.release_text(event.symbol, event.cik, event.accession)
     closes = sources.daily_closes(event.symbol)
+    from .earnings_reader import management_text
     saved = (event.detail or {}).get("facts")
     if saved:   # the numbers the first message was built from, not a second reading
         from .earnings_reader import Guidance, ReleaseFacts
@@ -579,7 +576,7 @@ def send_followup(event_id, sources, reader, now: datetime) -> None:
     except Exception as exc:
         log.warning("extended-hours move unavailable for %s: %s", event.symbol, type(exc).__name__)
         after_hours = None
-    j = _run(reader.judge(facts, comparison, commentary_from(text), after_hours, model))
+    j = _run(reader.judge(facts, comparison, management_text(facts), after_hours, model))
     holding = sources.holding_for(event.owner_hash, event.symbol) if event.held else None
     title, body = render_followup(event, j, after_hours, holding, gate)
     _deliver(event, "followup", title, body, now)
