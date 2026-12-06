@@ -310,3 +310,49 @@ def test_monitor_retries_a_saved_eligible_filing_until_its_callback_creates_a_re
     assert next(item for item in second.symbols if item.symbol == "AAPL").filings[0].revision_status == "created"
     assert provider.fetches == ["0000320193-26-000031"]
     assert len(calls) == 1
+
+
+def _legacy_default_fixture():
+    _prepare_tables()
+    _clear_monitor_rows()
+    filing = _filing("AAPL", "0000320193-26-000001", "2026-09-12T11:00:00Z")
+    provider = _provider(aapl_filings=[filing])
+    with SessionLocal() as db:
+        db.add(_snapshot(created_at=_RUN_TIME - timedelta(hours=24)))
+        db.commit()
+    return provider
+
+
+def test_freeze_legacy_default_callback_is_not_invoked_when_flag_off(monkeypatch, caplog):
+    import app.official_monitor as om
+
+    monkeypatch.delenv("FORECAST_AUTOMATIC_REVISIONS", raising=False)
+    calls = []
+    monkeypatch.setattr(om, "_default_revision_callback", lambda **kw: calls.append(kw))
+    provider = _legacy_default_fixture()
+    with SessionLocal() as db, caplog.at_level("INFO", logger="app.official_monitor"):
+        result = run_once(db=db, provider=provider, observed_at=_RUN_TIME)
+        recorded = db.query(SecFilingInventory).filter_by(accession_number="0000320193-26-000001").count()
+    aapl = next(item for item in result.symbols if item.symbol == "AAPL")
+    assert calls == []
+    assert recorded == 1
+    assert provider.fetches == ["0000320193-26-000001"]
+    assert aapl.created_count == 1
+    assert aapl.filings[0].revision_status == "not_attempted"
+    assert aapl.filings[0].content_status == "fetched"
+    assert "FORECAST_AUTOMATIC_REVISIONS" in aapl.filings[0].error
+    assert len([r for r in caplog.records if "frozen" in r.getMessage()]) == 1
+
+
+def test_freeze_legacy_default_callback_runs_when_flag_on(monkeypatch):
+    import app.official_monitor as om
+
+    monkeypatch.setenv("FORECAST_AUTOMATIC_REVISIONS", "on")
+    calls = []
+    monkeypatch.setattr(om, "_default_revision_callback", lambda **kw: calls.append(kw))
+    provider = _legacy_default_fixture()
+    with SessionLocal() as db:
+        result = run_once(db=db, provider=provider, observed_at=_RUN_TIME)
+    aapl = next(item for item in result.symbols if item.symbol == "AAPL")
+    assert len(calls) == 1
+    assert aapl.filings[0].revision_status == "created"

@@ -18,7 +18,7 @@ import logging
 
 from .. import agent_context
 from .. import agent_profile as profile
-from .. import agent_tasks, alert_feedback, answer_feedback, owner_views, portfolio, watch_presets, watch_rules
+from .. import agent_tasks, alert_feedback, answer_feedback, owner_thesis, owner_views, portfolio, thesis_text, watch_presets, watch_rules
 from ..agent_chat_identity import owner_credential_matches
 from ..follow_ups import HORIZON_DAYS as _HORIZON      # the texts say the number the code checks
 from .. import agent_model_catalog as model_catalog
@@ -44,7 +44,8 @@ TIER1 = ("remember", "forget", "add_to_research_queue", "remove_from_research_qu
          *PUBLIC_FETCH)
 TIER2 = ("record_trade", "set_available_funds", "set_position_plan", "create_routine", "update_routine", "delete_routine",
          "save_skill", "review_filing", "create_bot", "update_bot", "delete_transaction", "manage_skill", "set_default_model", "set_model_role",
-         "set_channel_prefs", "apply_role_template", "undo_role_template", "set_watch_rule", "delete_watch_rule", "set_watch_preset", "set_alert_settings")
+         "set_channel_prefs", "apply_role_template", "undo_role_template", "set_watch_rule", "delete_watch_rule", "set_watch_preset", "set_alert_settings",
+         "record_thesis", "update_assumptions")
 TIER3 = ("forecast", "analyze", "translate_content", "start_historical_replay",
          "import", "import_sources", "index", "retry_document_index", "review_knowledge_candidate",
          "withdraw_knowledge_document", "save_material_evidence", "ingest_web_source", "revise_forecast")
@@ -80,6 +81,11 @@ SUMMARIES = {
     "report_missed": "记下用户说的『这事怎么没告诉我』：他认为该告诉他、但没告诉的一件事（他这轮亲口说的）。只是记进漏报记录，用来以后改进提醒，不改任何设置。记下后用 query_alerts 查一下当时为什么没提醒，如实告诉他；他自己的一条规则能盯住的，再用 set_watch_rule 提议一条。",
     "record_view": "记下用户对某家公司的看法（他自己的话，一家一条；新的覆盖旧的，旧的留在历史里；不是证据，也不授权任何操作）。记下后在回答里告诉他「我记下了：……」",
     "drop_view": "撤回用户对某家公司已记下的看法（留在历史里，标为已撤回）",
+    "record_thesis": ("记下用户对某家公司的看法，连同它所依靠的几条依据（他的理由拆成一条条：能用公司已算好的数字查的，写成数字类，之后由代码按新财报逐条核对；"
+                      "其余写成文字类，之后由你读财报判断）。他一次说出看法和理由时用它，只有看法没有理由用 record_view。一张卡，他确认一次；"
+                      "「代码会怎么查」那几行由系统写，不用你写。取代他旧的看法时，旧依据不会自动沿用：你从系统最新掌握里的旧依据中挑出新看法下仍然成立的几条，"
+                      "在列表里重写并填 carry_from（旧依据的编号），其余旧依据停止追踪。指标目录和写法先只带 operation 查。记下后，把结果里 lines 的几行逐行告诉他，再说怎么撤回。"),
+    "update_assumptions": "改、加或撤用户当前这条看法下的依据（按系统最新掌握里依据前的编号；先只带 operation 查有哪几条）。看法本身不动。",
     "record_trade": "在持仓账本里记一笔买入或卖出（只是记账，不是下单）",
     "set_available_funds": "设置可用资金",
     "set_position_plan": "保存某只持仓的计划（加仓、止损、目标价或文字）",
@@ -131,7 +137,7 @@ COST_NOTES = {
     "start_historical_replay": "会调用付费模型做一次历史回放。",
     "fetch_sec": _SEC_DOWNLOAD,
     "refresh_sec": _SEC_DOWNLOAD,
-    "scan_official": "会扫描 SEC 官方目录，可能触发已有的自动研究任务。",
+    "scan_official": "会扫描 SEC 官方目录；只有开着预测自动修订（默认关）时，才可能触发已有的自动研究任务。",
     "initialize_prices": "会从行情源拉取历史日线并写入库。",
     "import": _IMPORT,
     "import_sources": _IMPORT,
@@ -155,6 +161,25 @@ def cost_note(name: str, args: dict) -> str:
 
 
 _HEADINGS = (("直接生效（可撤销）", TIER1), ("需要用户点确认卡", TIER2), ("需要用户点确认卡，并且花钱或不可撤销", TIER3))
+# The operations written out in full in the description (one line with its summary, and for tier 1 its arguments); every other one is
+# only a name under its tier's heading, and a call with just its ``operation`` returns the summary and argument format (``describe``).
+# 11-29 (step 1 of "tools: load when used"): of the 49 operations 5 were used in 14 days (fetch_sec 18, record_trade 5, remember 2,
+# set_available_funds 2 in the new kernel's audit, plus initialize_prices before it).  Kept in full: those five, and the ones the system
+# prompt or another tool's text sends the model to (remember, follow_up, report_missed, record_trade), plus the tier-1 ones whose
+# argument guess is costly (a wrong guess after a read goes onto a card, which WeChat cannot press): forget, cancel_follow_up,
+# record_view, rate_answer, rate_alert.  Review fix: the operations the system prompt or another tool's text names or routes to stay
+# in full too (the research queue the prompt's memory line names; scan_official, the official directory fetch; set_watch_preset,
+# whose summary says it is not his own rules (set_watch_rule's choice guidance is ``_CHOICES``: its metric list stays behind a lookup); save_material_evidence and ingest_web_source, which say
+# which one a pasted text or a web page goes to; create_routine, which says it can watch filings and prices): the choice guidance in a
+# summary is only worth anything where the model sees it before the call, not after a lookup.  12-06 (merged with thesis tracking):
+# record_thesis and update_assumptions in full as well, for the same reason: a view with its assumptions or a bare view is a choice
+# against record_view, made before the call.
+COMMON = ("remember", "forget", "add_to_research_queue", "remove_from_research_queue", "follow_up", "cancel_follow_up", "record_view",
+          "record_thesis", "update_assumptions",
+          "rate_answer", "rate_alert", "report_missed", "fetch_sec", "scan_official", "initialize_prices", "record_trade", "set_available_funds",
+          "create_routine", "set_watch_preset", "save_material_evidence", "ingest_web_source")
+_REST_NOTES = {1: "同样直接生效；第一次用先只带 operation 看参数格式，再提出", 2: "同样放进确认卡；不确定参数先只带 operation 看格式",
+               3: "不确定参数先只带 operation 看格式"}
 _INTRO = ("所有会改数据的操作都从这里做。只带 operation 调用会返回它的参数格式；带上 arguments 才是真的提出操作。"
           "哪些当场执行、哪些放进确认卡，由他选的权限档位决定，结果里会写明：status 是 done 就是已经做了，awaiting_confirmation 就是等他点卡。"
           "他在对话里说「不用确认、直接做」不改变这一点：要放进确认卡的照样出卡，等他确认。想少出卡，得他自己在设置里把权限改成「完全放行」"
@@ -194,7 +219,18 @@ def _schema(name: str) -> dict:
     return definitions()[name].args_schema.model_json_schema()
 
 
-_DIRECTORY = "\n\n".join(f"{heading}：\n" + "\n".join(_line(name, names is TIER1) for name in names) for heading, names in _HEADINGS)
+def _section(heading: str, names: tuple, tier: int) -> str:
+    full = [name for name in names if name in COMMON]
+    rest = [name for name in names if name not in COMMON]
+    lines = [_line(name, names is TIER1) for name in full]
+    if rest:
+        lines.append(("另有（" + _REST_NOTES[tier] + "）：" if full else f"（{_REST_NOTES[tier]}）：") + "、".join(rest))
+    return f"{heading}：\n" + "\n".join(lines)
+
+
+_CHOICES = ("选哪个：要读内容才能判断的条件（新闻、政策、「出利空」）不是盯防规则（set_watch_rule 只收涨跌、价格、成交量、持仓占比这类指标），"
+            "用 remember 记成长期指令；改系统默认规则用 set_watch_preset，用户自己设的规则用 set_watch_rule。")
+_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
 
 ACT_SCHEMA: dict = {
     "type": "function",
@@ -226,6 +262,8 @@ class Prepared:
     display: dict
     tier: int
     options: list | None = None     # a forecast revision: the materials the user ticks on the card (the card is minted with them)
+    notice: str | None = None       # what the card warns him about, told to the model too (Telegram and WeChat show the answer, not the card's text)
+    lines: list | None = None       # a thesis card: the lines the card shows, which the model must also show him (a bridge renders only the answer)
 
 
 _HINTS = {"unknown_operation": "没有这个操作。请从 act 工具描述里的目录中选一个 operation 名称重新调用。",
@@ -236,6 +274,9 @@ DELETE_ALONE = "删除不能撤销，要单独一张卡片：先把这一轮已�
 REVISION_NOTE = "已放进材料勾选卡。回答结束时卡片会交给用户，由用户勾选要用的材料；材料你不能选，也不要说已经修订了。现在用一两句话请用户在卡片上勾选材料。"
 SAVE_TITLE = "保存网页"
 SYMBOL_QUESTION = "存到哪只股票的资料库？"
+# FINBOT_PH3_WEB_SAVE_ENTITY_NOTE: a page that never spells the company's name is his to judge, not the code's to refuse after he pressed.
+ENTITY_NOTICE = "注意：这个网页的标题和正文里没有出现「{names}」，可能不是这家公司的资料，也可能只是换了叫法（中文名、简称、「那家 iPhone 制造商」）。确认是这家公司的再存。"
+ENTITY_NOTICE_MODEL = "卡片上已提示：这个网页没有写出「{names}」。在回答里把这一点告诉他，请他确认是不是这家公司的资料。"
 SYMBOL_HINT = "用 ask 问用户存到哪只股票（给出 candidates 作选项，并加一项「只存知识库」），再带上 symbol 重新调用；用户选只存知识库时传 knowledge_only=true。"
 DESTINATION_TAIL = "。也可抓取最新 SEC 官方文件。"
 
@@ -467,25 +508,184 @@ def _view_failure(code: str) -> dict:
     return _failure(code, reason=VIEW_HINTS[code], hint=VIEW_HINTS[code])
 
 
+def _own_quote(run, raw) -> tuple[str | None, str | None]:
+    """The quote of a view as the card keeps it, or the failure code: it must be at least ``QUOTE_MIN_CHARS`` long and a piece of HIS words of this
+    turn (a page or a tool result cannot be put in his mouth).  One rule for ``record_view`` and ``record_thesis``."""
+    words = _turn_words(run)
+    if len("".join(str(raw).split())) < owner_views.QUOTE_MIN_CHARS:
+        return None, "view_quote_too_short"
+    if not profile.quote_in_message(raw, words):
+        return None, "view_quote_not_owners"
+    return _quote(raw, words), None
+
+
+async def _where_said(run, operation: dict) -> None:
+    """Freeze where he said it: his message, the conversation and the turn."""
+    context = run.context
+    operation["source_message_id"] = await asyncio.to_thread(profile.user_message_id, context.conversation_id, getattr(run, "turn_id", ""))
+    operation["conversation_id"], operation["turn_id"] = str(context.conversation_id or ""), getattr(run, "turn_id", "")
+
+
 async def _record_view(run, args: dict, operation: dict) -> dict:
     symbol = owner_views.resolve_symbol(args["symbol"])
     if not symbol:
         return _view_failure("company_not_recognized")
-    words = _turn_words(run)
-    if len("".join(str(args["quote"]).split())) < owner_views.QUOTE_MIN_CHARS:
-        return _view_failure("view_quote_too_short")
-    if not profile.quote_in_message(args["quote"], words):
-        return _view_failure("view_quote_not_owners")
-    quote = _quote(args["quote"], words)
+    quote, failure = _own_quote(run, args["quote"])
+    if failure:
+        return _view_failure(failure)
     operation["arguments"].update(symbol=symbol, quote=quote)
     context = run.context
-    operation["source_message_id"] = await asyncio.to_thread(profile.user_message_id, context.conversation_id, getattr(run, "turn_id", ""))
-    operation["conversation_id"], operation["turn_id"] = str(context.conversation_id or ""), getattr(run, "turn_id", "")
+    await _where_said(run, operation)
     old = (await asyncio.to_thread(owner_views.current, context.owner_hash, [symbol])).get(symbol)
     name = owner_views.display_name(symbol)
     alternative = (f"这是你自己的看法，不是证据，也不授权任何操作。取代你之前的看法「{old['text']}」（旧的留在历史里）。" if old else
                    "这是你自己的看法，不是证据，也不授权任何操作。") + f"可以撤回：说「撤回我对 {name} 的看法」，或在公司页删除。"
     return {"title": f"记下你对 {name}（{symbol}）的看法", "targets": [{"symbol": symbol, "title": args["text"], "quote": quote}], "alternative": alternative}
+
+
+THESIS_OPERATIONS = ("record_thesis", "update_assumptions")
+WRITE_FIRST = "（系统最新掌握里依据前的数字就是编号；只带 operation 调用本操作也会列出）"
+
+
+def _thesis_lookup(owner: str) -> dict:
+    """What the model needs to write a thesis call: the catalog with how each threshold is written, what code cannot check, and his current
+    views that have assumptions, each assumption with the number a later call points at."""
+    from .. import thesis_metrics
+    catalog = [{"key": key, "label": label, "threshold": thesis_metrics.UNIT_HINTS[unit]} for key, (unit, label) in thesis_metrics.METRICS.items()]
+    views = []
+    for view in owner_views.all_current(owner):
+        items = owner_thesis.for_view(owner, view["id"])
+        if items:
+            views.append({"symbol": view["symbol"], "view": view["text"],
+                          "assumptions": [{"number": n, "text": row["text"], "how_checked": thesis_text.check_text(row)} for n, row in enumerate(items, 1)]})
+    return {"metric_catalog": catalog, "code_cannot_check": thesis_metrics.NOT_CHECKABLE, "current_assumptions": views}
+
+
+def _thesis_failure(code: str, where: str = "", extra: str = "") -> dict:
+    reason = thesis_text.hint(code, where) + extra
+    return _failure(code, reason=reason, hint=reason)
+
+
+def _numbers_hint(active: list[dict]) -> str:
+    """The numbers of the current assumptions, to put in a hint after a wrong number: the model fixes its own call."""
+    return "当前有：" + "；".join(f"第 {n} 条「{row['text']}」" for n, row in enumerate(active, 1)) if active else "他这家公司当前没有任何依据。"
+
+
+def _watch_state(owner: str, symbol: str) -> bool:
+    """Whether the company is held or in the research queue (what the sentinel polls for filings).  A read that fails counts as not watched:
+    the add that follows is harmless when it already is."""
+    from ..archive_subjects import _owner_symbols
+    from ..database import SessionLocal
+    try:
+        with SessionLocal() as db:
+            held, queued = _owner_symbols(db, owner)
+        return symbol in held or symbol in queued
+    except Exception:
+        logger.exception("thesis: held and queued companies unreadable")
+        return False
+
+
+async def _record_thesis(run, args: dict, operation: dict) -> dict:
+    """The card of a view with its assumptions.  Everything that can be refused is refused here, before a card exists, with a hint the model can
+    act on; the code-written line of each numeric assumption is built from the validated fields (ruling 2)."""
+    symbol = owner_views.resolve_symbol(args["symbol"])
+    if not symbol:
+        return _view_failure("company_not_recognized")
+    quote, failure = _own_quote(run, args["quote"])
+    if failure:
+        return _view_failure(failure)
+    cleaned = []
+    for index, spec in enumerate(args["assumptions"], 1):
+        try:
+            cleaned.append(owner_thesis.validate(spec))
+        except owner_thesis.ThesisError as code:
+            return _thesis_failure(str(code), f"第 {index} 条依据：")
+    owner = run.context.owner_hash
+    old = (await asyncio.to_thread(owner_views.current, owner, [symbol])).get(symbol)
+    active = await asyncio.to_thread(owner_thesis.active_for_symbol, owner, symbol) if old else []
+    unchanged = bool(old) and " ".join(old["text"].split()).casefold() == " ".join(args["text"].split()).casefold()
+    carry: dict[str, str] = {}
+    for index, spec in enumerate(args["assumptions"]):
+        number = spec.get("carry_from")
+        if number is None:
+            continue
+        if unchanged:
+            return _thesis_failure("carry_from_unchanged")
+        if not 1 <= number <= len(active) or active[number - 1]["id"] in carry.values():
+            return _thesis_failure("carry_over_invalid", f"第 {index + 1} 条依据：", _numbers_hint(active))
+        carry[str(index)] = active[number - 1]["id"]
+    if unchanged and len(active) + len(cleaned) > owner_thesis.MAX_ACTIVE:
+        return _thesis_failure("too_many_assumptions", extra=_numbers_hint(active))
+    watched = await asyncio.to_thread(_watch_state, owner, symbol)
+    queue = None if watched else "skipped" if args.get("skip_research_queue") else "add"
+    operation["arguments"].update(symbol=symbol, quote=quote)
+    operation["thesis"] = {"carry": carry, "queue": queue}
+    await _where_said(run, operation)
+    name = owner_views.display_name(symbol)
+    base = len(active) if unchanged else 0
+    lines = [thesis_text.assumption_line(base + index, item) + (f"（沿用原第 {args['assumptions'][index - 1]['carry_from']} 条）" if str(index - 1) in carry else "")
+             for index, item in enumerate(cleaned, 1)]
+    carried = [row for row in active if row["id"] in carry.values()]
+    stopped = [row for row in active if row["id"] not in carry.values()] if not unchanged else []
+    queue_line = thesis_text.queue_line("added" if queue == "add" else queue)
+    if unchanged:
+        replaced = ["你的看法和现在记着的一样，这几条依据加到它上面。"]
+    elif old:
+        replaced = [f"取代你之前的看法「{old['text']}」（旧的留在历史里）。", thesis_text.carried_line(carried, 12), thesis_text.stopped_line(stopped, 12)]
+    else:
+        replaced = []
+    notes = [queue_line, *replaced, "这是你自己的看法，不是证据，也不授权任何操作。", thesis_text.CARD_RULE, thesis_text.UNDO.replace("{company}", name)]
+    display = {"title": f"记下你对 {name}（{symbol}）的看法，并盯 {len(cleaned)} 条依据",
+               "targets": [{"symbol": symbol, "title": f"看法：{args['text']}", "quote": quote}, *({"symbol": symbol, "title": line} for line in lines)],
+               "alternative": " ".join(note for note in notes if note)}
+    return {**display, "_lines": [*lines, *(note for note in (*replaced, queue_line) if note)]}
+
+
+async def _update_assumptions(run, args: dict, operation: dict) -> dict:
+    """The card of a change to the assumptions of his current view: numbers become frozen ids here, so the press changes exactly the rows the
+    card names whatever happens to the numbers in between."""
+    symbol = owner_views.resolve_symbol(args["symbol"])
+    if not symbol:
+        return _view_failure("company_not_recognized")
+    owner = run.context.owner_hash
+    active = await asyncio.to_thread(owner_thesis.active_for_symbol, owner, symbol)
+    if not (await asyncio.to_thread(owner_views.current, owner, [symbol])).get(symbol):
+        return _thesis_failure("no_active_view")
+    ids, lines, seen, adds, withdraws = [], [], set(), 0, 0
+    for index, change in enumerate(args["changes"], 1):
+        where, op, number = f"第 {index} 项改动：", change["op"], change.get("number")
+        old = None
+        if op == "add":
+            if number is not None:
+                return _thesis_failure("change_needs_number", where)
+        else:
+            if number is None:
+                return _thesis_failure("change_needs_number", where)
+            if not 1 <= number <= len(active) or number in seen:
+                return _thesis_failure("assumption_not_found", where, _numbers_hint(active))
+            seen.add(number)
+            old = active[number - 1]
+        item = None
+        if op != "withdraw":
+            if not change.get("assumption"):
+                return _thesis_failure("change_needs_assumption", where)
+            try:
+                item = owner_thesis.validate(change["assumption"])
+            except owner_thesis.ThesisError as code:
+                return _thesis_failure(str(code), where)
+        ids.append(old["id"] if old else None)
+        adds, withdraws = adds + (op == "add"), withdraws + (op == "withdraw")
+        lines.append(f"不再追踪第 {number} 条：「{old['text']}」" if op == "withdraw" else
+                     f"新增：{thesis_text.assumption_line(None, item)}" if op == "add" else
+                     f"改第 {number} 条：「{old['text']}」→ {thesis_text.assumption_line(None, item)}")
+    if len(active) + adds - withdraws > owner_thesis.MAX_ACTIVE:
+        return _thesis_failure("too_many_assumptions", extra=_numbers_hint(active))
+    operation["arguments"]["symbol"] = symbol
+    operation["thesis"] = {"ids": ids}
+    name = owner_views.display_name(symbol)
+    display = {"title": f"改你对 {name}（{symbol}）的看法下的依据", "targets": [{"symbol": symbol, "title": line} for line in lines],
+               "alternative": f"只改依据，不改你的看法本身。{thesis_text.CARD_RULE}{thesis_text.UPDATE_UNDO}"}
+    return {**display, "_lines": lines}
 
 
 async def _drop_view(run, args: dict, operation: dict) -> dict:
@@ -722,6 +922,11 @@ async def _ingest(run, args: dict, operation: dict, display: dict) -> dict | Non
         return _failure(code if re.fullmatch(r"[a-z_]+", code) else "web_snapshot_unavailable")
     operation["entity_aliases"] = []
     operation["published_at"] = page.get("published_at")
+    from ..agent_workflow.evidence import names_entity
+    if flag("FINBOT_PH3_WEB_SAVE_ENTITY_NOTE", True) and (args.get("company") or args.get("symbol")) \
+            and not names_entity(operation["snapshot"], args.get("company"), args.get("symbol")):
+        names = "」或「".join(dict.fromkeys(x for x in (args.get("company"), args.get("symbol")) if x))
+        display["_notice"] = names
     published = web_sources.timestamp(page.get("published_at"))
     destination = ("只存知识库检索，不进资料库" if args.get("knowledge_only") else f'存入 资料库 · {args["symbol"]} ＋ 知识库检索') + DESTINATION_TAIL
     # The page chooses neither the card's headline nor more than one short line of it.
@@ -818,6 +1023,7 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
         return await _revision(run, args)
     operation = {"name": name, "arguments": copy.deepcopy(args)}
     title = texts.WRITE_TITLES.get(name, name)
+    thesis_lines = None
 
     if name == "remember":
         display = await _remember(run, args, operation)
@@ -831,6 +1037,11 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
         display = await (_record_view if name == "record_view" else _drop_view)(run, args, operation)
         if "error_code" in display:
             return display
+    elif name in THESIS_OPERATIONS:
+        display = await (_record_thesis if name == "record_thesis" else _update_assumptions)(run, args, operation)
+        if "error_code" in display:
+            return display
+        thesis_lines = display.pop("_lines")
     elif name == "rate_alert":
         display = await _rate_alert(run, args, operation)
         if "error_code" in display:
@@ -918,7 +1129,7 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
             try:
                 await asyncio.to_thread(_usable_model, args["catalog_model"])
             except model_catalog.CatalogError as failure:
-                return _failure(str(failure), hint="用 list_models 看有哪些模型可用，换一个名字重新提出。")
+                return _failure(str(failure), hint="用 list_models（通过 more_tools 调用）看有哪些模型可用，换一个名字重新提出。")
         elif name in {"fetch_sec", "refresh_sec"}:
             try:
                 operation = await asyncio.to_thread(sec_sources.prepare_filing, name, args, financial_only=False)
@@ -933,7 +1144,11 @@ async def prepare(run, name: str, arguments) -> Prepared | dict:
     tier = tier_of(name)
     if name in COST_NOTES:      # tier 3, and fetching public material (tier 1 since 11-28): its card still says what it does
         display["alternative"] = "\n".join(filter(None, [display.get("alternative"), f"代价：{await asyncio.to_thread(cost_note, name, args)}"]))
-    return Prepared(operation=operation, display=display, tier=tier)
+    names = display.pop("_notice", None)
+    if names:
+        display["alternative"] = "\n".join(filter(None, [ENTITY_NOTICE.format(names=names), display.get("alternative")]))
+    return Prepared(operation=operation, display=display, tier=tier, notice=ENTITY_NOTICE_MODEL.format(names=names) if names else None,
+                    lines=thesis_lines)
 
 
 MAX_PROPOSALS = 8
@@ -944,6 +1159,8 @@ UNDO = {
     "remove_from_research_queue": "说「加回研究队列」即可恢复，材料和历史都还在。",
     "record_view": "要撤回，说『撤回我对 {company} 的看法』。",
     "drop_view": "它仍在这家公司的历史里（标为已撤回）；想恢复就把看法再说一遍。",
+    "record_thesis": thesis_text.UNDO,
+    "update_assumptions": thesis_text.UPDATE_UNDO,
     "rate_alert": "说错了就说『那条改成有用／没用』。",
     "rate_answer": "说错了就说『那条改成好的／不好』；网页上那条回答下的按钮也能改。",
     "report_missed": "这只是一条漏报记录，用来改进提醒，不会改变任何设置。",
@@ -1088,6 +1305,13 @@ async def _run_at_once_now(run, prepared: Prepared) -> tuple[dict, str]:
         undo = NOTICED_NOTE if operation["arguments"].get("kind") != "recent" or operation.get("held") else (
             RECENT_AS_SAID_NOTE if operation.get("his_words") else RECENT_NOTE)
     recorded = {"recorded": operation["arguments"]["text"]} if operation["name"] == "record_view" else {}
+    if operation["name"] in THESIS_OPERATIONS:
+        # The lines code wrote (each assumption and how it is checked, what carried on, the research queue) go to the model AND, by code, after
+        # its answer: in the full mode there is no card to show them, and a bridge shows only the answer (rulings 2 and 4).
+        row = next(iter(texts.execution_rows(value)), {})
+        lines = [str(line) for line in row.get("lines") or []]
+        recorded = {"recorded": row.get("recorded"), "lines": lines, "note": THESIS_DONE_NOTE}
+        _append_to_answer(run, "\n".join([*lines, undo]))
     if operation["name"] == "rate_alert":      # the line the tool wrote names the message it matched
         row = next(iter(texts.execution_rows(value)), {})
         recorded = {k: row[k] for k in ("recorded", "target", "target_id", "note") if row.get(k) is not None}      # note: the ack did not go through
@@ -1098,6 +1322,23 @@ async def _run_at_once_now(run, prepared: Prepared) -> tuple[dict, str]:
         row = next(iter(texts.execution_rows(value)), {})
         recorded = {k: row[k] for k in ("recorded", "message_id") if row.get(k) is not None}
     return {"ok": True, "data": [{**facts, **recorded, "status": "done", "title": title, "undo": undo}]}, "done"
+
+
+THESIS_DONE_NOTE = "lines 里的几行已经由系统原样附在你的回答末尾（含怎么撤回）：你只用一两句话说明记下了什么，不要再逐条抄一遍。"
+THESIS_CARD_NOTE = ("已放进确认卡。卡片上的几行在 lines 里：回答里把它们逐行原样列给他（他在 Telegram 或微信里看不到卡片内容），再请他核对、点确认；"
+                    "「代码会怎么查」那几行不要改写。不要说已经记下了。")
+
+
+def _append_to_answer(run, text: str) -> None:
+    """Text code puts after the model's answer (the loop's ``_finish`` appends it): what the owner must read whatever the model writes."""
+    lines = getattr(run, "appendix", None)
+    if lines is None:
+        lines = []
+        try:
+            run.appendix = lines
+        except AttributeError:
+            return
+    lines.append(text)
 
 
 def _collect(run, prepared: Prepared) -> tuple[dict, str]:
@@ -1116,7 +1357,11 @@ def _collect(run, prepared: Prepared) -> tuple[dict, str]:
         run.proposals.append(prepared)
     if prepared.options is not None:
         return _awaiting(prepared), "proposed"
-    return {"ok": True, "data": [{"status": "awaiting_confirmation", "title": prepared.display["title"], "note": AWAITING_NOTE}]}, "proposed"
+    notice = {"notice": prepared.notice} if prepared.notice else {}
+    if prepared.lines:
+        return {"ok": True, "data": [{"status": "awaiting_confirmation", "title": prepared.display["title"], "lines": prepared.lines, "note": THESIS_CARD_NOTE,
+                                      **notice}]}, "proposed"
+    return {"ok": True, "data": [{"status": "awaiting_confirmation", "title": prepared.display["title"], "note": AWAITING_NOTE, **notice}]}, "proposed"
 
 
 async def handle(run, args: dict) -> dict:
@@ -1177,6 +1422,8 @@ async def _handle(run, name, args: dict) -> tuple[dict, str]:
             info.update(await asyncio.to_thread(directory_ops.lookup, context.owner_hash, name))
             if name == "manage_skill":        # an imported skill's name and description are text from outside
                 run.read_results = getattr(run, "read_results", 0) + 1
+        if name in THESIS_OPERATIONS:         # his own views and assumptions with their numbers, and the metric catalog (nothing from outside)
+            info.update(await asyncio.to_thread(_thesis_lookup, context.owner_hash))
         if name == "ingest_web_source":       # a later turn does not show the model the URLs an earlier search returned
             info["pages"] = _savable_pages(run)
             if info["pages"]:                 # page titles are text from outside: from here on nothing in this turn runs at once

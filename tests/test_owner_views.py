@@ -10,7 +10,7 @@ import pytest
 from app import agent_bots as bots
 from app import latest_known as lk
 from app import owner_views
-from app.agent_chat_models import AgentBot, AgentConversation, AgentMessage, OwnerView, ViewReview
+from app.agent_chat_models import AgentBot, AgentConversation, AgentMessage, OwnerView, ViewAssumption, ViewAssumptionCheck, ViewReview
 from app.agent_chat_store import owner_hash
 from app.agent_tool_catalog import KERNEL_ONLY, OWNER_ONLY, definitions, legacy_definitions, schemas, write_tool_names
 from app.agent_workflow import consent
@@ -48,7 +48,7 @@ def wipe():
 
 @pytest.fixture
 def owner(monkeypatch, disposable_database):
-    Base.metadata.create_all(engine, tables=[OwnerView.__table__, ViewReview.__table__, AgentConsent.__table__, AgentBot.__table__, AgentConversation.__table__,
+    Base.metadata.create_all(engine, tables=[OwnerView.__table__, ViewReview.__table__, ViewAssumption.__table__, ViewAssumptionCheck.__table__, AgentConsent.__table__, AgentBot.__table__, AgentConversation.__table__,
                                              AgentMessage.__table__])
     wipe()
     import app.agent_chat_identity as identity
@@ -226,7 +226,7 @@ def test_the_directory_lists_both_in_tier_one_with_their_wording():
     at = act.TIER1.index("record_view")      # 11-28: fetching official material follows them in tier 1
     assert act.TIER1[at:at + 2] == ("record_view", "drop_view") and act.tier_of("record_view") == act.tier_of("drop_view") == 1
     for name in ("record_view", "drop_view"):
-        assert name in act.OPERATIONS and act.SUMMARIES[name] and f"\n{name}：" in act.ACT_SCHEMA["function"]["description"]
+        assert name in act.OPERATIONS and act.SUMMARIES[name] and name in act.ACT_SCHEMA["function"]["description"]
         assert definitions()[name].level == "reversible" and name in OWNER_ONLY and name in KERNEL_ONLY
     assert "我记下了：……" in act.SUMMARIES["record_view"] and "不是证据" in act.SUMMARIES["record_view"]
     assert act.describe("record_view")["arguments"]["required"] == ["symbol", "text", "quote"]

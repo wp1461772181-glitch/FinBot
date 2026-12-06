@@ -216,3 +216,36 @@ def test_a_confirmed_revision_rejection_keeps_its_specific_code_through_consent(
     assert outcome['error_code'] == 'revision_source_symbol_mismatch'
     assert '不属于这个预测版本的股票' in outcome['reason']
     assert 'write_service_failed' not in str(outcome)
+
+def _unnamed_page_operation():
+    url = 'https://example.org/unnamed/' + uuid.uuid4().hex
+    page = {'url': url, 'title': '搜索巨头的母公司发行债券', 'excerpt': '这家搜索巨头发行债券，市场关注其 AI 支出。',
+            'published_at': '2026-10-14T04:07:04+00:00', 'fetched_at': datetime.now(UTC).isoformat(),
+            'body_provenance': 'public_page_fetch'}
+    from app.agent_workflow.web_sources import freeze_snapshot
+    return {'name': 'ingest_web_source', 'arguments': {'url': url, 'symbol': 'GOOGL', 'company': 'Alphabet Inc.'},
+            'snapshot': freeze_snapshot(page), 'entity_aliases': []}
+
+
+def test_a_confirmed_page_that_never_spells_the_company_is_saved(monkeypatch, disposable_database):
+    """FINBOT_PH3_WEB_SAVE_ENTITY_NOTE (12-05): the card told him the page does not name Alphabet; his press is not overruled."""
+    Base.metadata.create_all(engine, tables=[AgentWebSource.__table__, KnowledgeDocument.__table__,
+                                             UploadedEvidence.__table__, KnowledgeUploadOwner.__table__])
+    monkeypatch.setattr(tools, 'owner_credential_matches', lambda credential: credential == 'owner')
+    outcome = tools.execute_costly(_unnamed_page_operation(), 'request.0', _runtime())
+    assert outcome['ok'] is True and outcome['status'] == 'created'
+
+
+def test_with_the_switch_off_a_page_that_never_spells_the_company_is_refused(monkeypatch, disposable_database):
+    monkeypatch.setenv('FINBOT_PH3_WEB_SAVE_ENTITY_NOTE', 'off')
+    monkeypatch.setattr(tools, 'owner_credential_matches', lambda credential: credential == 'owner')
+    with pytest.raises(ValueError, match='requested_entity_missing'):
+        tools.execute_costly(_unnamed_page_operation(), 'request.0', _runtime())
+
+
+def test_a_confirmed_page_with_a_broken_body_is_still_refused(monkeypatch, disposable_database):
+    monkeypatch.setattr(tools, 'owner_credential_matches', lambda credential: credential == 'owner')
+    operation = _unnamed_page_operation()
+    operation['snapshot'] = {**operation['snapshot'], 'content_hash': 'x' * 64}
+    with pytest.raises(ValueError):
+        tools.execute_costly(operation, 'request.0', _runtime())

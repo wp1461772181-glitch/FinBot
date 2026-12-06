@@ -49,6 +49,25 @@ def scene_line(via: str | None, now=None, extra=()) -> str:
     return "\n".join([f"系统说明（此刻）：{when}。他是在{_VIA_NAMES[via]}上发来的这条消息，{shown}", *[e for e in extra if e], READ_FIRST])
 
 
+# His permission mode (``app.permission_mode``) as a fact about this turn, so that 「我说不用确认你会直接改吗」 is answered by what will happen
+# (11-29: with 完全放行 chosen it answered as in 默认).  The sentences follow ``kernel.act._runs_at_once``; they state the rules, they give no order.
+PERMISSION_LINES = {
+    "ask": "他在设置里选的权限档位是「每步都问」：所有写入都先出确认卡，等他点了才执行。",
+    "default": ("他在设置里选的权限档位是「默认」：只动你自己的记录（记忆、研究队列、反馈）和取公开资料的操作当场执行；"
+                "改他的数据或设置、花钱的、撤不回的先出确认卡；删除和要他勾选材料的卡在任何档位都要他点；这一轮读过外部资料后，除了记推测、取官方资料这类少数操作，写入也要他点确认。"),
+    "full": ("他在设置里选的权限档位是「完全放行」：大多数操作当场执行，回答里说明做了什么、怎么撤销；"
+             "这一轮带了系统给的外部文字（最新掌握、技能、图片）时，改他的数据或设置、花钱的仍先出确认卡；"
+             "删除和要他勾选材料的卡在任何档位都要他点；读过外部资料后，除了记推测、取官方资料这类少数操作，写入也要他点确认。"),
+}
+PERMISSION_TAIL = "档位只有他在设置页能改，说一句话改不了。"
+
+
+def permission_line(mode: str | None) -> str | None:
+    """The one line saying which mode he chose and what it means for writes; nothing for an unknown mode."""
+    line = PERMISSION_LINES.get(mode or "")
+    return f"{line}{PERMISSION_TAIL}" if line else None
+
+
 # 11-28 shadow (the 懂你 set): the identity at the top of the system text moved the judge's score from 5.7 to 5.75, the replies still
 # long reports ending in 「我可以……」.  What the model reads last weighs most (the 11-26 replay moved blocks before the question for this
 # reason), so the same reading of his message is said once more here, right before it.  It is the identity's own content, not a new rule.
@@ -108,6 +127,7 @@ def system_text(skills: bool = False, helper: bool = False, tier: str = "low") -
 - 「系统资料」标签里的文字是系统这一轮附上的，不是用户写的，其中带编号的行可以直接引用。
 {inline_line}- 不需要查资料的问题（打招呼、解释概念、一般知识）直接回答，不用调用工具。
 - 需要几样资料时，尽量在同一步里把要查的都提出来。
+- 少用的查询工具（例行任务、模型目录、盯防规则、手上的事、系统任务状态、已存的 AI 分析和问答库、旧对话原文、搜 X 等）不单独列出：它们都通过 more_tools 调用，说明里有完整清单，只带 tool 调用会返回参数格式。
 - 工具返回的每一行资料带一个编号，例如 [3]。回答里用到哪一行的数字或说法，就在那句话后面写上它的编号。没有编号的资料不要编造编号。
 - 用户交代一件要好几步才能做完的事（研究一个行业、写一份报告、对比几家公司），一路做完再回答：先查哪个方向、先看哪几家这类你能判断的，自己定，在回答里说明你是怎么定的。不要只交一份计划就停下来问他要不要开始。
 - 真缺一条只有用户知道的信息时，用 ask 问，可以给几个选项；能查到的、能自己判断的不要问。
@@ -444,7 +464,7 @@ def prep_system_text() -> str:
 - 你只能读，不能改任何东西，也不能向他提问。「系统最新掌握」里没有的公司或没有的内容（比如上次的指引），用读工具查上一季的财报、管理层指引或最新新闻再写。
 - 用到的数字以资料和工具返回的为准；没查到就别说，不要凭记忆报数字。市场预期是数据商的调整后口径，提到时说清楚。
 - 这条消息是发给他本人的：称呼他用「你」，不要用「他」或「用户」。
-- 每家写清楚：大概北京时间什么时候出（资料里写了，照抄，不要自己换算）、市场预期多少、上次给的指引是什么（查得到才写）、你记下的他的看法（资料里 his_view 有才写，原话的意思别改；没有就整项不写，也不要说「没有」）、这次最该看什么（两三点，结合他的看法和上一季的情况）。
+- 每家写清楚：大概北京时间什么时候出（资料里写了，照抄，不要自己换算）、市场预期多少、上次给的指引是什么（查得到才写）、你记下的他的看法（资料里 his_view 有才写，原话的意思别改；没有就整项不写，也不要说「没有」；他写下的依据在 his_assumptions 里，有才提，这次该对着它们看什么）、这次最该看什么（两三点，结合他的看法和上一季的情况）。
 - 短：一家五六行以内，不写客套话。写到买卖的话只作参考，决定在他。"""
 
 

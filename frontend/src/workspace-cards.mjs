@@ -13,7 +13,8 @@ export const CARDS = [
   { id: "watchlist", title: "自选列表", size: "s" },
   { id: "portfolio", title: "我的持仓", size: "m" },
 ];
-export const DEFAULT_LAYOUT = ["price", "forecast", "materials", "filings", "routines", "portfolio"].map((card) => ({ card }));
+// Forecasting is frozen (2026-11-29): the 研究预测 card is no longer in the starting layout; it can still be added, and a saved layout keeps it.
+export const DEFAULT_LAYOUT = ["price", "materials", "filings", "routines", "portfolio"].map((card) => ({ card }));
 // The 待你确认 card was folded into 例行任务 (2026-10-28): a saved layout holding it keeps one 例行任务 card in its place.
 const RENAMED = { confirm: "routines" };
 const KNOWN = new Set(CARDS.map((c) => c.id));

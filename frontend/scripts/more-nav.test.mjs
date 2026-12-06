@@ -63,3 +63,14 @@ test("the sidebar is 260px, 56px collapsed, and remembers the choice", () => {
   assert.match(sidebar, /SIDEBAR_BREAKPOINT = 1024/);
   for (const sheet of readdirSync(new URL("../src/styles/", import.meta.url)).filter((name) => name.endsWith(".css"))) assert.doesNotMatch(src(`styles/${sheet}`), /\.app-frame/, sheet);
 });
+
+test("the 「高级」 group is wired in every navigation surface: sidebar, menus and the phone drawer", () => {
+  for (const file of ["app/shell/AppSidebar.tsx", "app/shell/menus.tsx", "app/shell/MoreDrawer.tsx"]) {
+    const text = src(file);
+    assert.match(text, /splitAdvanced\(/, `${file} splits the advanced items`);
+    assert.match(text, /ADVANCED_LABEL/, `${file} labels the group`);
+  }
+  // A manually collapsed group still shows that the current page is inside it, and the drawer's heading is a 44px target.
+  assert.match(src("app/shell/AppSidebar.tsx"), /<SidebarMenuSubButton asChild isActive=\{onAdvanced\}>/);
+  assert.match(src("app/shell/MoreDrawer.tsx"), /<summary className="[^"]*min-h-11/);
+});

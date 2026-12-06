@@ -8,6 +8,8 @@ from __future__ import annotations
 import copy
 import json
 
+from . import lazy
+
 SAY_MAX = 80
 PLAN_MAX_ITEMS = 12
 PLAN_TEXT_MAX = 60
@@ -154,7 +156,7 @@ def step_narration(calls: list[dict], text: str | None) -> tuple[str | None, int
     found = None
     for call in calls:
         function = call.get("function") or {}
-        names.append(function.get("name") or "")
+        names.append(lazy.effective_name(function))
         try:
             arguments = json.loads(function.get("arguments") or "{}")
         except ValueError:

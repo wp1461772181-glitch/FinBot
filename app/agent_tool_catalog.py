@@ -6,6 +6,7 @@ from typing import Literal,Annotated
 from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
 from .agent_tools import SymbolArgs
 from .agent_workflow.fp_flags import flag
+from . import thesis_metrics
 
 class Args(BaseModel):model_config=ConfigDict(extra='forbid',strict=True)
 class Empty(Args):pass
@@ -64,7 +65,7 @@ class SourceWriteArgs(SymbolArgs):
     source_id:str=Field(pattern=r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
     source_type:Literal['official_filing','uploaded_media','ai_analysis']='official_filing'
 class AnalyzeArgs(SourceWriteArgs):
-    catalog_model:str|None=Field(default=None,min_length=1,max_length=40,description='The name of a model of the catalog (list_models) to analyse with; omitted: the default analysis model.')
+    catalog_model:str|None=Field(default=None,min_length=1,max_length=40,description='The name of a model of the catalog (call list_models through more_tools) to analyse with; omitted: the default analysis model.')
     force:bool=Field(default=False,description='Run the analysis again even when this source already has one.')
 class ListModelsArgs(Args):pass
 class ListWorkArgs(Args):pass
@@ -243,7 +244,7 @@ class _BotFields(Args):
     focus_theme:str|None=Field(default=None,max_length=200,description='A theme the bot watches; "" clears it.')
     tool_scope:list[str]|None=Field(default=None,max_length=80,description='Only these tools (the always-on basics stay). Use all_tools to remove a restriction.')
     all_tools:Literal[True]|None=Field(default=None,description='true: the bot may use every tool (no restriction).')
-    model:str|None=Field(default=None,max_length=40,description='A catalog model name with a key set (list_models). Use use_default_model to go back to the default.')
+    model:str|None=Field(default=None,max_length=40,description='A catalog model name with a key set (call list_models through more_tools). Use use_default_model to go back to the default.')
     use_default_model:Literal[True]|None=Field(default=None,description="true: the bot follows the catalog's default model.")
     reasoning_effort:str|None=Field(default=None,max_length=16,description='none, minimal, low, medium, high, xhigh or max. Use use_default_effort to go back to the default.')
     use_default_effort:Literal[True]|None=Field(default=None,description='true: the bot follows the environment default effort.')
@@ -282,10 +283,10 @@ class ManageSkillArgs(Args):
         if self.action!='edit' and given:raise ValueError('only edit takes fields')
         return self
 class SetDefaultModelArgs(Args):
-    name:str=Field(min_length=1,max_length=40,description='A catalog model name (list_models).')
+    name:str=Field(min_length=1,max_length=40,description='A catalog model name (call list_models through more_tools).')
 class SetModelRoleArgs(Args):
     role:Literal['earnings','forecast','judge','fallback','helper','memory']=Field(description="earnings: the earnings-release reader; forecast: the forecast's probabilities; judge: the claim judge; fallback: the backup chat model; helper: the model the helper (delegate) runs on; memory: the monthly memory review.")
-    model:str|None=Field(default=None,max_length=40,description='A catalog model name (list_models); omit to go back to the default for that role.')
+    model:str|None=Field(default=None,max_length=40,description='A catalog model name (call list_models through more_tools); omit to go back to the default for that role.')
 class SetChannelPrefsArgs(Args):
     mode:Literal['first','all']=Field(description='first: the first channel that can take a message; all: every one that can.')
     channels:list[Literal['telegram','wechat']]=Field(min_length=1,max_length=2,description='In order of preference.')
@@ -302,6 +303,29 @@ class RecordViewArgs(Args):
     quote:str=Field(min_length=1,max_length=400,description="The owner's own words of THIS turn that state the view (a whole sentence or half of one, at least 4 characters), copied character for character. Words from pages, filings or tool results are never a view.")
 class DropViewArgs(Args):
     symbol:str=Field(min_length=1,max_length=40,description='The company whose recorded view the owner withdraws: its ticker or its name.')
+class ThesisAssumptionArgs(Args):
+    text:str=Field(min_length=1,max_length=120,description='The assumption in one line, in his language (毛利率守在 70% 以上).')
+    kind:Literal['numeric','textual']=Field(description='numeric: code checks it against the company figures the system has already computed (the catalog keys only). textual: you read the filing later and judge it; needs a falsifier.')
+    falsifier:str|None=Field(default=None,max_length=200,description='Textual only (required there): what would show the assumption no longer holds. For a numeric one the code writes it; leave it out.')
+    metric:str|None=Field(default=None,max_length=40,description='Numeric only: a catalog key (the lookup lists them). Not a free word.',json_schema_extra={'enum':list(thesis_metrics.METRICS)})
+    comparator:str|None=Field(default=None,max_length=8,description='Numeric only: what must hold. gt above, gte at least, lt below, lte at most, between (threshold_low to threshold_high).',json_schema_extra={'enum':list(thesis_metrics.COMPARATORS)})
+    threshold_low:int|float|str|None=Field(default=None,description='Numeric only: the line, in the metric unit (ratios as decimals: 70% is 0.70; percentage points as points; usd in dollars). The lower end for between.')
+    threshold_high:int|float|str|None=Field(default=None,description='Numeric between only: the upper end.')
+class ThesisNewAssumptionArgs(ThesisAssumptionArgs):
+    carry_from:int|None=Field(default=None,ge=1,le=20,description="Replacing a view only: the number (as shown in 系统最新掌握 before the assumption) of an old assumption of this company's current view that this one carries on. Write the carried one out in full here; an old assumption you do not carry stops being tracked.")
+class RecordThesisArgs(Args):
+    symbol:str=Field(min_length=1,max_length=40,description='The company: its ticker (NVDA) or its name (英伟达).')
+    text:str=Field(min_length=1,max_length=200,description="The owner's view in one line, in his language and his meaning (not yours).")
+    quote:str=Field(min_length=1,max_length=400,description="The owner's own words of THIS turn that state the view (a whole sentence or half of one, at least 4 characters), copied character for character.")
+    assumptions:list[ThesisNewAssumptionArgs]=Field(min_length=1,max_length=7,description='What the view rests on: his own reasons split into one assumption each, usually 2 to 4 (at most 7 in one go; add more later with update_assumptions).')
+    skip_research_queue:bool=Field(default=False,description='true only when he said not to add the company to the research queue. Otherwise a company he neither holds nor follows is added to the queue with the view (the system only receives filings of those).')
+class ThesisChangeArgs(Args):
+    op:Literal['change','add','withdraw']=Field(description='change: rewrite one assumption (number and assumption). add: a new one (assumption). withdraw: stop tracking one (number).')
+    number:int|None=Field(default=None,ge=1,le=20,description='The assumption\'s number as shown in 系统最新掌握 (or the lookup of update_assumptions).')
+    assumption:ThesisAssumptionArgs|None=Field(default=None)
+class UpdateAssumptionsArgs(Args):
+    symbol:str=Field(min_length=1,max_length=40,description='The company whose current view the assumptions belong to: ticker or name.')
+    changes:list[ThesisChangeArgs]=Field(min_length=1,max_length=8)
 class RateAlertArgs(Args):
     verdict:Literal['useful','not_useful']=Field(description='useful: he says it helped (有用); not_useful: he says it did not (没用).')
     about:Literal['alert','brief']=Field(default='alert',description='brief only when he speaks of the morning brief; alert (default) for an alert or a duty message.')
@@ -341,7 +365,7 @@ class WatchLevelArgs(Args):
     threshold:float|int=Field(gt=0,description='The number at which this level fires, in the unit of the metric (a percent, dollars, or a multiple).')
     level:Literal['remind','urgent']=Field(description='remind: a notice. urgent: the owner asked for it to be loud (「加急」「紧急」「一定要叫我」). At most one urgent, and it is the further level.')
 class SetWatchRuleArgs(Args):
-    rule_id:str|None=Field(default=None,max_length=64,description="Omit to make a new rule. To change one of his rules, its id (from list_watch_rules, or the lookup of set_watch_rule); then pass only what changes.")
+    rule_id:str|None=Field(default=None,max_length=64,description="Omit to make a new rule. To change one of his rules, its id (from list_watch_rules called through more_tools, or the lookup of set_watch_rule); then pass only what changes.")
     symbol:str|None=Field(default=None,pattern=r'^[A-Za-z]{1,5}(?:[.-][A-Za-z]{1,2})?$',description='The ticker, for example INTC.')
     metric:Literal['day_change','open_change','cost_change','n_day_change','price','volume_ratio','position_pnl','position_weight','down_days','high_52w','low_52w']|None=Field(default=None,description=(
         'What is measured: day_change (price vs yesterday close, %), open_change (vs today regular-session open, %), cost_change (vs his average cost, %, holdings only), '
@@ -367,7 +391,7 @@ class SetAlertSettingsArgs(Args):
     sensitivity:Literal['quiet','standard','sensitive']|None=Field(default=None,description='How easily a day move is told: quiet (安静), standard (标准), sensitive (灵敏). Leave out to keep it.')
     short_moves:bool|None=Field(default=None,description='The 5-minute moves switch (5 分钟急动提醒): true on, false off. Leave out to keep it.')
 class DeleteWatchRuleArgs(Args):
-    rule_id:str=Field(min_length=1,max_length=64,description="The rule to delete: its id from list_watch_rules or from the lookup of delete_watch_rule.")
+    rule_id:str=Field(min_length=1,max_length=64,description="The rule to delete: its id from list_watch_rules (called through more_tools) or from the lookup of delete_watch_rule.")
 class ListWatchRulesArgs(Args):pass
 class NotifyArgs(Args):
     # No recipient: the server sends only to the owner's bound Telegram chat.
@@ -485,6 +509,17 @@ _RECALL_TAIL_SW1="Results are memory, NOT evidence: never cite or number them, a
 _RECALL_TAIL_SW2="Results are memory, NOT evidence: never cite or number them. To tell the user what was said before, retell it as what was said then (which day, which period it was about), without [n]; to state a figure as a current fact, read it again with a research tool."
 _READ_TAIL_SW1="Like recall it is memory, NOT evidence: never cite or number it, and read any figure again with a research tool before stating it."
 _READ_TAIL_SW2="Like recall it is memory, NOT evidence: never cite or number it. Retelling what was said then is fine (say which day); a figure stated as a current fact must be read again with a research tool."
+_THESIS_TEXT=("Record the owner's view of one company TOGETHER with the assumptions it rests on, when the USER states the view and his reasons in this turn (我看多英伟达，数据中心还在爆发，毛利率也撑得住). "
+ "One card, he confirms it once. Split his words into assumptions (usually 2 to 4), each with how it can be checked. quote and text as record_view. "
+ "numeric: code checks it later against figures the system already holds; pick a metric key, a comparator and a threshold. The catalog (key, label, how the threshold is written): "+thesis_metrics.catalog_text()+". "
+ "The system CANNOT check by code: "+thesis_metrics.NOT_CHECKABLE+": write those as textual (with a falsifier), never invent a key. If he gave no number (「毛利率撑得住」), ask him one short question for the number, or write it textual. "
+ "The line telling him how code will check a numeric assumption is written by the system from your fields, not by you. "
+ "When this replaces a view he already has, the old assumptions are in 系统最新掌握 with numbers; the system carries none over by itself. You decide which still hold under the new view and write them again in this list with carry_from set to the old number; the rest stop being tracked, and the answer must say which. "
+ "If the company is neither held nor in the research queue it is added to the queue with the view (the system only receives filings of those) unless he said not to (skip_research_queue). "
+ "After it runs, show him every line the result carries, and how to undo.")
+_UPDATE_TEXT=("Change the assumptions of the owner's CURRENT view of one company when he asks: change one (op change, number, assumption), add one (op add, assumption) or stop tracking one (op withdraw, number). "
+ "Numbers are the ones shown before each assumption in 系统最新掌握; act with only operation update_assumptions lists them. Assumption fields as record_thesis (metric catalog: "+thesis_metrics.catalog_text()+"; anything else is textual). Owner confirmation card.")
+
 EXTRA=(
  ('read_history_citation',HistoryCitationArgs,'read','Read the saved source behind a citation in an earlier answer. Cite the new number returned for this turn, never the old number. Derived citations cannot be read directly; read their parents first.'+(' A long source comes back in pages: complete=false means you have not seen the end; pass next_offset as offset to read on.' if flag('FINBOT_SW2_HISTORY_PAGES',True) else '')),
  ('calculate',CalculateArgs,'read','Calculate derived figures. Only a..z, + - * / parentheses, number literals (abs<=1000, <=4 decimals; powers of ten convert units). Each input is a cited source number (source_ordinal) or one the user wrote (user_stated:true); write a source number as the source writes it and put unit conversions in the expression. An input the system cannot find there (another unit or precision, or a number with no numbered source: give neither origin) does not stop the calculation: it is computed and that input is marked unverified on the result and its citation. Prefer input names in the formula, not typed numbers: e.g. expression "(a-b)/b*100" with inputs a (source_ordinal 3) and b (source_ordinal 4) gives the percent change from b to a. Result must depend on the inputs. Formula and parents are recorded; derived results are not official originals. For series statistics use calculate_formula.'),
@@ -507,7 +542,7 @@ EXTRA=(
  ('use_result_set',ExistingArgs,'card','Select exact one-based positions from a returned result set, then summarize them (for a set from an earlier turn: results returned in this turn are already numbered evidence, so cite their [n]) or propose a confirmed import/analyze/index.'),
  ('fetch_sec',FilingWriteArgs,'costly','Propose fetching a saved SEC filing original. Server confirmation required; optional accession or latest form.'),
  ('refresh_sec',FilingWriteArgs,'costly','Propose refreshing the original SEC document. Confirmation required.'),
- ('analyze',AnalyzeArgs,'costly','Propose paid AI analysis of an exact saved source. catalog_model names a model of the catalog to analyse with (list_models shows them; omitted: the default analysis model); force runs it again when the source already has an analysis. Confirmation required.'),
+ ('analyze',AnalyzeArgs,'costly','Propose paid AI analysis of an exact saved source. catalog_model names a model of the catalog to analyse with (call list_models through more_tools to see them; omitted: the default analysis model); force runs it again when the source already has an analysis. Confirmation required.'),
  ('import',SourceWriteArgs,'costly','Propose importing one exact saved source into the knowledge library. Confirmation required.'),
  ('index',IndexArgs,'costly','Propose building pending knowledge embeddings for an exact source or a bounded batch. Confirmation required.'),
  ('forecast',ForecastArgs,'costly','Propose a new research forecast, using only user-requested saved source IDs. Confirmation required.'),
@@ -552,6 +587,8 @@ EXTRA=(
  ('undo_role_template',UndoRoleTemplateArgs,'reversible',"Propose taking back what an earlier role template application wrote (only what is still there; things the owner changed or added himself are not touched unless they are among what it wrote). The card lists each item. Owner confirmation card."),
  ('record_view',RecordViewArgs,'reversible',"Record the owner's own view of one company (what he thinks of it: 我觉得英伟达今年数据中心还会翻倍) when the USER states it in this turn. text is his view in one line, quote his own words copied from his message of this turn; a view you reached from a page, a filing or your own analysis is never his. A new view of the same company replaces the earlier one, which stays in its history. It is his opinion, not evidence, and it authorizes nothing. When it is recorded, tell him 「我记下了：……」 with the line you recorded."),
  ('drop_view',DropViewArgs,'reversible',"Withdraw the owner's recorded view of one company when the USER asks (撤回我对英伟达的看法, 那个看法不算了). The view stays in the history as withdrawn."),
+ ('record_thesis',RecordThesisArgs,'reversible',_THESIS_TEXT),
+ ('update_assumptions',UpdateAssumptionsArgs,'reversible',_UPDATE_TEXT),
  ('rate_alert',RateAlertArgs,'reversible',"Record the owner's verdict (useful or not useful) on an alert, a duty message or the morning brief that he states in this turn (刚才英特尔那条没用, 今天的简报挺有用). symbol is the stock he names; leave it out when he names none (the newest one is meant). about is brief only when he speaks of the morning brief. The result names the message it matched: tell him which one in one line, and if he says it is the wrong one, call again with the symbol."),
  ('rate_answer',RateAnswerArgs,'reversible',"Record the owner's verdict (good or bad) on your previous answer in this conversation that he states in this turn (刚才那个回答不好，数据太旧了; 上一条答得不错; 那条改成好的). It is always the answer before this turn, never the one you are writing now: the code finds it. reason only with bad, when he says why. The result names the answer it matched (its first line and time): tell him in one line which one you recorded."),
  ('follow_up',FollowUpArgs,'reversible',"Keep a promise to come back to something: when you tell the owner you will look at it again later (过两天再看一眼, 财报出来后我再看, 跌破 90 我再看看), record what and when: a time (due), or a price on the stock (price_below / price_above), and if it stops being worth it after some day, until. When the time comes or the price is reached, the system wakes you with it; you look again and tell him only if there is something new. It changes nothing of his. At most 5 open, one fired a day."),
@@ -560,15 +597,15 @@ EXTRA=(
  ('set_watch_rule',SetWatchRuleArgs,'reversible',"Propose one rule for when the owner wants to be told about a stock (「英特尔涨跌 10% 提醒我，20% 加急」, 「跌破 90 叫我」, 「成交量放大到平时 3 倍告诉我」), or change one of his rules with rule_id. You fill the fields only: the system writes the plain-language reading and a 30-day dry run on the card, so do not describe the rule yourself; tell him to check the card. The sentinel checks the rule every minute without a model. Only conditions that are numbers on price, volume or his holding are rules: a condition that needs reading content (news, policy, 「出利空」) is not, remember it as an instruction instead. Options, short interest and analyst ratings have no data here: say the system cannot watch them. Owner confirmation card."),
  ('set_watch_preset',SetWatchPresetArgs,'reversible',"Propose a change to one of the system's default watch rules when the owner asks (「单只占比的提醒改成 40%」, 「别再提醒我新高了」, 「恢复默认」): switch it off or on, new levels, or back to the default. You fill the fields only; the system writes the old and new reading and a 30-day dry run on the card. The stop price and filings are hard guarantees and cannot be turned off: tell him so. Owner confirmation card."),
  ('set_alert_settings',SetAlertSettingsArgs,'reversible',"Propose the owner's alert sensitivity (安静 quiet / 标准 standard / 灵敏 sensitive) and the 5-minute moves switch when he asks (「灵敏度调成安静」, 「开 5 分钟急动」). The card shows the sigma numbers in words. Owner confirmation card."),
- ('delete_watch_rule',DeleteWatchRuleArgs,'reversible',"Propose deleting one of the owner's own watch rules when he asks (不用盯了, 删掉那条). Call act with only operation delete_watch_rule (or list_watch_rules) first to get the ids. Owner confirmation card."),
+ ('delete_watch_rule',DeleteWatchRuleArgs,'reversible',"Propose deleting one of the owner's own watch rules when he asks (不用盯了, 删掉那条). Call act with only operation delete_watch_rule (or call list_watch_rules through more_tools) first to get the ids. Owner confirmation card."),
  ('list_watch_rules',ListWatchRulesArgs,'read',"List what the system watches for the owner: the rules he set himself (id, plain-language reading, created on, when it last fired if known) and the system's default rules (each marked 系统默认, with whether it is on and its numbers, and which stocks it leaves to his own rules). Use it when he asks what you are watching for him, or before changing or deleting a rule or a default. Owner only."),
 )
 # Owner-only: they act on the owner's own records, so a guest neither sees nor proposes them.
-OWNER_ONLY={'review_filing','read_attachment','make_file','report_missed','follow_up','cancel_follow_up','remember','forget','create_routine','list_routines','update_routine','delete_routine','recall_conversations','read_past_conversation','notify_telegram','use_skill','save_skill','query_portfolio','record_trade','set_available_funds','set_position_plan','query_alerts','query_holdings_overview','search_x','list_models','list_work','create_bot','update_bot','delete_transaction','manage_skill','set_default_model','set_model_role','set_channel_prefs','apply_role_template','undo_role_template','record_view','drop_view','rate_alert','rate_answer','set_watch_rule','delete_watch_rule','list_watch_rules','set_watch_preset','set_alert_settings'}
+OWNER_ONLY={'review_filing','read_attachment','make_file','report_missed','follow_up','cancel_follow_up','remember','forget','create_routine','list_routines','update_routine','delete_routine','recall_conversations','read_past_conversation','notify_telegram','use_skill','save_skill','query_portfolio','record_trade','set_available_funds','set_position_plan','query_alerts','query_holdings_overview','search_x','list_models','list_work','create_bot','update_bot','delete_transaction','manage_skill','set_default_model','set_model_role','set_channel_prefs','apply_role_template','undo_role_template','record_view','drop_view','record_thesis','update_assumptions','rate_alert','rate_answer','set_watch_rule','delete_watch_rule','list_watch_rules','set_watch_preset','set_alert_settings'}
 
 # Stage 3a: what only the kernel knows.  The old engine's classifier, its request_action schema, its tool list and its prompts stay as they
 # were before the branch (tests/test_x_search.py compares them): these names are not in them, and the three tools 3a widened show the old schema.
-KERNEL_ONLY=frozenset({'read_attachment','make_file','list_models','list_work','create_bot','update_bot','delete_transaction','manage_skill','set_default_model','set_model_role','set_channel_prefs','apply_role_template','undo_role_template','record_view','drop_view','rate_alert','rate_answer','report_missed','follow_up','cancel_follow_up','read_turn','set_watch_rule','delete_watch_rule','list_watch_rules','set_watch_preset','set_alert_settings'})
+KERNEL_ONLY=frozenset({'read_attachment','make_file','list_models','list_work','create_bot','update_bot','delete_transaction','manage_skill','set_default_model','set_model_role','set_channel_prefs','apply_role_template','undo_role_template','record_view','drop_view','record_thesis','update_assumptions','rate_alert','rate_answer','report_missed','follow_up','cancel_follow_up','read_turn','set_watch_rule','delete_watch_rule','list_watch_rules','set_watch_preset','set_alert_settings'})
 # Every base registry entry is read-only; write names come from catalogue levels.
 WriteTool=Literal[tuple(name for name,_,level,_ in EXTRA if level in {'reversible','costly'} and name not in KERNEL_ONLY)]
 class RequestActionArgs(Args):

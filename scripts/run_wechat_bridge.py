@@ -3,8 +3,11 @@
 Long-polls the iLink bot API (no webhook, no public address).  Only the WeChat id that scanned the login is answered.
 A message starting with 「@名字」 goes to the bot of that name, anything else to the default bot; the turn runs through
 the local agent-chat stream endpoint exactly as the Telegram bridge does, so the bot's model, memory and tools are the
-same.  WeChat has no buttons: a card that needs a click (a write to confirm) is answered with a note to confirm it on
-the web page or in Telegram.  One turn per bot at a time, queued; a turn that takes a while sends one short note.
+same.  WeChat has no buttons: a write card is shown as text with a four-digit code, and the owner answers it by sending
+exactly 「确认 1234」 or 「取消 1234」 (nothing else in the message).  The code is made by this bridge after the model has
+finished, lives ten minutes in memory only (a restart forgets it) and works once; the answer then goes to the API as the
+card's button press, so the server runs the same checks as for a press on the web page.  A card that needs ticking is
+pointed at the web page.  One turn per bot at a time, queued; a turn that takes a while sends one short note.
 
     python scripts/run_wechat_bridge.py login                  # print a QR link, wait for the scan, save the login
     python scripts/run_wechat_bridge.py import-probe STATE     # reuse the login of the earlier probe script
@@ -18,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import secrets
 import sys
 import time
 from datetime import UTC, datetime
@@ -54,7 +59,18 @@ TEXT_ONLY_TEXT = "目前我只能读文字消息，请把内容打成文字发�
 FILE_ONLY_TEXT = "看一下我发的文件"          # the web page's words for a message that is only files
 NO_FILE_TEXT = "没有收到能读的文件。"
 FILE_SEND_FAILED = "文件「{name}」没能发到微信，可以在网页这段对话里下载。"
-CARD_TEXT = "（这一步需要你确认，请到网页或 Telegram 里点确认。）"
+CARD_TEXT = "（这一步需要你确认，请到网页或 Telegram 里点确认。）"     # a card this bridge cannot make a code for
+OPTIONS_TEXT = "（这一步要勾选材料，请到网页里确认。）"
+CODE_SECONDS = 600
+CODE_ANSWER = re.compile(r"(确认|取消|草稿)\s*([0-9]{4})")     # the WHOLE message, nothing before or after
+CODE_INSTRUCTION = "回复「确认 {code}」执行，回复「取消 {code}」放弃（10 分钟内有效）。"
+DRAFT_INSTRUCTION = "回复「确认 {code}」{confirm}，回复「草稿 {code}」{draft}，回复「取消 {code}」放弃（10 分钟内有效）。"
+NO_DRAFT_TEXT = "这张卡没有「草稿」这一项。"
+CODE_REFUSED_TEXT = "这个确认码不对或已经过期了（10 分钟内有效，桥重启后作废）。要做的话请再说一遍，或到网页里确认。"
+NO_CANCEL_TEXT = "这张卡没有「取消」这一项，请到网页里处理，或让它过期。"
+NO_CONFIRM_TEXT = "这张卡没有「确认」这一项。"
+TARGET_KEYS = ("symbol", "title", "decision", "kind")     # what a card target shows, in this order
+LINE_CHARS = 160
 STALE_ALERT = "微信通道的登录失效了，需要重新扫码才能继续收发。我已暂停一小时再试，登录恢复前，原本要发到微信的消息会改发 Telegram。"
 
 
@@ -129,11 +145,14 @@ class _Progress:
 class Bridge:
     """Everything that decides what happens to one inbound message, with the I/O passed in so tests can fake it."""
 
-    def __init__(self, ilink: wx.Ilink, state: dict, *, owner: str, route, ask, save=lambda: None, take=None, made_bytes=None):
+    def __init__(self, ilink: wx.Ilink, state: dict, *, owner: str, route, ask, save=lambda: None, take=None, made_bytes=None,
+                 now=time.monotonic):
         """``take(media)`` turns one inbound picture or file (``wx.inbound_media``) into an attachment id: ``(id, None)`` or ``(None, sentence)``.
         ``made_bytes(file)`` is the content of a file the bot made, or None.  Without them files are not handled."""
         self.ilink, self.state, self.owner, self.route, self.ask, self.save = ilink, state, owner, route, ask, save
-        self.take, self.made_bytes = take, made_bytes
+        self.take, self.made_bytes, self.now = take, made_bytes, now
+        # Live card codes -> what the answer sends.  Memory only, by design: a restart forgets them (default deny).
+        self.codes: dict[str, dict] = {}
         # Per bot, the files of messages still being fetched: a later message of his waits for them, so a file and the question he types
         # right after it reach the API in the order he sent them (review 11-29: the question would otherwise overtake the file).
         self.preparing: dict[str, set[asyncio.Task]] = {}
@@ -237,6 +256,11 @@ class Bridge:
         if token:
             self.state.setdefault("context_tokens", {})[uid] = token
         text = wx.inbound_text(message)
+        answer = CODE_ANSWER.fullmatch(text.strip())
+        # 「确认 NNNN」 that carries files is an ordinary message (the files must not be dropped); only a bare one answers a card.
+        if answer and (self.take is None or not wx.inbound_media(message)):
+            await self._card_answer(message, uid, token, answer.group(1), answer.group(2))
+            return
         media = wx.inbound_media(message) if self.take is not None else []
         if not text and not media:
             await self.reply(uid, token, NON_TEXT_TEXT if self.take is not None else TEXT_ONLY_TEXT)
@@ -255,6 +279,9 @@ class Bridge:
             prep.add_done_callback(earlier.discard)
             target["prep"] = prep
         _log("inbound", chars=len(text), bot=target.get("bot_name"), has_context_token=bool(token), fields=sorted(str(k) for k in message)[:40])
+        self._dispatch(uid, token, target)
+
+    def _dispatch(self, uid: str, token: str | None, target: dict) -> None:
         bot = target["bot_id"]
         if self.active.get(bot):
             # 3c: the bot is answering something.  The new message goes to the API at once (no queue here); the
@@ -277,18 +304,20 @@ class Bridge:
                 seen: dict = {}
                 slow = asyncio.create_task(self._slow_note(uid, token, progress))
                 try:
-                    answer, cards = await self._ask_waiting(target, uid, token, progress, seen)
+                    answer, cards, cid = await self._ask_waiting(target, uid, token, progress, seen)
                 except BackendUnavailable:
-                    answer, cards = BACKEND_DOWN_TEXT, []
+                    self._restore_code(target)
+                    answer, cards, cid = BACKEND_DOWN_TEXT, [], None
                 except ConversationBusy:
-                    answer, cards = BUSY_GIVEUP_TEXT, []
+                    self._restore_code(target)
+                    answer, cards, cid = BUSY_GIVEUP_TEXT, [], None
                 except Exception as exc:  # noqa: BLE001
                     _log("turn_failed", error=type(exc).__name__)
-                    answer, cards = "这次没有处理成功，稍后再发一次。", []
+                    answer, cards, cid = "这次没有处理成功，稍后再发一次。", [], None
                 finally:
                     slow.cancel()
                     progress.stop()
-                await self._send_outcome(uid, token, target, answer, cards, seen)
+                await self._send_outcome(uid, token, target, answer, cards, seen, cid)
         finally:
             self.active[target["bot_id"]] = self.active.get(target["bot_id"], 1) - 1
 
@@ -311,23 +340,99 @@ class Bridge:
             await progress.on_event(kind, data)
         return on_event
 
-    async def _send_outcome(self, uid: str, token: str | None, target: dict, answer: str, cards: list, seen: dict) -> None:
+    async def _send_outcome(self, uid: str, token: str | None, target: dict, answer: str, cards: list, seen: dict, cid: str | None = None) -> None:
         """The turn's answer; or, for a message the backend merged into a running turn or used to stop it, one line."""
         if seen.get("received") and not answer.strip() and (seen.get("merged") or seen.get("stopped")):
             await self.reply(uid, token, MERGED_TEXT if seen.get("merged") else STOPPED_TEXT)
             return
         prefix = f"【{target['bot_name']}】\n" if target.get("via") == "mention" else ""
         if seen.get("received"):
-            first = " ".join(str(target["text"]).split())
+            first = " ".join(str(target.get("shown") or target["text"]).split())     # a card answer quotes his words, not the button value
             prefix += "回复：" + (first[:QUOTE_CHARS] + "…" if len(first) > QUOTE_CHARS else first) + "\n\n"
         if seen.get("stopped") and not seen.get("received") and not answer.strip():
             answer = STOPPED_TEXT       # the stopped turn said nothing before it stopped
         body = answer.strip() or ("完成。" if cards else "（这条回复没有内容。）")
         if cards:
-            body += "\n\n" + CARD_TEXT
+            body += "\n\n" + self._card_texts(cards, target, cid)
         await self.reply(uid, token, prefix + body)
         for item in seen.get("made") or []:
             await self._send_made(uid, token, item)
+
+    def _card_texts(self, cards: list, target: dict, cid: str | None) -> str:
+        """What the turn's cards become in WeChat.  A write card with a confirm button is shown with a fresh code (made here, after the
+        model has finished, so the model never sees it); a card that needs ticking points at the web page; a single-choice question
+        lists its choices (he answers by typing one); anything else keeps the old pointer."""
+        now = self.now()
+        self.codes = {c: e for c, e in self.codes.items() if e["expires"] > now}
+        blocks = []
+        for card in cards:
+            card = card if isinstance(card, dict) else {}
+            choices = [c for c in card.get("choices") or [] if isinstance(c, dict)]
+            values: dict = {}
+            for c in choices:       # the first of a kind wins: 「确认」 is the card's primary confirm, never a later variant
+                values.setdefault(str(c.get("value", "")).split(":", 1)[0], str(c.get("value", "")))
+            draft = next((c for c in choices if str(c.get("value", "")).startswith("confirm:") and str(c["value"]).endswith(":draft")), None)
+            primary = next((c for c in choices if str(c.get("value", "")).startswith("confirm:")), None)
+            if draft is not None and draft is primary:
+                draft = None
+            card_id = card.get("id") or card.get("request_id")
+            if card.get("options"):
+                blocks.append(OPTIONS_TEXT)
+            elif "confirm" in values and card_id and cid:
+                code = self._new_code()
+                self.codes[code] = {"confirm": values["confirm"], "cancel": values.get("cancel"), "draft": draft["value"] if draft else None, "card_id": str(card_id),
+                                    "conversation_id": cid, "bot_id": target["bot_id"], "bot_name": target.get("bot_name"),
+                                    "expires": now + CODE_SECONDS}
+                _log("card_code_issued", bot=target.get("bot_name"))
+                if draft is not None:
+                    line = DRAFT_INSTRUCTION.format(code=code, confirm=str(primary.get("label") or "执行"), draft=str(draft.get("label") or "存为草稿"))
+                else:
+                    line = CODE_INSTRUCTION.format(code=code)
+                blocks.append(_card_block(card) + line)
+            elif "reply" in values and "confirm" not in values:
+                labels = [str(c.get("label") or c["value"].removeprefix("reply:")) for c in choices if str(c.get("value", "")).startswith("reply:")]
+                blocks.append("（直接回复你的选择：" + " / ".join(labels) + "）")
+            else:
+                blocks.append(CARD_TEXT)
+        return "\n\n".join(blocks)
+
+    def _new_code(self) -> str:
+        while True:
+            code = f"{secrets.randbelow(10000):04d}"
+            if code not in self.codes:
+                return code
+
+    async def _card_answer(self, message: dict, uid: str, token: str | None, word: str, code: str) -> None:
+        """He sent exactly 「确认 NNNN」 or 「取消 NNNN」.  A code that is wrong or old forwards nothing; a right one is used up and the card's
+        confirm or cancel value goes to the API as a button press (``pending_request_id``), so the server's checks are the web page's."""
+        if not wx.from_owner(message, self.state):      # the poll already filtered; a write channel checks again where it acts
+            _log("card_code_rejected", reason="not_owner")
+            return
+        entry = self.codes.get(code)
+        if entry is None or entry["expires"] <= self.now():
+            self.codes.pop(code, None)
+            _log("card_code_rejected", reason="unknown_or_expired")
+            await self.reply(uid, token, CODE_REFUSED_TEXT)
+            return
+        value = {"确认": entry["confirm"], "取消": entry["cancel"], "草稿": entry.get("draft")}[word]
+        if not value:
+            _log("card_code_rejected", reason="no_such_choice")
+            await self.reply(uid, token, {"取消": NO_CANCEL_TEXT, "草稿": NO_DRAFT_TEXT}.get(word, NO_CONFIRM_TEXT))
+            return
+        del self.codes[code]
+        _log("card_code_used", action={"确认": "confirm", "取消": "cancel", "草稿": "draft"}[word], bot=entry["bot_name"])
+        target = {"bot_id": entry["bot_id"], "bot_name": entry["bot_name"], "text": value, "shown": f"{word} {code}", "via": "card",
+                  "card": {"conversation_id": entry["conversation_id"], "pending_request_id": entry["card_id"], "display_message": word},
+                  "code": (code, entry)}
+        self._dispatch(uid, token, target)
+
+    def _restore_code(self, target: dict) -> None:
+        """The request of a card answer never reached the server's card (no connection, or the conversation stayed busy and we gave up), so
+        the card is still waiting: its code comes back with its original expiry and the same reply works again.  Nothing else restores it."""
+        pair = target.get("code")
+        if pair and pair[0] not in self.codes:
+            self.codes[pair[0]] = pair[1]
+            _log("card_code_restored", bot=pair[1].get("bot_name"))
 
     async def _prepared(self, target: dict) -> bool:
         """Wait for the files of his earlier messages still being fetched, then for this message's own.  False when this message was only
@@ -393,8 +498,8 @@ class Bridge:
         progress = _Progress(lambda text: self._send_progress(uid, token, text))
         seen: dict = {}
         try:
-            answer, cards, _cid = await self.ask(target["bot_id"], target["text"],
-                                                 on_event=self._recorder(uid, token, seen, progress), **_files(target))
+            answer, cards, cid = await self.ask(target["bot_id"], target["text"],
+                                                on_event=self._recorder(uid, token, seen, progress), **_files(target))
         except ConversationBusy:
             # An engine that cannot take it answers 409: wait in line the old way.
             bot = target["bot_id"]
@@ -402,13 +507,14 @@ class Bridge:
             await self._turn(uid, token, target)
             return
         except BackendUnavailable:
-            answer, cards = BACKEND_DOWN_TEXT, []
+            self._restore_code(target)
+            answer, cards, cid = BACKEND_DOWN_TEXT, [], None
         except Exception as exc:  # noqa: BLE001
             _log("turn_failed", error=type(exc).__name__)
-            answer, cards = "这次没有处理成功，稍后再发一次。", []
+            answer, cards, cid = "这次没有处理成功，稍后再发一次。", [], None
         finally:
             progress.stop()
-        await self._send_outcome(uid, token, target, answer, cards, seen)
+        await self._send_outcome(uid, token, target, answer, cards, seen, cid)
 
     async def _send_progress(self, uid: str, token: str | None, text: str) -> None:
         try:
@@ -428,8 +534,7 @@ class Bridge:
         while True:
             try:
                 progress.start()  # the 10 s clock runs from the stream, not from waiting in line
-                answer, cards, _cid = await self.ask(target["bot_id"], target["text"], on_event=on_event, **_files(target))
-                return answer, cards
+                return await self.ask(target["bot_id"], target["text"], on_event=on_event, **_files(target))
             except ConversationBusy as busy:
                 progress.stop()
                 if busy.code != "conversation_busy" or time.monotonic() - started > BUSY_WAIT_SECONDS:
@@ -441,8 +546,26 @@ class Bridge:
 
 
 def _files(target: dict) -> dict:
-    """The ``ask`` keyword for the files of this message, only when there are any."""
-    return {"attachments": target["attachment_ids"]} if target.get("attachment_ids") else {}
+    """The ``ask`` keywords of this message beyond its text: its files, and the card it answers; only when there are any."""
+    return {**({"attachments": target["attachment_ids"]} if target.get("attachment_ids") else {}), **(target.get("card") or {})}
+
+
+def _card_block(card: dict) -> str:
+    """A write card as plain text: its title, what it is about, the cost / how to undo it.  (The card's own words; nothing is added.)"""
+    display = card.get("display") if isinstance(card.get("display"), dict) else {}
+    lines = [str(display.get("title") or card.get("question") or "这一步需要你确认").strip()]
+    for item in display.get("targets") or []:
+        if isinstance(item, dict):
+            line = " ".join(str(item[k]).strip() for k in TARGET_KEYS if item.get(k))
+            if line:
+                lines.append("· " + _short(line))
+    if str(display.get("alternative") or "").strip():
+        lines.append(_short(str(display["alternative"]).strip(), 600))
+    return "\n".join(lines) + "\n\n"
+
+
+def _short(text: str, limit: int = LINE_CHARS) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def parse_turn(raw: str):
@@ -462,18 +585,27 @@ def parse_turn(raw: str):
     return chat_text("".join(parts), None), cards, cid
 
 
-async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None, attachments=None):
-    """One turn of the bot through the local stream endpoint.  Returns (answer text, cards, conversation id)."""
+async def ask_agent(http, credential: str, bot_id: str, text: str, on_event=None, attachments=None, *,
+                    conversation_id: str | None = None, pending_request_id: str | None = None, display_message: str | None = None):
+    """One turn of the bot through the local stream endpoint.  Returns (answer text, cards, conversation id).  A card answer sends the
+    button's value as ``text`` with the card id (``pending_request_id``) and its conversation, as the Telegram bridge does."""
     import codecs
 
     import httpx
     from app.agent_telegram import sse_events
 
     raw, pending, decoder = "", "", codecs.getincrementaldecoder("utf-8")("replace")
+    body = {"bot_id": bot_id, "message": text[:MESSAGE_MAX_CHARS], "via": "wechat"}
+    if conversation_id:
+        body["conversation_id"] = conversation_id
+    if attachments:
+        body["attachments"] = list(attachments)
+    if pending_request_id:
+        body["pending_request_id"] = pending_request_id
+        if display_message:
+            body["display_message"] = display_message[:120]
     try:
-        async with http.stream("POST", f"{LOCAL_API}/agent-chat/stream",
-                               json={"bot_id": bot_id, "message": text[:MESSAGE_MAX_CHARS], "via": "wechat",
-                                     **({"attachments": list(attachments)} if attachments else {})},
+        async with http.stream("POST", f"{LOCAL_API}/agent-chat/stream", json=body,
                                headers={"X-Chat-Session": credential, "Accept": "text/event-stream"},
                                timeout=httpx.Timeout(300, connect=CONNECT_TIMEOUT)) as response:
             if response.status_code == 409:
@@ -639,8 +771,8 @@ async def run(dry_run: bool = False) -> int:
         return 1
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as http:
-        async def ask(bot_id, text, on_event=None, attachments=None):
-            return await ask_agent(http, credential, bot_id, text, on_event, attachments)
+        async def ask(bot_id, text, on_event=None, attachments=None, **card):
+            return await ask_agent(http, credential, bot_id, text, on_event, attachments, **card)
 
         async def take(media):
             return await take_media(http, credential, media)

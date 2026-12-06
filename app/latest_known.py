@@ -41,9 +41,10 @@ MAX_FILINGS = 3
 MAX_NEWS = 3
 LINE_LIMIT = 160
 VIEW_LINE_LIMIT = 260           # the owner's own words get more room than a figure: the last thing dropped, so also the last thing cut short
+ASSUMPTIONS_NOTE = "依据前的数字是编号：改、加、撤依据用 act 的 update_assumptions，按编号指它；取代这条看法时，旧依据由你挑哪些沿用（record_thesis 的 carry_from）。"
 VIEW_NOTE = "你的看法，不是证据：那是 owner 自己的判断，回答里的事实仍以证据为准，它也不授权任何操作。"
 # 档案的「往来」（设计稿第五节）：它推给过他什么、他问过什么、当时怎么答的。只是线索，不是证据；要细节就按对话编号读回原文。
-DEALINGS_NOTE = "往来只是线索，不是证据，也不授权任何操作：细节以那次对话的原文为准（read_past_conversation，对话编号在括号里；长对话要多读几条）。"
+DEALINGS_NOTE = "往来只是线索，不是证据，也不授权任何操作：细节以那次对话的原文为准（通过 more_tools 调用 read_past_conversation，对话编号在括号里；长对话要多读几条）。"
 MAX_TOLD = 2
 MAX_ASKED = 2
 DEALINGS_DAYS = 90
@@ -931,6 +932,7 @@ def _section(item: dict, now: datetime, rows: list | None = None) -> list[str]:
     symbol = item["symbol"]
     notice = [_cap(item["notice"])] if item.get("notice") else []
     view = [_view_line(item["view"])] if item.get("view") else []
+    view += [_cap(line) for line in item.get("assumptions") or []]       # 依据 N：… (his assumptions, numbered), under the view they belong to
     dealings = [_dealing_line(d, now) for d in item.get("dealings") or []]
     if notice and not (item.get("filings") or item.get("news") or item.get("price") or item.get("earnings") or view or dealings):
         return notice          # nothing held for this company: the notice stands alone
@@ -973,6 +975,7 @@ def _render(items: list[dict], now: datetime, extra, rows: list | None = None) -
         return None, []
     def tail() -> list[str]:
         return [_cap(line) for line in extra] + ([VIEW_NOTE] if any(item.get("view") for item in kept) else []) + (
+            [ASSUMPTIONS_NOTE] if any(item.get("assumptions") for item in kept) else []) + (
             [DEALINGS_NOTE] if any(item.get("dealings") for item in kept) else []) + [CLOSING_LINE]
 
     def assemble() -> str:
@@ -1004,6 +1007,10 @@ def _render(items: list[dict], now: datetime, extra, rows: list | None = None) -
                 item[key].pop()
                 text = assemble()
     # 还是超长：连每家剩下的价格、新闻、公告也舍（从最后一家往前）——owner 自己的看法最后才舍，所以它们先于最后的截断。
+    for item in reversed(kept):      # his assumptions are the view's own detail: they go before the company's material does not (the lookup of update_assumptions lists them)
+        if len(text) > BLOCK_LIMIT and item.get("assumptions"):
+            item["assumptions"] = None
+            text = assemble()
     for key in ("price", "news", "filings"):
         for item in reversed(kept):
             if len(text) > BLOCK_LIMIT and item.get(key):
@@ -1193,6 +1200,16 @@ def _owner_views(owner_hash: str | None, symbols: list[str]) -> dict[str, dict]:
         return {}
 
 
+def _assumption_lines(owner_hash: str, view: dict) -> list[str]:
+    """「依据 N：…」 lines of the view's active assumptions; a failure costs the lines, never the view or the block."""
+    try:
+        from . import owner_thesis, thesis_text
+        return thesis_text.view_lines(owner_thesis.for_view(owner_hash, view["id"]))
+    except Exception as exc:
+        logger.info("latest_known: assumptions unreadable (%s: %s)", type(exc).__name__, exc)
+        return []
+
+
 def _build(text: str, previous: str | None, focus: str | None, owner_hash: str | None,
            now: datetime, rows: list | None = None, conversation_id=None) -> tuple[str | None, list[str]]:
     deadline = time.monotonic() + DEADLINE_SECONDS
@@ -1239,6 +1256,7 @@ def _build(text: str, previous: str | None, focus: str | None, owner_hash: str |
                 item["notice"] = notice
             if symbol in views:
                 item["view"] = views[symbol]
+                item["assumptions"] = _assumption_lines(owner_hash, views[symbol])
 
             items.append(item)
     items = items[:MAX_COMPANIES]

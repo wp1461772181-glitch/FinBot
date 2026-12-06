@@ -35,7 +35,7 @@ def test_web_research_is_registered_as_one_read_only_agent_tool():
 
     assert "web_research" in TOOL_REGISTRY
     fields = TOOL_REGISTRY["web_research"].args_schema.model_fields
-    assert set(fields) == {"query", "company", "days_back", "max_results"}
+    assert set(fields) == {"query", "company", "days_back", "max_results", "offset"}
     assert any(getattr(item, "ge", None) == 1 for item in fields["days_back"].metadata)
     assert any(getattr(item, "le", None) == 365 for item in fields["days_back"].metadata)
 

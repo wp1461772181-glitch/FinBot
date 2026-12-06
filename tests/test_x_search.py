@@ -32,7 +32,7 @@ SNAPSHOT = {
     "query_research_faq": "b44265f8f13e5366",
     "query_material_analysis": "e2357a51ca51efc8",
     "search_material_analysis": "3b45e467f568219f",
-    "web_research": "045e4890c4a3c3f5",
+    "web_research": "c6d093cc8522a8b6",  # 12-05: reads one page on by offset
     "query_portfolio": "a23a46da4a25469f",
     "query_market_quote": "b1744ae53e073ab9",
     "query_alerts": "1431cba9c944b20b",
@@ -381,7 +381,7 @@ def test_other_tools_are_untouched():
 def test_the_kernel_sees_the_3a_additions_and_widenings():
     from app.agent_tool_catalog import KERNEL_ONLY, definitions, legacy_definitions
     full, old = definitions(), legacy_definitions()
-    assert set(full) - set(old) == set(KERNEL_ONLY) and len(KERNEL_ONLY) == 26      # 5b-2: set_watch_preset, set_alert_settings; 5c-3c: rate_alert; 5d-3a: rate_answer; 11-28: report_missed, follow_up, cancel_follow_up; 11-29: read_attachment, make_file
+    assert set(full) - set(old) == set(KERNEL_ONLY) and len(KERNEL_ONLY) == 28      # 11-30: record_thesis, update_assumptions; 5b-2: set_watch_preset, set_alert_settings; 5c-3c: rate_alert; 5d-3a: rate_answer; 11-28: report_missed, follow_up, cancel_follow_up; 11-29: read_attachment, make_file
     widened = {n for n in old if full[n].description != old[n].description or full[n].args_schema is not old[n].args_schema}
     # open_page: 4e added the memory page to the kernel's list only; remember: the kernel's has basis (11-26 memory writes)
     assert widened == {"analyze", "create_routine", "update_routine", "open_page", "remember"}
@@ -404,7 +404,7 @@ def test_the_label_exists_in_the_frontend():
 from tests.test_kernel_loop import Script, call, make_context, run as run_kernel, step  # noqa: E402
 import app.agent_chat_provider as provider  # noqa: E402
 from app.agent_workflow import tools  # noqa: E402
-from app.kernel import act, loop, prompt, progress, toolrun  # noqa: E402
+from app.kernel import act, lazy, loop, prompt, progress, toolrun  # noqa: E402
 
 
 @pytest.fixture
@@ -445,20 +445,22 @@ def test_kernel_offers_search_x_only_when_configured(monkeypatch, no_token):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: bool(value))
     assert "search_x" in loop.READ_TOOLS
     assert loop.READ_TOOLS.index("search_x") == loop.READ_TOOLS.index("search_configured_news") + 1
-    names = [s["function"]["name"] for s in loop._tool_schemas(make_context())]
+    # 11-29: search_x is one of the reads behind ``more_tools`` (kernel/lazy.py): offered, as before, only where a token is set
+    names = lazy.offered_names(loop._tool_schemas(make_context()))
     assert "search_x" not in names
     monkeypatch.setenv("X_BEARER_TOKEN", TOKEN)
-    configured = [s["function"]["name"] for s in loop._tool_schemas(make_context())]
-    assert configured.index("search_x") == names.index("search_configured_news") + 1
-    assert [n for n in configured if n != "search_x"] == names
-    assert configured[-4:] == ["act", "ask", "plan", "escalate"]
+    schemas_ = loop._tool_schemas(make_context())
+    configured = lazy.offered_names(schemas_)
+    assert "search_x" in lazy.names_in(schemas_) and "search_x" not in [s["function"]["name"] for s in schemas_]
+    assert sorted(n for n in configured if n != "search_x") == sorted(names)
+    assert [s["function"]["name"] for s in schemas_][-4:] == ["act", "ask", "plan", "escalate"]
 
 
 def test_kernel_does_not_offer_it_to_a_guest_or_a_narrow_bot(monkeypatch, token):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: bool(value))
-    assert "search_x" not in [s["function"]["name"] for s in loop._tool_schemas(make_context(identity_credential=""))]
+    assert "search_x" not in lazy.offered_names(loop._tool_schemas(make_context(identity_credential="")))
     narrow = make_context(tool_scope=frozenset({"web_research", "search_configured_news"}))
-    assert "search_x" not in [s["function"]["name"] for s in loop._tool_schemas(narrow)]
+    assert "search_x" not in lazy.offered_names(loop._tool_schemas(narrow))
 
 
 def test_kernel_refuses_a_call_nobody_may_make(kernel, token):

@@ -37,7 +37,7 @@ def test_every_operation_is_a_catalogue_write_and_every_write_is_listed():
 def test_summaries_costs_and_tiers():
     assert all(act.SUMMARIES[name] for name in act.OPERATIONS) and set(act.SUMMARIES) == set(act.OPERATIONS)
     assert set(act.COST_NOTES) == set(act.TIER3) | set(act.PUBLIC_FETCH)      # 11-28: fetching moved to tier 1, its card note stays (shown in the 每步都问 mode)
-    assert len(set(act.OPERATIONS)) == len(act.OPERATIONS) == 49      # 11-28: follow_up and cancel_follow_up
+    assert len(set(act.OPERATIONS)) == len(act.OPERATIONS) == 51      # 11-28: follow_up and cancel_follow_up; 11-30: record_thesis and update_assumptions (thesis tracking)
     assert [act.tier_of(n) for n in ("remember", "record_trade", "forecast", "ingest_web_source", "fetch_sec", "revise_forecast")] == [1, 2, 3, 3, 1, 3]
     assert act.TIER1[0] == "remember" and act.TIER1[-len(act.PUBLIC_FETCH):] == act.PUBLIC_FETCH and act.TIER3[-1] == "revise_forecast"
     assert act.SUMMARIES["ingest_web_source"].startswith("把这段对话里联网搜到的一个网页或新闻存进资料库")
@@ -61,13 +61,16 @@ def test_act_schema_lists_each_operation_under_its_heading():
         if stripped in headings:
             current = stripped
             sections[current] = []
+        elif current and line.startswith(("另有", "（")):
+            sections[current].extend(line.split("：", 1)[1].split("、"))      # the rest: names only, under the tier's heading
+        elif current and line.startswith("选哪个"):
+            current = None          # the choice note after the last section
         elif current and "：" in line:
             sections[current].append(line.split("：", 1)[0].strip())
-    assert sections[headings[0]] == list(act.TIER1)
-    assert sections[headings[1]] == list(act.TIER2)
-    assert sections[headings[2]] == list(act.TIER3)
+    for heading, tier in zip(headings, (act.TIER1, act.TIER2, act.TIER3)):
+        assert sections[heading] == [n for n in tier if n in act.COMMON] + [n for n in tier if n not in act.COMMON]
     for name in act.OPERATIONS:
-        assert text.count(f"\n{name}：") == 1
+        assert text.count(name) >= 1 and (text.count(f"\n{name}：") == 1) is (name in act.COMMON), name
 
 
 def test_describe_returns_schema_tier_and_cost():
@@ -228,6 +231,9 @@ MINIMAL = {
     "set_channel_prefs": {"mode": "all", "channels": ["telegram"]},
     "apply_role_template": {"template": "定投"}, "undo_role_template": {},
     "record_view": {"symbol": "AAPL", "text": "看好", "quote": "用中文回答"}, "drop_view": {"symbol": "AAPL"},
+    "record_thesis": {"symbol": "AAPL", "text": "看好", "quote": "用中文回答",
+                      "assumptions": [{"text": "毛利率守在 70% 以上", "kind": "numeric", "metric": "gross_margin", "comparator": "gte", "threshold_low": 0.7}]},
+    "update_assumptions": {"symbol": "AAPL", "changes": [{"op": "add", "assumption": {"text": "回购继续", "kind": "textual", "falsifier": "回购暂停"}}]},
     "rate_alert": {"verdict": "useful", "quote": "用中文回答"},
     "rate_answer": {"verdict": "bad", "reason": "数据太旧了"},
     "report_missed": {"what": "英伟达 11-17 跌了 6% 没提醒我", "symbol": "NVDA"},
@@ -278,6 +284,9 @@ def faked(monkeypatch):
     monkeypatch.setattr(workspace_tools, "revision_plan", lambda *a: ready_plan())
     monkeypatch.setattr(profile, "user_message_id", lambda *a: "m1")
     monkeypatch.setattr(owner_views, "current", lambda owner, symbols: {"AAPL": {"text": "看好"}})
+    from app import owner_thesis
+    monkeypatch.setattr(owner_thesis, "active_for_symbol", lambda owner, symbol: [])        # no database: no assumptions yet
+    monkeypatch.setattr(act, "_watch_state", lambda owner, symbol: True)
     from datetime import UTC, datetime
     from app import alert_feedback
     monkeypatch.setattr(alert_feedback, "resolve", lambda owner, **k: {"target": "sentinel", "target_id": "7", "kind": "short", "symbol": "INTC",
@@ -375,7 +384,10 @@ def test_ingest_card_shows_title_url_date_destination_and_cost(web):
     shown = out.display
     assert shown["title"] == "保存网页" and shown["url"] == PAGE_URL and shown["web_date"] == PAGE["published_at"]
     assert shown["targets"][0]["title"] == PAGE["title"]
-    assert shown["alternative"] == "存入 资料库 · AAPL ＋ 知识库检索。也可抓取最新 SEC 官方文件。\n代价：会把这个网页存入资料库和知识库。"
+    # The page (苹果一季度财报解读) never spells Apple or AAPL: the card says so first; he judges (FINBOT_PH3_WEB_SAVE_ENTITY_NOTE).
+    assert shown["alternative"] == (act.ENTITY_NOTICE.format(names="Apple」或「AAPL")
+                                    + "\n存入 资料库 · AAPL ＋ 知识库检索。也可抓取最新 SEC 官方文件。\n代价：会把这个网页存入资料库和知识库。")
+    assert out.notice and "Apple」或「AAPL" in out.notice
     operation = out.operation
     assert operation["name"] == "ingest_web_source" and operation["arguments"]["symbol"] == "AAPL" and operation["arguments"]["company"] == "Apple"
     assert operation["snapshot"]["content_hash"] and operation["snapshot"]["url"] == PAGE_URL

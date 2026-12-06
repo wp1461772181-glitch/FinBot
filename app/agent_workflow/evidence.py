@@ -139,6 +139,37 @@ def _has_valid_http_url(value: object) -> bool:
     return text.startswith(('http://', 'https://')) and '://' in text and len(text.split('://', 1)[1].strip('/')) >= 3
 
 
+def entity_names(company: str | None, symbol: str | None, aliases: list[str] | None = None) -> list[str]:
+    """The names a page may use for the company: the name, its code, the name without its legal suffix and its words, and the few
+    brand aliases the gate knows.  Literal names only: a page that says 苹果 or "the iPhone maker" names none of them."""
+    names = [x for x in (company, symbol, *(aliases or [])) if x]
+    if company:
+        clean = re.sub(r'\b(Inc\.?|Corporation|Corp\.?|Platforms|Company|Co\.?|Ltd\.?|LLC|Group|Holdings|PLC)\b', '', company, flags=re.I).strip(' ,.')
+        if clean and clean not in names:
+            names.append(clean)
+        for part in re.split(r'[,/·\s]+', clean):
+            p = part.strip()
+            if len(p) >= 2 and p not in names:
+                names.append(p)
+        c_lower = company.lower()
+        if 'alphabet' in c_lower:
+            names.extend(['Google', '谷歌'])
+        elif 'google' in c_lower:
+            names.extend(['Alphabet'])
+        elif 'meta' in c_lower:
+            names.extend(['Facebook'])
+    return names
+
+
+def names_entity(row: dict, company: str | None, symbol: str | None, aliases: list[str] | None = None) -> bool:
+    """Whether a page's title or text spells one of ``entity_names`` (True when no company was asked for)."""
+    names = entity_names(company, symbol, aliases)
+    if not names:
+        return True
+    text = ' '.join(str(row.get(k) or '') for k in ('excerpt','content','summary','text','answer','reasons')) + ' ' + str(row.get('title') or '')
+    return any(contains(x, text) for x in names)
+
+
 def gate_row(question: str, row: dict, *, symbol: str | None=None, company: str | None=None,
              metrics: list[str] | None=None, period: str | None=None, days_back: int | None=None,
              official_only: bool=False, now: datetime | None=None, entity_aliases: list[str] | None=None,
@@ -156,22 +187,7 @@ def gate_row(question: str, row: dict, *, symbol: str | None=None, company: str 
         metric=next((key for key,terms in METRIC_GROUPS.items() if any(contains(t,question) for t in terms)),None)
         return False,('requested_metric_missing:'+metric if metric else 'zero_evidence')
     if symbol and row.get('symbol') and row['symbol'].upper()!=symbol.upper():return False,'requested_entity_missing'
-    allowed_entities = [x for x in (company, symbol, *(entity_aliases or [])) if x]
-    if company:
-        clean = re.sub(r'\b(Inc\.?|Corporation|Corp\.?|Platforms|Company|Co\.?|Ltd\.?|LLC|Group|Holdings|PLC)\b', '', company, flags=re.I).strip(' ,.')
-        if clean and clean not in allowed_entities:
-            allowed_entities.append(clean)
-        for part in re.split(r'[,/·\s]+', clean):
-            p = part.strip()
-            if len(p) >= 2 and p not in allowed_entities:
-                allowed_entities.append(p)
-        c_lower = company.lower()
-        if 'alphabet' in c_lower:
-            allowed_entities.extend(['Google', '谷歌'])
-        elif 'google' in c_lower:
-            allowed_entities.extend(['Alphabet'])
-        elif 'meta' in c_lower:
-            allowed_entities.extend(['Facebook'])
+    allowed_entities = entity_names(company, symbol, entity_aliases)
     entity_soft=False
     soft_notes:list[str]=[]
     # FINBOT_PH2_WEB_DATE_SOFT: a soft miss (period, metric wording) is noted and the checks go on, so the freshness window and

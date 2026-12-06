@@ -213,11 +213,12 @@ def test_the_description_says_what_a_status_other_than_complete_means():
 
 def test_a_scoped_bot_is_offered_read_turn_record_view_and_drop_view(owner_env):
     from app import agent_bots
-    from app.kernel import loop
+    from app.kernel import lazy, loop
     scope = agent_bots.expand_legacy(["web_research"]) | agent_bots.ALWAYS_ON
     assert {"read_turn", "record_view", "drop_view"} <= agent_bots.ALWAYS_ON <= scope
     from tests.test_kernel_loop import make_context
-    names = {s["function"]["name"] for s in loop._tool_schemas(make_context(tool_scope=scope))}
+    # 11-29: read_turn is one of the reads behind more_tools (kernel/lazy.py); offered there to a scoped bot as before
+    names = set(lazy.offered_names(loop._tool_schemas(make_context(tool_scope=scope))))
     assert "read_turn" in names and "web_research" in names
     from app.agent_tool_catalog import KERNEL_ONLY, legacy_definitions
     assert {"read_turn", "record_view", "drop_view"} <= KERNEL_ONLY and not {"read_turn", "record_view", "drop_view"} & set(legacy_definitions())

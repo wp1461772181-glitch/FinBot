@@ -18,7 +18,7 @@ from app.agent_chat_store import owner_hash
 from app.agent_tool_catalog import OWNER_ONLY, definitions, schemas, validate
 from app.agent_workflow import consent, tools
 from app.database import Base, SessionLocal, engine
-from app.kernel import act, loop, progress, toolrun
+from app.kernel import act, lazy, loop, progress, toolrun
 
 OWNER = "owner"
 OWNER_HASH = owner_hash(OWNER)
@@ -224,10 +224,10 @@ def test_list_models_is_an_owner_only_own_state_read_with_a_phrase():
 
 def test_a_guest_is_not_offered_list_models(monkeypatch):
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: False)
-    guest = [s["function"]["name"] for s in loop._tool_schemas(SimpleNamespace(identity_credential="x", tool_scope=None))]
+    guest = lazy.offered_names(loop._tool_schemas(SimpleNamespace(identity_credential="x", tool_scope=None)))
     assert "list_models" not in guest
     monkeypatch.setattr(loop, "owner_credential_matches", lambda value: True)
-    owner_names = [s["function"]["name"] for s in loop._tool_schemas(SimpleNamespace(identity_credential="x", tool_scope=None))]
+    owner_names = lazy.offered_names(loop._tool_schemas(SimpleNamespace(identity_credential="x", tool_scope=None)))
     assert "list_models" in owner_names
 
 

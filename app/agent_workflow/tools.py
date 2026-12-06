@@ -131,6 +131,9 @@ async def execute_reversible(operation,key,context,*,emit=None,overrides=None):
         if name=='remember':args['_source_message_id']=operation.get('source_message_id');args['_bot_id']=operation.get('bot_id');args['_held']=bool(operation.get('held'))
         if name=='create_routine':args['_bot_id']=operation.get('bot_id')
         if name=='record_view':args['_source_message_id']=operation.get('source_message_id');args['_conversation_id']=operation.get('conversation_id');args['_turn_id']=operation.get('turn_id')
+        # The thesis: where he said it (as a view), and what the card froze (which old assumption each number meant, whether the queue is added).
+        if name=='record_thesis':args['_source_message_id']=operation.get('source_message_id');args['_conversation_id']=operation.get('conversation_id');args['_turn_id']=operation.get('turn_id')
+        if name in {'record_thesis','update_assumptions'}:args['_thesis']=operation.get('thesis')
         # The message the card named, frozen when it was made: the press rates that one, not whatever is newest by then.
         if name=='rate_alert':args['_match']=operation.get('match')
         # The answer the card named, the same way.
@@ -157,6 +160,22 @@ def _memory_actor(context,args):
     when the frozen operation carries them (record_view carries all three, remember the message, the others neither)."""
     from .. import memory_events
     return memory_events.chat(args.get('_conversation_id') or context.conversation_id,args.get('_turn_id'),args.get('_source_message_id'))
+
+
+def _queue_add(owner,symbol):
+    """Put ``symbol`` in the owner's research queue as ``add_to_research_queue`` does (the same lock, the same cap of 30): ``('added', symbols)``,
+    ``('already', symbols)`` or ``('full', symbols)``.  The thesis write does it as a part of itself (ruling 4), not as a second operation."""
+    from ..agent_chat_models import AgentResearchQueue
+    with SessionLocal() as db:
+        db.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'),{'key':'queue:'+owner})
+        row=db.get(AgentResearchQueue,owner);symbols=list(row.symbols if row else [])
+        if symbol in symbols:return 'already',symbols
+        if len(symbols)>=30:return 'full',symbols
+        symbols.append(symbol)
+        if row:row.symbols=symbols
+        else:db.add(AgentResearchQueue(owner_hash=owner,symbols=symbols))
+        db.commit()
+        return 'added',symbols
 
 
 async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
@@ -472,6 +491,33 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
         except owner_views.ViewError as exc:return error(str(exc))
         return result([{'status':value['status'],'symbol':value['view']['symbol'],'text':value['view']['text'],
                         'replaced':(value['replaced'] or {}).get('text')}],'owner view')
+    if name in {'record_thesis','update_assumptions'}:
+        # Only reached through execute_reversible (a pressed card, or the full mode): the owner's view with its assumptions, or a change of them.
+        from .. import owner_thesis,owner_views,thesis_text
+        if not is_owner:return error('owner_login_required')
+        frozen=args.get('_thesis') or {}
+        if name=='update_assumptions':
+            changes=[{'op':c['op'],'assumption_id':i,'assumption':c.get('assumption')} for c,i in zip(args['changes'],frozen.get('ids') or [None]*len(args['changes']))]
+            try:value=await asyncio.to_thread(owner_thesis.update,context.owner_hash,args['symbol'],changes)
+            except owner_thesis.ThesisError as exc:return error(str(exc))
+            active=await asyncio.to_thread(owner_thesis.for_view,context.owner_hash,value['view_id'])
+            return result([{'status':'updated','symbol':value['symbol'],'recorded':'依据已改','lines':thesis_text.update_lines(value['applied'],active),'undo':thesis_text.UPDATE_UNDO}],'owner thesis')
+        carry={int(k):v for k,v in (frozen.get('carry') or {}).items()}
+        try:value=await asyncio.to_thread(owner_thesis.record_thesis,context.owner_hash,args['symbol'],args['text'],args['quote'],
+                                          [{k:v for k,v in a.items() if k!='carry_from'} for a in args['assumptions']],carry_over=carry,
+                                          source_message_id=args.get('_source_message_id'),conversation_id=args.get('_conversation_id'),turn_id=args.get('_turn_id'),
+                                          by=_memory_actor(context,args))
+        except owner_thesis.ThesisError as exc:return error(str(exc))
+        except owner_views.ViewError as exc:return error(str(exc))
+        queue=None
+        if frozen.get('queue')=='add':
+            queue,symbols=await asyncio.to_thread(_queue_add,context.owner_hash,value['view']['symbol'])
+            if queue=='added' and emit:await emit({'event':'client_action','id':str(uuid.uuid4()),'action':'queue_sync','symbols':symbols})
+            queue=None if queue=='already' else queue
+        elif frozen.get('queue')=='skipped':queue='skipped'
+        return result([{'status':value['status'],'symbol':value['view']['symbol'],'recorded':value['view']['text'],'queue':queue,
+                        'lines':thesis_text.done_lines(value,queue),
+                        'undo':thesis_text.UNDO.replace('{company}',owner_views.display_name(value['view']['symbol']))}],'owner thesis')
     if name=='rate_alert':
         # Only reached through execute_reversible (the kernel's tier 1 or a pressed card): his verdict on a message he got, in his words.
         from .. import alert_feedback as feedback
@@ -645,7 +691,10 @@ def execute_costly(operation,key,context):
         if args.get('company') and args['company'] not in aliases: aliases.append(args['company'])
         if args.get('symbol') and args['symbol'] not in aliases: aliases.append(args['symbol'])
         accepted,gated=gate_row('',{**page,'source_type':'web'},company=args.get('company'),symbol=args.get('symbol'),metrics=[],entity_aliases=aliases)
-        if not accepted:raise ValueError(gated)
+        # FINBOT_PH3_WEB_SAVE_ENTITY_NOTE: a page that never spells the company's name (苹果公司, "the iPhone maker") is no longer refused
+        # after he pressed confirm; the card he pressed said so (act._ingest).  A frozen snapshot carries no symbol of its own, so here this
+        # reason can only be that missing name.  A broken body is still refused.
+        if not accepted and not (gated=='requested_entity_missing' and flag('FINBOT_PH3_WEB_SAVE_ENTITY_NOTE',True)):raise ValueError(gated)
         if operation.get('condition'):
             from .web_sources import timestamp
             before=timestamp(operation['condition'].get('saved_date'));after=timestamp(page.get('published_at'))

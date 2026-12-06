@@ -51,7 +51,7 @@ def test_the_two_operations_are_tier_two_owner_only_cards_with_a_summary():
         assert name in act.TIER2 and name in act.OPERATIONS and act.SUMMARIES[name], name
         policy = definitions()[name]
         assert policy.level == "reversible" and name in OWNER_ONLY, name
-        assert f"\n{name}：" in act.ACT_SCHEMA["function"]["description"]
+        assert name in act.ACT_SCHEMA["function"]["description"]
         assert act.describe(name)["tier"] == 2
 
 

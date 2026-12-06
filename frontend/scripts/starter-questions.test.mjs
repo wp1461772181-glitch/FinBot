@@ -5,9 +5,9 @@ import { STARTER_PHRASES, botSymbol, starterQuestions } from "../src/starter-que
 
 const bot = (fields) => ({ template: "blank", focus: { companies: [], theme: null }, default_company: null, ...fields });
 
-test("a bot with a company gets that company's quote, latest filing and latest forecast", () => {
+test("a bot with a company gets that company's quote, latest filing and recent news", () => {
   const list = starterQuestions(bot({ focus: { companies: [{ symbol: "aapl" }] } }));
-  assert.deepEqual(list.map((item) => item.text), ["查看 AAPL 最近行情", "AAPL 已保存的最新财报有哪些", "AAPL 最新的预测是什么"]);
+  assert.deepEqual(list.map((item) => item.text), ["查看 AAPL 最近行情", "AAPL 已保存的最新财报有哪些", "AAPL 最近有什么新闻"]);
   assert.ok(list.every((item) => item.symbol === "AAPL" && item.phrase.includes("{symbol}")));
 });
 
