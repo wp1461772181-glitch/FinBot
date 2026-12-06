@@ -1574,6 +1574,7 @@
   "找不到这项预测": "This forecast can't be found",
   "这个地址指向的预测不存在，或已被移除。不会用其他预测代替它。": "This address points to a forecast that doesn't exist or was removed. No other forecast stands in for it.",
   "回到预测首页": "Back to forecasts",
+  "回到自选": "Back to watchlist",
   "单项预测": "Forecast",
   "三类概率": "Three-class probabilities",
   "所有公司": "All companies",

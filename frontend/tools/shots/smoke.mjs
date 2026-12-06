@@ -6694,6 +6694,9 @@ async function companySymbolInUrl(ctx) {
     // A saved link to the 预测 tab still opens it.
     await page.goto(`${ctx.server.url}#/research/c/TSLA?tab=forecasts`, { waitUntil: "load" });
     await waitReady(page, { ready: "[data-testid=forecast-home]" });
+    // While its address is open the tab is on the strip, selected, and is the strip's focus stop.
+    const own = page.locator("[data-testid=tab-forecasts]");
+    assert((await own.getAttribute("aria-selected")) === "true" && (await own.getAttribute("tabindex")) === "0", "on its address the 预测 tab is not the selected one");
     return "TSLA overview / materials survive a reload, no 预测 tab on the strip and its address still opens; a tab press is a history entry and back returns; arrows only move; the picker keeps the tab";
   } finally { await view.close(); }
 }

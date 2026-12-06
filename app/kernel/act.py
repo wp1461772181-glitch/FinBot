@@ -241,7 +241,11 @@ def _section(heading: str, names: tuple, tier: int) -> str:
 
 _CHOICES = ("选哪个：要读内容才能判断的条件（新闻、政策、「出利空」）不是盯防规则（set_watch_rule 只收涨跌、价格、成交量、持仓占比这类指标），"
             "用 remember 记成长期指令；改系统默认规则用 set_watch_preset，用户自己设的规则用 set_watch_rule。")
-_DIRECTORY = "\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
+# The model is told what is gone, here beside the list it picks from: it still reads the old forecasts and knows the confirmation card, and
+# without this line it offers to save a new one (shadow run, 2026-12-06).  No operation name in it: the names are simply not on the list.
+_RETIRED = "已停用、这里没有的：生成新预测、修订预测、历史回放（预测功能已冻结，已存的旧预测只能读）。不要答应替他生成或保存正式预测。"
+_DIRECTORY = ("\n\n".join(_section(heading, names, tier) for tier, (heading, names) in enumerate(_HEADINGS, 1)) + "\n\n" + _CHOICES
+              + ("" if OFFERED == OPERATIONS else "\n\n" + _RETIRED))
 
 ACT_SCHEMA: dict = {
     "type": "function",

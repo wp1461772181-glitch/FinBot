@@ -86,7 +86,10 @@ export function CompanyPage({ symbol }: { symbol: string }) {
       </div>
     </header>
     <CompanyTabs label={t("公司页签")} value={tab as CompanyTab} onChange={value => navigate(paths.company(symbol, value))}
-      tabs={[{ value: "overview", label: t("概览"), testId: "tab-overview" }, { value: "materials", label: t("材料"), testId: "tab-materials" }]}>
+      tabs={[{ value: "overview", label: t("概览"), testId: "tab-overview" },
+        // Listed only while its address is open, so the strip always has the selected tab (the focus stop and the panel's label).
+        ...(tab === "forecasts" ? [{ value: "forecasts" as CompanyTab, label: t("预测"), testId: "tab-forecasts" }] : []),
+        { value: "materials", label: t("材料"), testId: "tab-materials" }]}>
       {tab === "overview" && <CompanyOverview symbol={symbol} prices={prices} reloadPrices={reloadPrices} />}
       {tab === "forecasts" && <Suspense fallback={<SkeletonCard />}><ForecastsTab symbol={symbol} /></Suspense>}
       {tab === "materials" && <Suspense fallback={<SkeletonCard />}><MaterialsTab symbol={symbol} /></Suspense>}
