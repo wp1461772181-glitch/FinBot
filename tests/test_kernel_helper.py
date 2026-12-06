@@ -36,7 +36,8 @@ GOLDEN = {
     # 11-29 unblock: calculate computes with an unverified input (and takes one with no origin); query_sec_filings reads on by offset or chapter.
     # 11-29 files, step 1: read_attachment joins the owner's reads; step 2: make_file.
     # 11-29 P0: act loses go_ahead (his words in a chat never lift a turn to the full mode; the mode is his setting).
-    "owner": ("82bb6da487dac4fd9e75426bd09c7c6435b1aa4e3463844421309554c0379388",
+    # 12-05: web_research reads one page on by offset (pre-hardcode audit S3).
+    "owner": ("89d93815d31bf339455de5b77206df53494be647defb4f34538268a4be352526",
                "21df840d2f2602898776104bf3f392d8f8a5a726e409512788152ec4e3044cd0"),
     # 11-30: the identity says a finance assistant, still chatting about anything, declining work that touches no money in a sentence.
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
@@ -45,7 +46,8 @@ GOLDEN = {
     # 11-28 活人感 step 2: remember takes style and recent (act and the catalog), the memory lines say so.
     # 11-28 活人感: the system text opens with who it is and how it reads what he says (``prompt.IDENTITY``), and a line about endings.
     # 6a: a guest's system prompt gains the line about what only the owner can do (``prompt.GUEST_NOTE``); the owner's is unchanged.
-    "guest": ("a6a970a1032f73f69d988206584ea2828dfd2f3a3b58f7d34601ed740bd929c6", "e8cecbd69bb84cf647dcb5f3f895063e567e8134f4914488136902777c886a2a"),
+    # 12-05: web_research reads one page on by offset (the guest has it too).
+    "guest": ("9d5aca8acbe84b9b5373ffea1f3e8e738ff5a28ac00b9e327b378baa8ef1ae6f", "e8cecbd69bb84cf647dcb5f3f895063e567e8134f4914488136902777c886a2a"),
 }
 
 
