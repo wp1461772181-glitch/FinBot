@@ -252,6 +252,51 @@ def run_once(
     return OfficialMonitorResult(observed_at=run_time, symbols=results)
 
 
+def record_run(
+    *,
+    started_at: datetime,
+    result: OfficialMonitorResult | None = None,
+    error: str | None = None,
+    completed_at: datetime | None = None,
+) -> None:
+    """Write one pass of this (legacy) monitor to official_monitor_runs_v2, the table every status reader looks at.
+
+    Until 12-06 only the V2 monitor wrote there, so with OFFICIAL_MONITOR_MODE unset (legacy, the box's setting) the
+    newest row stayed the last V2 run of 10-31 and the status tool and /monitor/status said the monitor had stopped.
+    A row from here carries no last_success_watermark, so a later switch to V2 still takes its cursor from its own
+    runs (_prior_watermarks skips rows without one).  A failure to record is logged and never stops the monitor."""
+    from .forecast_v2_models import OfficialMonitorRunV2
+
+    started = _as_utc(started_at, "started_at")
+    finished = _as_utc(completed_at or datetime.now(UTC), "completed_at")
+    per_symbol: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
+    for item in result.symbols if result is not None else ():
+        per_symbol[item.symbol] = {
+            "discovered_count": item.discovered_count, "created_count": item.created_count,
+            "skipped_count": item.skipped_count, "filings": len(item.filings), "error": item.error,
+        }
+        if item.error:
+            errors[item.symbol] = item.error[:500]
+    if error is not None:
+        status = "failed"
+        errors["monitor"] = error[:500]
+    elif errors:
+        status = "failed" if len(errors) == len(per_symbol) else "partial"
+    else:
+        status = "succeeded"
+    try:
+        with SessionLocal() as db:
+            db.add(OfficialMonitorRunV2(
+                status=status, started_at=started, completed_at=finished, per_symbol_results=per_symbol,
+                error_summary=errors or None, next_due_at=started + timedelta(hours=1),
+                evaluation_summary={"status": "not_run", "reason": "legacy_monitor"},
+            ))
+            db.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("official monitor: could not record the run")
+
+
 def _latest_observed_root(
     *, symbol: str, observed_at: datetime, db: Session
 ) -> ForecastSnapshot | None:
