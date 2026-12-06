@@ -62,6 +62,7 @@ from .sec_filings import (
 )
 from .market_data import fetch_daily_prices
 from .market_data_ingestion import ingest_market_data
+from .market_history import history_start
 from .forecast_contract import latest_completed_xnys_session
 from .symbols import normalize_market_symbol
 from .schemas import (
@@ -593,14 +594,15 @@ def get_filing_inventory(symbol: str, db: Session = Depends(get_db)) -> dict:
 # 抓取/读取申报正文并返回覆盖状态。
 @app.post("/market-data/{symbol}/initialize")
 def initialize_market_data(symbol: str) -> dict:
-    """Explicitly seed at most one year of daily prices for one valid ticker."""
+    """Explicitly seed one valid ticker's daily prices, as far back as the benchmark's saved history goes."""
     try:
         normalized = normalize_market_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     end = latest_completed_xnys_session(datetime.now(UTC))
-    start = end - timedelta(days=370)
     try:
+        with SessionLocal() as history_db:
+            start = history_start(history_db, end)
         summary = ingest_market_data([normalized], start, end, datetime.now(UTC), fetcher=fetch_daily_prices)
     except Exception as exc:
         # Provider/database details can contain private response data; expose a
