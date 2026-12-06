@@ -81,7 +81,20 @@ def test_a_stock_the_provider_has_nothing_earlier_for_and_a_provider_failure_are
     def broken(*_):
         raise MarketDataError("provider down")
     report = backfill(["AMD"], apply=True, fetcher=broken, now=NOW)["AMD"]
-    assert report["status"] == "failed" and report["error"] == "MarketDataError"
+    assert report["status"] == "failed" and report["error"] == "MarketDataError" and "reason" not in report
+
+
+def test_a_session_with_no_trade_is_stored_and_a_refused_row_says_which_check_refused_it(seeded):
+    def with_volume(volume):
+        def fetch(symbol, start, end):
+            rows = _days(symbol, start, end)
+            return [DailyPrice(symbol=symbol, trading_date=rows[0].trading_date, open=10.0, high=10.0, low=10.0, close=10.0, volume=volume), *rows[1:]]
+        return fetch
+    refused = backfill(["AMD"], apply=True, fetcher=with_volume(-1), now=NOW)["AMD"]
+    assert refused["status"] == "failed" and refused["reason"] == "provider row volume must be a non-negative integer"
+    assert backfill(["AMD"], apply=True, fetcher=with_volume(0), now=NOW)["AMD"]["status"] == "filled"
+    with SessionLocal() as db:
+        assert db.query(MarketPriceRevision).filter_by(symbol="AMD", trading_date=BENCH_FIRST).one().volume == 0
 
 
 def test_the_initialise_button_seeds_as_far_back_as_the_benchmark(seeded, client, monkeypatch):
