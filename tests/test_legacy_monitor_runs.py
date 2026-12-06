@@ -96,3 +96,33 @@ def test_a_guest_sees_the_run_status_but_not_its_error_text(runs, monkeypatch):
     context = AgentRuntimeContext("custom", "test", "dummy", identity_credential="guest", owner_hash=owner_hash("guest"))
     r = asyncio.run(tools.invoke("query_system_status", {"kind": "monitor", "limit": 1}, context))
     assert r["ok"] and r["data"][0]["status"] == "failed" and "error_summary" not in r["data"][0]
+
+
+def test_a_ticker_sec_does_not_list_is_not_a_failure(runs, monkeypatch):
+    # An ETF the owner holds (ITA, SMH) files nothing with SEC: every pass would otherwise be "partial" and the monitor "degraded".
+    from app.sec_filings import SecTickerNotListedError
+
+    def scan(*, symbol, **kw):
+        if symbol == "SMH":
+            raise SecTickerNotListedError("SEC does not list this ticker; check the symbol spelling or share class")
+        return [], 0, 0
+    monkeypatch.setattr(official_monitor, "scan_sec_filings", scan)
+    monkeypatch.setattr(official_monitor, "_latest_observed_root", lambda **kw: None)
+    with SessionLocal() as db:
+        result = official_monitor.run_once(db=db, provider=object(), symbols=["AAPL", "SMH"], revision_callback=lambda **kw: None)
+    official_monitor.record_run(started_at=result.observed_at, result=result)
+    newest = _rows()[0]
+    assert newest.status == "succeeded" and newest.error_summary is None
+    assert newest.per_symbol_results["SMH"] == {"not_listed": True}
+
+
+def test_only_unlisted_tickers_and_one_failure_is_failed(runs):
+    result = OfficialMonitorResult(observed_at=datetime.now(UTC), symbols=[
+        SymbolMonitorResult(symbol="SMH", not_listed=True), SymbolMonitorResult(symbol="AAPL", error="SEC returned 503")])
+    official_monitor.record_run(started_at=result.observed_at, result=result)
+    assert _rows()[0].status == "failed"
+
+
+def test_the_unlisted_error_is_still_a_sec_filings_error():
+    from app.sec_filings import SecFilingsError, SecTickerNotListedError
+    assert issubclass(SecTickerNotListedError, SecFilingsError)    # every existing handler still catches it
