@@ -80,9 +80,10 @@ STAMP="$(date -u +%Y%m%d-%H%M%S)"
 OK_FILES=()
 
 # 内容指纹：把备份还原成 SQL 文本再取 sha256。pg_restore 每次输出都带随机的 \restrict / \unrestrict 行，先去掉。
+# grep 带 -a：输出被当成二进制时 GNU grep 不逐行输出，指纹会变成前缀的哈希，可能把有变化的备份误判成相同。
 content_sum() {
   local container="$1" file="$2"
-  docker exec -i "$container" pg_restore -f - < "$file" | { grep -vE '^\\(un)?restrict ' || true; } | sha256sum | cut -d' ' -f1
+  docker exec -i "$container" pg_restore -f - < "$file" | { grep -avE '^\\(un)?restrict ' || true; } | sha256sum | cut -d' ' -f1
 }
 
 # 备份一个容器：backup_one 前缀 容器 用户 库名 [unchanged-skip]

@@ -26,7 +26,8 @@ REF="${ARGS[0]:-origin/main}"
 HOST="${HEIBAO_HOST:-heibao-ts}"
 WAIT_MINUTES="${WAIT_MINUTES:-20}"
 KEEP_OLD="${KEEP_OLD:-3}"
-case "$KEEP_OLD" in ''|*[!0-9]*|0) echo "release: KEEP_OLD must be a whole number of at least 1" >&2; exit 1 ;; esac
+case "$KEEP_OLD" in ''|*[!0-9]*) echo "release: KEEP_OLD must be a whole number of at least 1" >&2; exit 1 ;; esac
+[ "$KEEP_OLD" -ge 1 ] || { echo "release: KEEP_OLD must be a whole number of at least 1" >&2; exit 1; }   # also 00, 000
 ROOT=/opt/finbot
 OTHERS="finbot-telegram finbot-wechat finbot-sentinel"
 
@@ -97,6 +98,7 @@ sleep 6
 for s in finbot-api $OTHERS finbot-rag-slim; do echo "\$s \$(systemctl is-active \$s)"; done
 echo "release: $SHA is live; the previous tree is $ROOT/\$OLD"
 for n in \$(ls -d src-old* 2>/dev/null | sed 's/src-old//' | grep -E '^[0-9]+$' | sort -n | head -n -$KEEP_OLD); do
-  rm -rf "src-old\$n" && echo "release: removed src-old\$n (keeping the newest $KEEP_OLD)"
+  rm -rf "src-old\$n" && echo "release: removed src-old\$n (keeping the newest $KEEP_OLD)" || echo "release: could not remove src-old\$n"
 done
+true   # the release is live by now; a tree that could not be removed must not turn it into a failure
 REMOTE
