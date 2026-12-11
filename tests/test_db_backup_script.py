@@ -26,9 +26,14 @@ case "$1" in
     ;;
   pg_restore)
     if [ "$2" = "-f" ]; then
-      # 还原成 SQL 文本：像真的 pg_restore 一样每次带一行随机的 \restrict
+      # 还原成 SQL 文本：像真的 pg_restore 一样每次带一行随机的 \restrict，结尾有 pg_dump 的完成标记
+      case "${FAKE_SQL:-full}" in
+        empty) cat > /dev/null; exit 0 ;;
+        truncated) head -c 1000; echo; exit 0 ;;
+      esac
       echo "\\restrict $RANDOM$RANDOM"
       cat; echo
+      echo "--"; echo "-- PostgreSQL database dump complete"; echo "--"; echo
       echo "\\unrestrict $RANDOM$RANDOM"
       exit "${FAKE_SQL_RC:-0}"
     fi
@@ -247,3 +252,18 @@ def test_when_the_fingerprint_fails_the_dump_is_saved(env):
     r = run(e, **vec, FAKE_SQL_RC="1")
     assert r.returncode == 0, r.stdout + r.stderr
     assert len(list(backup_dir.glob("pgvector-*.dump"))) == 2
+
+
+@pytest.mark.parametrize("sql", ["empty", "truncated"])
+def test_an_incomplete_fingerprint_never_drops_a_changed_dump(env, sql):
+    # pg_restore 什么都不输出（或输出被截断）却返回 0：两边哈希会一样，绝不能因此丢掉有变化的备份
+    e, backup_dir, _, _ = env
+    vec = {"PGVECTOR_DB_USER": "vu", "PGVECTOR_DB_NAME": "vdb"}
+    assert run(e, **vec).returncode == 0
+    import time
+
+    time.sleep(1.1)
+    r = run(e, **vec, FAKE_SQL=sql, FAKE_DUMP_CHAR="y")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(list(backup_dir.glob("pgvector-*.dump"))) == 2
+    assert "指纹算不出来，照常另存" in r.stdout

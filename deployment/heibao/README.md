@@ -10,6 +10,8 @@
 
 行为：`docker exec <容器> pg_dump -Fc` 写入 `/opt/finbot/backups/db/finbot-YYYYmmdd-HHMMSS.dump`（UTC 时间；向量库为 `pgvector-...dump`）。先写 `.partial`，用 `pg_restore --list` 校验可读且大于 1 MB 后才改成正式名；权限 600，目录 700。成功后才清理旧文件，只匹配 `finbot-*.dump` / `pgvector-*.dump`，默认各保留最近 14 份；目录里其它文件不动。可用空间低于 2 GB 时拒绝备份。成功状态写入 `last-success.txt`。密码不会被读取或输出（容器内走本地 socket）。
 
+向量库（2026-12-11 起）内容和最近一份相同时不另存：两边都用 `pg_restore -f -` 还原成 SQL 文本、去掉随机的 `\restrict` 行后比 sha256，日志写「内容与 … 相同，不另存」，`last-success.txt` 记那份已有的文件。所以向量库备份的日期停在几天前是正常的，说明这几天知识库没变。指纹算不出来（输出为空、被截断、出错）就照常另存，日志写「内容指纹算不出来，照常另存」。主库每次都另存。
+
 ### 安装
 
 ```bash

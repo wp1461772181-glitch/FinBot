@@ -80,10 +80,13 @@ STAMP="$(date -u +%Y%m%d-%H%M%S)"
 OK_FILES=()
 
 # 内容指纹：把备份还原成 SQL 文本再取 sha256。pg_restore 每次输出都带随机的 \restrict / \unrestrict 行，先去掉。
-# grep 带 -a：输出被当成二进制时 GNU grep 不逐行输出，指纹会变成前缀的哈希，可能把有变化的备份误判成相同。
+# 必须读到 pg_dump 的结尾标记才算数：输出为空、被截断或任何一步出错，都返回失败，由调用方照常另存，
+# 免得两份不完整的输出哈希相同，把有变化的备份当成相同丢掉。
 content_sum() {
   local container="$1" file="$2"
-  docker exec -i "$container" pg_restore -f - < "$file" | { grep -avE '^\\(un)?restrict ' || true; } | sha256sum | cut -d' ' -f1
+  docker exec -i "$container" pg_restore -f - < "$file" \
+    | awk '/^\\(un)?restrict /{next} {print} $0=="-- PostgreSQL database dump complete"{done=1} END{exit done ? 0 : 3}' \
+    | sha256sum | cut -d' ' -f1
 }
 
 # 备份一个容器：backup_one 前缀 容器 用户 库名 [unchanged-skip]
@@ -111,14 +114,19 @@ backup_one() {
     shopt -s nullglob
     for f in "$BACKUP_DIR/${prefix}"-*.dump; do prev="$f"; done
     shopt -u nullglob
-    # 指纹算不出来（任一边失败）就照常另存，不冒险少存。
-    if [ -n "$prev" ] && new_sum="$(content_sum "$container" "$PARTIAL")" && prev_sum="$(content_sum "$container" "$prev")" \
-       && [ -n "$new_sum" ] && [ "$new_sum" = "$prev_sum" ]; then
-      rm -f -- "$PARTIAL"
-      PARTIAL=""
-      log "$container 内容与 $(basename "$prev") 相同，不另存"
-      OK_FILES+=("$(basename "$prev") $(wc -c < "$prev" | tr -d '[:space:]')")
-      return 0
+    if [ -n "$prev" ]; then
+      # 指纹算不出来（任一边失败）就照常另存，不冒险少存，并留一行日志，免得去重悄悄失效。
+      if new_sum="$(content_sum "$container" "$PARTIAL")" && prev_sum="$(content_sum "$container" "$prev")"; then
+        if [ "$new_sum" = "$prev_sum" ]; then
+          rm -f -- "$PARTIAL"
+          PARTIAL=""
+          log "$container 内容与 $(basename "$prev") 相同，不另存"
+          OK_FILES+=("$(basename "$prev") $(wc -c < "$prev" | tr -d '[:space:]')")
+          return 0
+        fi
+      else
+        log "$container 内容指纹算不出来，照常另存"
+      fi
     fi
   fi
   mv -- "$PARTIAL" "$final"
