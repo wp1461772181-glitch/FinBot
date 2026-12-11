@@ -11,7 +11,9 @@
 #   3. upload `git archive <ref>` to /opt/finbot/incoming-<sha>.tar.gz and unpack it into /opt/finbot/src-new;
 #   4. stop telegram, wechat, sentinel and the API; move src to the next free src-oldNNN; move src-new to src; carry .env and data/ over;
 #   5. start the API and wait for /health (3 minutes).  If it does not come up, put the old tree back, start everything again and exit 1;
-#   6. start the other three and print each service's state.
+#   6. start the other three and print each service's state;
+#   7. keep the newest KEEP_OLD (3) previous trees for a manual rollback and remove older src-oldNNN; the uploaded archive is
+#      removed once unpacked (12-11: 17 old trees and 17 archives had piled up, about 660 MB).
 # It never touches boot settings, mounts, the network or Tailscale.  Stopping is by service name (systemctl), never pkill.
 set -euo pipefail
 
@@ -23,6 +25,9 @@ done
 REF="${ARGS[0]:-origin/main}"
 HOST="${HEIBAO_HOST:-heibao-ts}"
 WAIT_MINUTES="${WAIT_MINUTES:-20}"
+KEEP_OLD="${KEEP_OLD:-3}"
+case "$KEEP_OLD" in ''|*[!0-9]*) echo "release: KEEP_OLD must be a whole number of at least 1" >&2; exit 1 ;; esac
+[ "$KEEP_OLD" -ge 1 ] || { echo "release: KEEP_OLD must be a whole number of at least 1" >&2; exit 1; }   # also 00, 000
 ROOT=/opt/finbot
 OTHERS="finbot-telegram finbot-wechat finbot-sentinel"
 
@@ -59,7 +64,7 @@ BACKUP="$(ssh -n "$HOST" "find $ROOT/backups/db -maxdepth 1 -name 'finbot-*.dump
 [ -n "$BACKUP" ] || { echo "release: no fresh backup found; nothing was changed" >&2; exit 1; }
 echo "release: backup $BACKUP"
 
-git archive --format=tar.gz "$SHA" | ssh "$HOST" "sudo tee $ROOT/incoming-$SHA.tar.gz >/dev/null && sudo rm -rf $ROOT/src-new && sudo mkdir $ROOT/src-new && sudo tar -xzf $ROOT/incoming-$SHA.tar.gz -C $ROOT/src-new && test -f $ROOT/src-new/app/main.py"
+git archive --format=tar.gz "$SHA" | ssh "$HOST" "sudo tee $ROOT/incoming-$SHA.tar.gz >/dev/null && sudo rm -rf $ROOT/src-new && sudo mkdir $ROOT/src-new && sudo tar -xzf $ROOT/incoming-$SHA.tar.gz -C $ROOT/src-new && test -f $ROOT/src-new/app/main.py && sudo rm -f $ROOT/incoming-$SHA.tar.gz"
 
 # shellcheck disable=SC2087  # the remote script is meant to expand there
 ssh "$HOST" "sudo bash -s" <<REMOTE
@@ -92,4 +97,8 @@ systemctl start $OTHERS || true
 sleep 6
 for s in finbot-api $OTHERS finbot-rag-slim; do echo "\$s \$(systemctl is-active \$s)"; done
 echo "release: $SHA is live; the previous tree is $ROOT/\$OLD"
+for n in \$(ls -d src-old* 2>/dev/null | sed 's/src-old//' | grep -E '^[0-9]+$' | sort -n | head -n -$KEEP_OLD); do
+  rm -rf "src-old\$n" && echo "release: removed src-old\$n (keeping the newest $KEEP_OLD)" || echo "release: could not remove src-old\$n"
+done
+true   # the release is live by now; a tree that could not be removed must not turn it into a failure
 REMOTE

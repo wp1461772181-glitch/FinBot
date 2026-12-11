@@ -43,9 +43,7 @@ from .agent_faq_seed import seed_faq
 from .material_analysis_api import router as material_analysis_router
 from .localization_api import router as localization_router
 from .event_provider import EventProviderError, configured_deepseek_model, create_deepseek_provider_from_env
-from .forecast_refresh import ForecastRefreshError, get_forecast_refresh_report, run_forecast_refresh, target_window
 from .forecast_v2_api import router as forecast_v2_router
-from .on_demand_forecast import OnDemandForecastError, create_on_demand_forecast
 from .research_workflow import (
     DEFAULT_DOCUMENT_DIRECTORY,
     ResearchWorkflowError,
@@ -482,6 +480,8 @@ def create_forecast_refresh_run(
     payload: ForecastRefreshRequest, db: Session = Depends(get_db)
 ) -> dict:
     """Run one saved-event rolling refresh using only fixed trusted local inputs."""
+    from .forecast_refresh import ForecastRefreshError, run_forecast_refresh
+
     try:
         model = configured_deepseek_model()
         result = run_forecast_refresh(
@@ -502,6 +502,8 @@ def create_forecast_refresh_run(
 # 读取旧刷新运行报告。
 @app.get("/forecast-refresh-runs/{snapshot_id}", response_model=ForecastRefreshResponse)
 def get_forecast_refresh_run(snapshot_id: UUID, db: Session = Depends(get_db)) -> dict:
+    from .forecast_refresh import ForecastRefreshError, get_forecast_refresh_report
+
     try:
         return get_forecast_refresh_report(snapshot_id=snapshot_id, db=db).as_dict()
     except ForecastRefreshError as exc:
@@ -516,6 +518,8 @@ def get_dashboard(symbol: str, db: Session = Depends(get_db)) -> dict:
     This endpoint deliberately never creates a mock forecast, loads a model,
     calls an LLM, or modifies a database row.
     """
+    from .forecast_refresh import ForecastRefreshError, get_forecast_refresh_report
+
     normalized_symbol = normalize_symbol(symbol)
     if not is_valid_symbol(normalized_symbol):
         raise HTTPException(status_code=422, detail="symbol must contain 1-5 ASCII letters")
@@ -814,6 +818,9 @@ def create_forecast(payload: ForecastRequest, db: Session = Depends(get_db)) -> 
 @app.post("/forecast-runs", response_model=ForecastRunResponse, status_code=status.HTTP_201_CREATED)
 def create_forecast_run(payload: ForecastRunRequest, db: Session = Depends(get_db)) -> dict:
     """Refresh observed daily bars and append one real numeric forecast snapshot."""
+    from .forecast_refresh import target_window
+    from .on_demand_forecast import OnDemandForecastError, create_on_demand_forecast
+
     try:
         snapshot = create_on_demand_forecast(symbol=payload.symbol, db=db)
         return {
