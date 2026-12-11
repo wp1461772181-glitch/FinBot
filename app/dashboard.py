@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from .features import BENCHMARK_SYMBOL
 from .evidence_revision_models import EvidenceRevision
-from .forecast_refresh import PROJECT_ROOT, target_window
 from .market_data import YAHOO_SOURCE
 from .models import ForecastRevision, ForecastSnapshot, MarketPrice, MarketPriceRevision
 from .schemas import (
@@ -25,6 +24,9 @@ from .schemas import (
 )
 
 
+# Same root as forecast_refresh.PROJECT_ROOT; not imported from there so that loading the
+# API does not pull the offline forecast model stack (pandas/sklearn/scipy) into memory.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TRUSTED_EVALUATION_DIRECTORY = PROJECT_ROOT / "artifacts" / "week4-2026-09-10"
 _METRIC_NAMES = ("accuracy", "balanced_accuracy", "brier_multiclass", "log_loss", "macro_f1")
 _EVALUATION_MODELS = ("logistic_calibrated", "logistic_raw", "baseline_class_prior")
@@ -116,6 +118,7 @@ def dashboard_snapshot_entries(
     """
     if not snapshots:
         return []
+    from .forecast_refresh import target_window
 
     snapshots_by_id = {snapshot.id: snapshot for snapshot in snapshots}
     revisions = db.query(ForecastRevision).filter(ForecastRevision.snapshot_id.in_(snapshots_by_id)).all()

@@ -79,11 +79,18 @@ fi
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 OK_FILES=()
 
-# 备份一个容器：backup_one 前缀 容器 用户 库名
+# 内容指纹：把备份还原成 SQL 文本再取 sha256。pg_restore 每次输出都带随机的 \restrict / \unrestrict 行，先去掉。
+content_sum() {
+  local container="$1" file="$2"
+  docker exec -i "$container" pg_restore -f - < "$file" | { grep -vE '^\\(un)?restrict ' || true; } | sha256sum | cut -d' ' -f1
+}
+
+# 备份一个容器：backup_one 前缀 容器 用户 库名 [unchanged-skip]
+# 带 unchanged-skip 时，内容和最近一份相同就不另存（向量库：12-11 盒上 14 份几乎一模一样，占 1 GB）。
 backup_one() {
-  local prefix="$1" container="$2" user="$3" db="$4"
+  local prefix="$1" container="$2" user="$3" db="$4" dedupe="${5:-}"
   local final="$BACKUP_DIR/${prefix}-${STAMP}.dump"
-  local size
+  local size prev f new_sum prev_sum
   PARTIAL="$final.partial"
   umask 077
   log "开始备份 $container -> $(basename "$final")"
@@ -98,6 +105,21 @@ backup_one() {
     FAIL_MSG="$container 备份文件校验失败（pg_restore --list 读不了）"; return 1
   fi
   chmod -- 600 "$PARTIAL"
+  if [ "$dedupe" = "unchanged-skip" ]; then
+    prev=""
+    shopt -s nullglob
+    for f in "$BACKUP_DIR/${prefix}"-*.dump; do prev="$f"; done
+    shopt -u nullglob
+    # 指纹算不出来（任一边失败）就照常另存，不冒险少存。
+    if [ -n "$prev" ] && new_sum="$(content_sum "$container" "$PARTIAL")" && prev_sum="$(content_sum "$container" "$prev")" \
+       && [ -n "$new_sum" ] && [ "$new_sum" = "$prev_sum" ]; then
+      rm -f -- "$PARTIAL"
+      PARTIAL=""
+      log "$container 内容与 $(basename "$prev") 相同，不另存"
+      OK_FILES+=("$(basename "$prev") $(wc -c < "$prev" | tr -d '[:space:]')")
+      return 0
+    fi
+  fi
   mv -- "$PARTIAL" "$final"
   PARTIAL=""
   log "完成 $(basename "$final")，${size} 字节，校验通过"
@@ -128,7 +150,7 @@ backup_one finbot "$PG_CONTAINER" "$PG_USER" "$PG_DB" || exit 1
 prune finbot
 
 if [ -n "${PGVECTOR_DB_USER:-}" ] && [ -n "${PGVECTOR_DB_NAME:-}" ]; then
-  backup_one pgvector "$PGVECTOR_CONTAINER" "$PGVECTOR_DB_USER" "$PGVECTOR_DB_NAME" || exit 1
+  backup_one pgvector "$PGVECTOR_CONTAINER" "$PGVECTOR_DB_USER" "$PGVECTOR_DB_NAME" unchanged-skip || exit 1
   prune pgvector
 else
   log "向量库未配置，已跳过（需要 PGVECTOR_DB_USER 与 PGVECTOR_DB_NAME）"

@@ -22,9 +22,16 @@ container="$1"; shift
 case "$1" in
   pg_dump)
     if [ "$container" = "${FAKE_DUMP_FAIL_CONTAINER:-}" ]; then exit 1; fi
-    head -c "${FAKE_DUMP_BYTES:-2000000}" /dev/zero | tr '\0' 'x'
+    head -c "${FAKE_DUMP_BYTES:-2000000}" /dev/zero | tr '\0' "${FAKE_DUMP_CHAR:-x}"
     ;;
   pg_restore)
+    if [ "$2" = "-f" ]; then
+      # 还原成 SQL 文本：像真的 pg_restore 一样每次带一行随机的 \restrict
+      echo "\\restrict $RANDOM$RANDOM"
+      cat; echo
+      echo "\\unrestrict $RANDOM$RANDOM"
+      exit "${FAKE_SQL_RC:-0}"
+    fi
     cat > /dev/null
     exit "${FAKE_RESTORE_RC:-0}"
     ;;
@@ -198,3 +205,45 @@ def test_the_conversation_files_are_archived_checked_and_kept_like_the_dumps(env
         assert names == ["attachments", "attachments/11111111-2222-4333-8444-555555555555"]
     assert archives[-1].name in (backup_dir / "last-success.txt").read_text(encoding="utf-8")
     assert not list(backup_dir.glob("*.partial"))
+
+
+def test_an_unchanged_vector_store_is_not_saved_again(env):
+    e, backup_dir, _, _ = env
+    vec = {"PGVECTOR_DB_USER": "vu", "PGVECTOR_DB_NAME": "vdb"}
+    assert run(e, **vec).returncode == 0
+    first = sorted(backup_dir.glob("pgvector-*.dump"))
+    assert len(first) == 1
+    import time
+
+    time.sleep(1.1)  # 文件名的时间戳精确到秒
+    r = run(e, **vec)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(backup_dir.glob("pgvector-*.dump")) == first
+    assert "不另存" in r.stdout
+    assert len(list(backup_dir.glob("finbot-*.dump"))) == 2  # 主库照常每次另存
+    assert first[0].name in (backup_dir / "last-success.txt").read_text(encoding="utf-8")
+    assert not list(backup_dir.glob("*.partial"))
+
+
+def test_a_changed_vector_store_is_saved(env):
+    e, backup_dir, _, _ = env
+    vec = {"PGVECTOR_DB_USER": "vu", "PGVECTOR_DB_NAME": "vdb"}
+    assert run(e, **vec).returncode == 0
+    import time
+
+    time.sleep(1.1)
+    r = run(e, **vec, FAKE_DUMP_CHAR="y")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(list(backup_dir.glob("pgvector-*.dump"))) == 2
+
+
+def test_when_the_fingerprint_fails_the_dump_is_saved(env):
+    e, backup_dir, _, _ = env
+    vec = {"PGVECTOR_DB_USER": "vu", "PGVECTOR_DB_NAME": "vdb"}
+    assert run(e, **vec).returncode == 0
+    import time
+
+    time.sleep(1.1)
+    r = run(e, **vec, FAKE_SQL_RC="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(list(backup_dir.glob("pgvector-*.dump"))) == 2
