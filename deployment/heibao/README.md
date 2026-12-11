@@ -154,7 +154,7 @@ deployment/heibao/release.sh            # 默认发布 origin/main；也可以�
 # 还没跑完就放弃发布、什么都不动；确实要马上发，加 --force-busy
 ```
 
-脚本按顺序做六件事，任何一步失败就停下：
+脚本按顺序做七件事，任何一步失败就停下：
 
 1. 核对这个提交已经合进 origin/main，并且盒子能连上。
 2. 备份数据库。
@@ -162,6 +162,7 @@ deployment/heibao/release.sh            # 默认发布 origin/main；也可以�
 4. 停服务、整树替换：旧树改名为下一个 `src-oldNNN`，并把 `.env` 和 `data/` 搬到新树。
 5. 起接口并等 `/health`。3 分钟内起不来，就自动换回旧树并重新起服务，然后报错退出。
 6. 起其余三个服务，打印每个服务的状态。
+7. 只留最近 3 份旧树（`KEEP_OLD` 可改），更早的 `src-oldNNN` 删掉；上传的代码包解开后就删（12-11 前不清理，攒了 17 份旧树和 17 个包，约 660 MB）。
 
 它不碰启动参数、挂载、网络和 Tailscale，停服务一律按服务名，不用 pkill。
 
@@ -171,3 +172,10 @@ deployment/heibao/release.sh            # 默认发布 origin/main；也可以�
 - 他在对话里发的文件存在 `/opt/finbot/files/attachments`，按文件 id 命名，不在源码树里（发布时整树替换，不会带走，也不会在每个旧树里留一份）。位置由 `.env` 的 `FINBOT_ATTACHMENTS_DIR` 指定；没设时代码默认用源码下的 `data/attachments`（本机和测试用）。
 - 每日备份把整个目录打成 `files-<时间>.tar.gz`，和数据库备份一样保留最近 14 份。
 - 读 Excel 用 `openpyxl`（盒上 venv 已装，`pyproject.toml` 已写入）。
+
+## 接口进程的内存设置（2026-12-11）
+
+`finbot-api.service.d/memory.conf` 装到 `/etc/systemd/system/finbot-api.service.d/`，然后
+`systemctl daemon-reload && systemctl restart finbot-api`。它让 glibc 只开两个内存分配区（`MALLOC_ARENA_MAX=2`）。
+12-11 时接口刚启动约 250 MB，跑 4.5 天后约 1 GB，涨的原因没查明；这个设置是试验，过几天看占用再定去留。
+同日起接口启动不再载入离线预测用的 sklearn / scipy（约 110 MB），只在调用那几个旧预测接口时才载入。
