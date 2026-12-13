@@ -15,9 +15,10 @@ from tests.test_agent_bots import GUEST, H, KEY_A, KEY_B, _keys_absent, owner  #
 def probes(monkeypatch):
     """Record what the provider would have been sent instead of calling it."""
     import app.agent_chat_api as chat_api
-    sent = {"hello": [], "models": []}
+    sent = {"hello": [], "models": [], "limits": []}
 
     async def hello(request, messages, max_tokens):
+        sent["limits"].append(max_tokens)
         sent["hello"].append(request)
         return ChatResponse(content="hi", model=request.model)
 
@@ -34,6 +35,7 @@ def test_test_and_discovery_use_the_typed_key_and_never_echo_it(owner, client, p
     tested = client.post("/agent-chat/model-catalog/test", headers=H, json=body)
     assert tested.status_code == 200 and tested.json() == {"ok": True, "model": "deepseek-chat"}
     assert probes["hello"][0].api_key.get_secret_value() == KEY_A
+    assert probes["limits"] == [512]
     listed = client.post("/agent-chat/model-catalog/models", headers=H, json={"provider": "deepseek", "api_key": KEY_A})
     assert listed.json()["models"][0]["id"] == "deepseek-chat"
     for response in (tested, listed):

@@ -224,7 +224,8 @@ async def test_model_endpoint(body: ModelProbeBody, x_chat_session: str | None =
                               api_key=key, messages=[])
     except ValidationError:
         raise HTTPException(422, "invalid_model_request") from None
-    reply = await _limited_call(request, [{"role": "user", "content": "hello. Reply briefly."}], 64)
+    # Ember can exhaust a 64-token probe before returning any visible text.
+    reply = await _limited_call(request, [{"role": "user", "content": "hello. Reply briefly."}], 512)
     return {"ok": True, "model": reply.model}
 
 
