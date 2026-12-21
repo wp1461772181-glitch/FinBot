@@ -225,11 +225,17 @@ async def _call(payload: ChatRequest, messages: list[dict[str, str]], max_tokens
         return await _call_provider(payload, messages, max_tokens, call)
 
 
+def output_limit_field(provider: str, model: str) -> str:
+    if provider == "openai" and model == "gpt-6.3-astra":
+        return "max_completion_tokens"
+    return "max_tokens"
+
+
 async def _call_provider(payload: ChatRequest, messages: list[dict[str, str]], max_tokens: int, call) -> ChatResponse:
     headers = {"Authorization": f"Bearer {payload.api_key.get_secret_value()}", "Content-Type": "application/json"}
     if payload.provider == "openrouter":
         headers["X-Title"] = "FinBot"
-    body = {"model": payload.model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages], "max_tokens": max_tokens}
+    body = {"model": payload.model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages], output_limit_field(payload.provider, payload.model): max_tokens}
     if payload.provider == "minimax": body["reasoning_split"] = True
     try:
         target = (payload.base_url or PROVIDERS.get(payload.provider, BASE_URLS.get(payload.provider, ""))).rstrip("/")

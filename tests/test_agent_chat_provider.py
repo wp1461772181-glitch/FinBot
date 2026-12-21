@@ -277,3 +277,18 @@ def test_decision_request_sends_the_bot_effort_and_without_one_keeps_the_environ
     assert seen[0]["reasoning"] == {"effort": "high"}
     assert seen[1]["reasoning"] == {"effort": "low"}
     assert set(seen[1]) == {"model", "messages", "max_tokens", "stream", "reasoning"}
+
+
+@pytest.mark.parametrize("service,model,field", [
+    ("openai", "gpt-6.3-astra", "max_completion_tokens"),
+    ("openai", "gpt-4o-mini", "max_tokens"),
+    ("custom", "gpt-6.3-astra", "max_tokens"),
+])
+def test_decision_output_limit(monkeypatch, service, model, field):
+    async def capture(provider_name, key, body, base_url, **kwargs):
+        return body
+
+    monkeypatch.setattr(provider, "_post", capture)
+    body = asyncio.run(provider.decision_request(service, model, "unused", [], []))
+    assert body[field] == provider.MAX_OUTPUT_TOKENS
+    assert set(body) & {"max_completion_tokens", "max_tokens"} == {field}
