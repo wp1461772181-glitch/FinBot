@@ -7,7 +7,7 @@ import re
 from contextlib import AsyncExitStack,asynccontextmanager
 from contextvars import ContextVar
 from fastapi import HTTPException
-from .agent_chat_api import PROVIDERS, BASE_URLS, PinnedPublicTransport, model_transport
+from .agent_chat_api import output_limit_field, PROVIDERS, BASE_URLS, PinnedPublicTransport, model_transport
 from .agent_progress import progress_watchdog, mark_progress
 from .agent_workflow.fp_flags import flag
 from . import model_usage
@@ -213,7 +213,7 @@ async def decision_request(provider, model, api_key, messages, schemas, base_url
         from . import anthropic_native
         if anthropic_native.use_native(provider):return await anthropic_native.decision_request(model,api_key,messages,schemas,reasoning_effort,**_named(catalog_name))
     if any(isinstance(m,dict) and "cache_point" in m for m in messages):messages=[{k:v for k,v in m.items() if k!="cache_point"} for m in messages]  # kernel-private mark
-    body={"model":model,"messages":messages,"max_tokens":MAX_OUTPUT_TOKENS,"stream":True}
+    body={"model":model,"messages":messages,output_limit_field(provider, model):MAX_OUTPUT_TOKENS,"stream":True}
     if schemas: body.update(tools=schemas,tool_choice="auto")
     if provider=="minimax":body["reasoning_split"]=True
     body.update(reasoning_options(provider,reasoning_effort,model))
@@ -388,7 +388,7 @@ async def stream_answer(provider,model,api_key,messages,reasoning_collector=None
         async for piece in _stream_answer_request(provider,model,api_key,messages,reasoning_collector,base_url,call):yield piece
 
 async def _stream_answer_request(provider,model,api_key,messages,reasoning_collector,base_url,call):
-    body={'model':model,'messages':messages,'max_tokens':MAX_OUTPUT_TOKENS,'stream':True}
+    body={'model':model,'messages':messages,output_limit_field(provider, model):MAX_OUTPUT_TOKENS,'stream':True}
     if provider=='minimax':body['reasoning_split']=True
     body.update(reasoning_options(provider,model=model))
     headers={'Authorization':f'Bearer {api_key}','Content-Type':'application/json'}
