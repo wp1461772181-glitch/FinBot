@@ -208,7 +208,19 @@ def endpoint(provider, base_url=None):
 def _named(catalog_name):
     """The ledger's catalog name, passed on only when there is one (a caller or a test double that takes none is left alone)."""
     return {"catalog_name":catalog_name} if catalog_name else {}
+
+
+def uses_responses(provider, model, base_url=None):
+    # Astra's Chat Completions endpoint rejects function tools at every supported effort.
+    # Never redirect a custom endpoint (or its authorization header) to OpenAI.
+    return (provider == "openai" and model == "gpt-6.3-astra"
+            and endpoint(provider, base_url) == "https://api.openai.com/v1/chat/completions")
+
+
 async def decision_request(provider, model, api_key, messages, schemas, base_url=None, reasoning_effort=None, catalog_name=None):
+    if schemas and uses_responses(provider, model, base_url):
+        from .openai_responses import request
+        return await request(model, api_key, messages, schemas, base_url, reasoning_effort, catalog_name)
     if provider=="anthropic":
         from . import anthropic_native
         if anthropic_native.use_native(provider):return await anthropic_native.decision_request(model,api_key,messages,schemas,reasoning_effort,**_named(catalog_name))
@@ -219,8 +231,11 @@ async def decision_request(provider, model, api_key, messages, schemas, base_url
     body.update(reasoning_options(provider,reasoning_effort,model))
     return await _post(provider,api_key,body,base_url,**_named(catalog_name))
 async def stream_decision(provider,model,api_key,messages,schemas,*,base_url=None,reasoning_effort=None,on_text=None,keep_thinking=True,cache=True,catalog_name=None):
-    """decision_request with the answer text reported through ``await on_text(piece)`` as it is generated (Anthropic native);
+    """decision_request with the answer text reported through ``await on_text(piece)`` as it is generated (Anthropic native and Astra tools);
     other providers answer first and report the whole text once.  Same (data, message) return as decision_request."""
+    if schemas and uses_responses(provider, model, base_url):
+        from .openai_responses import request
+        return await request(model, api_key, messages, schemas, base_url, reasoning_effort, catalog_name, on_text)
     if provider=="anthropic":
         from . import anthropic_native
         if anthropic_native.use_native(provider):
@@ -243,7 +258,7 @@ MAX_LINE_BYTES=4_000_000
 MAX_REASONING_BYTES=4_000_000
 
 
-async def _events(response):
+async def _events(response, *, responses=False):
     """Bounded SSE parser. Transport keepalives never renew the progress clock."""
     buffer=b''; total=0; done=False
     # Data events yielded so far.  A check that fails on the next event reports that event's number (1-based).
@@ -266,6 +281,11 @@ async def _events(response):
             try:
                 if not isinstance(event,dict):raise ValueError()
                 if 'error' in event:raise HTTPException(502,'provider_error')
+                if responses:
+                    # Responses has typed events and terminates at response.completed, not [DONE].
+                    produced+=1
+                    yield event
+                    continue
                 choices=event.get('choices')
                 if choices==[] and isinstance(event.get('usage'),dict):
                     produced+=1;yield event;continue

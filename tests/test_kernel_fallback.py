@@ -379,3 +379,15 @@ def test_the_label_of_an_earlier_answer_is_not_sent_back_as_the_assistants_words
         "答案一", "我们可以用备用模型「x」回答。（这条由备用模型「x」回答。）后面还有", "没有标签的回答"]
     assert history[1]["content"].endswith(LABEL)                     # the caller's list is not changed
     assert prompt.build_messages("三", make_context(), history) == sent       # the same every turn
+
+
+def test_astra_encrypted_output_never_reaches_backup_or_events(backup):
+    calls = [call("c1", "query_financials", {"symbol": "AAPL"})]
+    first = {**step(calls=calls), "extra": {"_openai_output": [{"type": "reasoning", "encrypted_content": "private-state"}]}}
+    fake = backup.scripted([first, timeout()], [step(text="完成")])
+    _, events = run_turn(make_context(provider="openai", model="gpt-6.3-astra"))
+    assert "private-state" in str(fake.calls[1]["messages"])
+    assert "private-state" not in str(events)
+    handed = fake.on(BACKUP["model"])[0]["messages"]
+    assert "private-state" not in str(handed)
+    assert handed[-2]["tool_calls"] == calls

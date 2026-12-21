@@ -328,8 +328,10 @@ def _reasoning_fields(entry: dict) -> dict:
     Any other provider in agent_chat_provider.NATIVE_EFFORTS: that provider's own table (no OpenRouter answer is
     borrowed for it).  Nothing otherwise: an unknown provider keeps the browser's fallback."""
     if entry.get("provider") != "openrouter":
-        from .agent_chat_provider import NATIVE_EFFORTS
-        if entry.get("provider") == "anthropic":
+        from .agent_chat_provider import NATIVE_EFFORTS, uses_responses
+        if uses_responses(entry.get("provider"), entry.get("model"), entry.get("base_url")):
+            tiers = ("low", "medium", "high", "xhigh")
+        elif entry.get("provider") == "anthropic":
             from .anthropic_native import display_efforts
             tiers = display_efforts(entry.get("model"))
         elif entry.get("provider") == "siliconflow":

@@ -63,7 +63,7 @@ CAP_NOTE = "系统事实：已达到本轮的查询上限。请用现有资料�
 
 BACKUP_LINE = "\n\n（这条由备用模型「{name}」回答。）"
 BACKUP_NARRATION = "主模型这一步没有成功，改用备用模型「{name}」继续。"
-PRIVATE_KEYS = ("_anthropic_content",)    # what a native Anthropic reply keeps for itself (signed thinking): another model cannot take it
+PRIVATE_KEYS = ("_anthropic_content", "_openai_output")  # provider-specific reasoning and tool state stay with their model
 
 
 @dataclass
@@ -260,9 +260,9 @@ async def _model_step(run: _Run, tool_schemas: list[dict], *, tier: str | None =
 
 
 def _streams(use: "ModelUse") -> bool:
-    """Whether this model's answer text arrives piece by piece (Anthropic native); the others report the whole text once, after the call."""
+    """Whether this model's kernel answer arrives piece by piece."""
     from .. import anthropic_native
-    return anthropic_native.use_native(use.provider)
+    return anthropic_native.use_native(use.provider) or provider.uses_responses(use.provider, use.model, use.base_url)
 
 
 class TryDropped(Exception):
