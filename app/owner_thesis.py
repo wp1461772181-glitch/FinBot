@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import owner_views, thesis_metrics as metrics
 from .agent_chat_models import OwnerView, ViewAssumption, ViewAssumptionCheck
@@ -272,12 +272,14 @@ def update(owner_hash: str, symbol: str, changes: list[dict], *, at: datetime | 
 
 
 def _with_checks(db, owner_hash: str, rows) -> list[dict]:
-    """Serialize ``rows`` each with ``checks`` (newest first) and ``latest_check`` (the current state of the assumption, or None)."""
+    """Serialize ``rows`` each with ``checks`` (newest FILING first, by filed_at or else created_at) and ``latest_check`` (the current state of the
+    assumption, or None): a check written late for an earlier filing never replaces the one of a later filing."""
     ids = [r.id for r in rows]
     by_assumption: dict[uuid.UUID, list[dict]] = {}
     if ids:
         for check in db.scalars(select(ViewAssumptionCheck).where(ViewAssumptionCheck.owner_hash == owner_hash, ViewAssumptionCheck.assumption_id.in_(ids))
-                                .order_by(ViewAssumptionCheck.created_at.desc(), ViewAssumptionCheck.id)):
+                                .order_by(func.coalesce(ViewAssumptionCheck.filed_at, ViewAssumptionCheck.created_at).desc(),
+                                          ViewAssumptionCheck.created_at.desc(), ViewAssumptionCheck.id.desc())):
             by_assumption.setdefault(check.assumption_id, []).append(serialize_check(check))
     return [{**serialize_assumption(r), "checks": by_assumption.get(r.id, []), "latest_check": (by_assumption.get(r.id) or [None])[0]} for r in rows]
 
@@ -360,7 +362,7 @@ def latest_check(owner_hash: str, assumption_id) -> dict | None:
         return None
     with SessionLocal() as db:
         row = db.scalar(select(ViewAssumptionCheck).where(ViewAssumptionCheck.owner_hash == owner_hash, ViewAssumptionCheck.assumption_id == key)
-                        .order_by(ViewAssumptionCheck.created_at.desc()).limit(1))
+                        .order_by(func.coalesce(ViewAssumptionCheck.filed_at, ViewAssumptionCheck.created_at).desc(), ViewAssumptionCheck.created_at.desc(), ViewAssumptionCheck.id.desc()).limit(1))
         return serialize_check(row) if row else None
 
 

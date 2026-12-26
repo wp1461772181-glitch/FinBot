@@ -33,6 +33,8 @@ _CONFIRM_BY_OWNER = "这是 owner 自己的同意动作（点确认/跳过/稍�
 _READ_ONLY_TEST = "只读的连通或试跑，不改任何数据"
 
 OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
+    ("POST", "/agent-chat/dossiers/{symbol}/notes"): _no("固定哪条回答到标的档案由用户本人在网页上明确选择，助手不应自行决定或代为整理固定内容"),
+    ("DELETE", "/agent-chat/dossiers/{symbol}/notes/{note_id}"): _no("取消固定哪条回答由用户本人在网页上明确选择，助手不应自行管理固定内容，取消固定只移除档案笔记并保留原对话"),
     # 对话与登录
     ("POST", "/agent-chat/stream"): _no("它就是助手本身，不是助手要操作的对象"),
     ("POST", "/agent-chat/hello"): _no("只读的连通测试，游客可用，不改数据"),

@@ -1,0 +1,36 @@
+import type { Dossier, DossierAssumption, DossierCheck, DossierFiling, DossierView } from "../../api/dossier";
+
+export const DRAFT_LIMIT: number;
+export function safeLink(value: unknown): string | null;
+export function dayStamp(value: unknown): string;
+export type State = "holds" | "broken" | "unknown" | "unchecked";
+export function verdictOf(value: unknown): "holds" | "broken" | "unknown";
+export function statePhrase(state: string): string;
+export function stateKind(state: string): "success" | "failure" | "neutral";
+export function sortChecks(checks: DossierCheck[] | null | undefined): DossierCheck[];
+export function flagPhrase(flag: string): string;
+export type AssumptionState = { state: State; latest: DossierCheck | null; from: "holds" | "broken" | "unknown" | null; changed: boolean; count: number };
+export function assumptionState(assumption: DossierAssumption): AssumptionState;
+export type CheckEvidence = { url: string | null; location: string; quote: string; form: string; accession: string; period_end: string; filed_at: string; judged_by: string; flags: string[] };
+export function checkEvidence(check: DossierCheck, filings: DossierFiling[]): CheckEvidence;
+export function splitViews(views: DossierView[]): { current: DossierView | null; history: DossierView[] };
+export type Judgment = { key: string; kind: "view" | "note"; at: string; text: string; quote: string; status: string; assumptions: DossierAssumption[]; question: string };
+export function judgments(dossier: Dossier | null | undefined): Judgment[];
+export function toggleSelection(keys: string[], key: string): string[];
+export function selectedPair(all: Judgment[], keys: string[]): [Judgment, Judgment] | null;
+export type Since = {
+  filings: DossierFiling[];
+  checks: { assumption: DossierAssumption; check: DossierCheck; viewId: string }[];
+  changes: { assumption: DossierAssumption; from: "holds" | "broken" | "unknown"; to: "holds" | "broken" | "unknown" }[];
+  counts: { filings: number; checks: number; holds: number; broken: number; unknown: number; changed: number };
+};
+export function sinceEarlier(dossier: Dossier, earlier: Judgment): Since;
+export type Draft = { text: string; truncated: boolean; cut: { label: string; original: number }[] };
+export function fitDraft(parts: { head: string; blocks: { label: string; body: string }[]; tail: string }, limit?: number): Draft;
+export function judgmentBody(j: Judgment): string;
+type Who = { symbol: string; name: string };
+export function compareDraft(who: Who, pair: [Judgment, Judgment], since: Since): Draft;
+export function counterDraft(who: Who, view: Judgment): Draft;
+export function assumptionsDraft(who: Who, view: Judgment): Draft;
+export function continueDraft(who: Who, view: Judgment): Draft;
+export function trackDraft(who: Who, view: Judgment | null): Draft;

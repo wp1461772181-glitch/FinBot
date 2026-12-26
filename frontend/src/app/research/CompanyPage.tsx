@@ -1,6 +1,6 @@
 import { Suspense, lazy } from "react";
-import { useNavigate, useSearchParams } from "react-router";
-import { Star } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { BookOpenText, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/state/EmptyState";
 import { SkeletonCard } from "@/components/state/Skeleton";
@@ -80,6 +80,7 @@ export function CompanyPage({ symbol }: { symbol: string }) {
       </div>
       <div className="ml-auto flex items-center gap-2">
         {ws.personal && <AskBotMenu symbol={symbol} bots={ws.bots.bots} />}
+        {ws.personal && <Button asChild variant="outline"><Link to={paths.dossier(symbol)} data-testid="dossier-link"><BookOpenText aria-hidden="true" />{t("研究档案")}</Link></Button>}
         <Button type="button" variant={listed ? "secondary" : "outline"} data-testid="watch-toggle" data-listed={listed ? "true" : "false"} onClick={() => void toggleListed()}>
           <Star aria-hidden="true" className={listed ? "fill-current" : undefined} />{listed ? t("已在自选") : t("加入自选")}
         </Button>

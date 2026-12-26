@@ -55,6 +55,7 @@ export function bestRank(query, texts) {
 export function pageItems({ personal, symbol = "AAPL", t = (text) => text }) {
   const rows = [];
   const add = (areaLabel, label, path, extra = []) => rows.push({ id: `page:${path}`, kind: "page", label: t(label), area: t(areaLabel), path, keywords: [label, areaLabel, ...extra] });
+  add("今天", "今天", paths.today(), ["简报", "首页", "today"]);
   add("对话", "对话", paths.chat());
   add("对话", "历史对话", paths.chatHistory());
   for (const item of areaItems("research", { personal })) add("研究", item.label, areaPath("research", symbol, item.id));

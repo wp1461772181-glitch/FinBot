@@ -12,7 +12,7 @@
 import { pathForSection, paths, sectionOfPath, splitPath } from "./routes.mjs";
 import { navGroup } from "./workspace-sections.mjs";
 
-export const AREAS = ["chat", "research", "portfolio", "routines", "assistant", "settings", "backstage"];
+export const AREAS = ["today", "chat", "research", "portfolio", "routines", "assistant", "settings", "backstage"];
 
 /** Research sub-pages.  `sections` are the old section names an address of the page maps to (the highlight reads them). */
 export const RESEARCH_ITEMS = [
@@ -71,6 +71,7 @@ function researchPath(id, symbol) {
 /** The address of an area's own entry, or of one of its sub-pages. */
 export function areaPath(area, symbol, itemId) {
   switch (area) {
+    case "today": return paths.today();
     case "chat": return itemId === "history" ? paths.chatHistory() : paths.chat();
     case "research": return itemId ? researchPath(itemId, symbol) : paths.research();
     case "portfolio": return paths.portfolio();
@@ -92,6 +93,7 @@ export function areaItems(area, { personal = true } = {}) {
 
 /** Which area an address is in. */
 export function activeArea(path) {
+  if (splitPath(path).pathname === paths.today()) return "today";
   const section = sectionOfPath(path);
   const group = navGroup(section);
   if (group === "chat") return "chat";
@@ -118,7 +120,7 @@ export function needsLogin(path) {
   const { pathname } = splitPath(path);
   const parts = pathname.split("/").filter(Boolean);
   const [head, second] = parts;
-  if (head === "portfolio" || head === "routines" || head === "assistant" || head === "backstage") return true;
+  if (head === "portfolio" || head === "routines" || head === "assistant" || head === "backstage" || head === "today") return true;
   // A bot's own line and its settings; /chat, /chat/history and a plain conversation stay readable as a guest.
   if (head === "chat" && second && second !== "history" && second !== "c") return true;
   return false;

@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { Suspense, lazy, useEffect, useRef, useState, type ComponentType } from "react";
-import { CalendarClock, ChartLine, ChevronRight, ClipboardList, ChevronsUpDown, Command, History, MessageSquare, Plus, Search, Settings, Sparkles, UserRound, Wallet } from "lucide-react";
+import { CalendarClock, ChartLine, ChevronRight, ClipboardList, ChevronsUpDown, Command, History, MessageSquare, Newspaper, Plus, Search, Settings, Sparkles, UserRound, Wallet } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarRail, SidebarSeparator, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import type { Bot } from "../../api/bots";
@@ -33,8 +33,8 @@ export type ShellNavProps = {
   onModeChange: ModeChange;
 };
 
-const AREA_ICON: Record<Exclude<Area, "chat">, ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>> = { research: ChartLine, portfolio: Wallet, routines: CalendarClock, assistant: Sparkles, settings: Settings, backstage: ClipboardList };
-const AREA_LABEL: Record<Exclude<Area, "chat">, string> = { research: "研究", portfolio: "持仓", routines: "任务", assistant: "助手", settings: "设置", backstage: "后台" };
+const AREA_ICON: Record<Exclude<Area, "chat">, ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>> = { today: Newspaper, research: ChartLine, portfolio: Wallet, routines: CalendarClock, assistant: Sparkles, settings: Settings, backstage: ClipboardList };
+const AREA_LABEL: Record<Exclude<Area, "chat">, string> = { today: "今天", research: "研究", portfolio: "持仓", routines: "任务", assistant: "助手", settings: "设置", backstage: "后台" };
 
 /** An area with sub-pages (研究, 助手, 设置).  Expanded: the sub-pages open under it while it is the area the reader is in (or when asked to).  Collapsed to the icon bar: the same pages in a menu beside it. */
 function NavGroupItem({ area, props }: { area: "research" | "assistant" | "settings"; props: ShellNavProps }) {
@@ -101,8 +101,8 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
   </SidebarMenuItem>;
 }
 
-/** An area that is one page (持仓, 任务, 后台). */
-function NavLeaf({ area, props, badge = 0 }: { area: "portfolio" | "routines" | "backstage"; props: ShellNavProps; badge?: number }) {
+/** An area that is one page (今天, 持仓, 任务, 后台). */
+function NavLeaf({ area, props, badge = 0 }: { area: "today" | "portfolio" | "routines" | "backstage"; props: ShellNavProps; badge?: number }) {
   const { t } = useLocale();
   const { state } = useSidebar();
   const current = activeArea(props.path) === area;
@@ -183,7 +183,7 @@ function PaletteButton() {
   </button>;
 }
 
-/** The desktop sidebar (design 3.1): 对话 with the bots, then 研究 / 持仓 / 任务, then 助手 / 设置, and the account at the foot. */
+/** The desktop sidebar (design 3.1): 今天 (owner) and 对话 with the bots, then 研究 / 持仓 / 任务, then 助手 / 设置, and the account at the foot. */
 export function AppSidebar({ props }: { props: ShellNavProps }) {
   const { t } = useLocale();
   return <Sidebar collapsible="icon" role="navigation" aria-label={t("主要导航")}>
@@ -193,6 +193,9 @@ export function AppSidebar({ props }: { props: ShellNavProps }) {
       <SidebarTrigger label={t("展开或收起导航")} />
     </SidebarHeader>
     <SidebarContent>
+      {props.personal && <SidebarGroup>
+        <SidebarMenu><NavLeaf area="today" props={props} /></SidebarMenu>
+      </SidebarGroup>}
       <ChatSection props={props} />
       <SidebarSeparator />
       <SidebarGroup>
