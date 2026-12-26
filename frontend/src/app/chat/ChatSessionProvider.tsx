@@ -2,7 +2,7 @@
 import { dispatchAgentAction } from "../../agent-client-actions.mjs";
 import { newId } from "../../new-id.mjs";
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { agentChatStream, restoreAgentChat, compactConversation, cancelAgentTurn, clearAgentConversation, selectAgentConversation, type AgentChatMessage, type AgentChatEvent } from "../../api/conversations";
+import { agentChatStream, restoreAgentChat, compactConversation, cancelAgentTurn, clearAgentConversation, selectAgentConversation, type AgentChatMessage, type AgentChatEvent, type ReplyQuote } from "../../api/conversations";
 import { ApiError, getChatMode } from "../../api/base";
 import { type Bot } from "../../api/bots";
 import { normalizeUnverified } from "../../chat-unverified.mjs";
@@ -28,7 +28,12 @@ import { recoveryPlan } from "../../chat-recovery.mjs";
 import { KERNEL_TOOLS } from "../../turn-progress.mjs";
 import type { LiveMessage, SentRequest } from "./live-message";
 import type { Attachment } from "../../api/attachments";
+import { fileLine } from "./attachment-drafts";
+import { replyDrafts } from "./reply-drafts";
+import { messageQuotes, turnQuotes, withinLimits, type ReplyTicket } from "../../reply-drafts.mjs";
 
+/** The quotes one send carries; `ticket` is set only for the ones taken from the basket (they leave it when the message goes out, and come back if it is not sent). */
+type ReplySend = { quotes: readonly ReplyQuote[]; ticket?: ReplyTicket | null };
 type State = "idle" | "testing" | "ready" | "sending" | "restoring" | "error";
 
 type FileHandle = { name: string; getFile: () => Promise<File>; createWritable: () => Promise<{ write: (value: string) => Promise<void>; close: () => Promise<void> }> };
@@ -150,8 +155,11 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     e.preventDefault();
     const command=parseCompactCommand(draft.trim());
     if (command.compact && !files?.length) { saveDraft(lineRef.current,""); await compactNow(command.focus); return; }
+    // The quotes waiting on this line go with this question (a command, a card's answer or a retry never takes them).
+    const ticket = replyDrafts.take(fileLine(botRef.current));
+    if (ticket && !withinLimits(ticket.quotes)) { setSendNote(t("引用太多或太长，请删掉几条再发。")); return; }
     // Files with no words: the message still says something (the server keeps his words as the turn's question).
-    await sendContent(draft.trim() || (files?.length ? t("看一下我发的文件") : ""), undefined, undefined, undefined, files, onAccepted);
+    await sendContent(draft.trim() || (files?.length ? t("看一下我发的文件") : ""), undefined, undefined, undefined, files, onAccepted, undefined, ticket ? { quotes: ticket.quotes, ticket } : undefined);
   }
   async function choose(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
@@ -170,13 +178,13 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
   async function retry() {
     const plan = retryPlan(latestMessages.current, lastRequests.current.get(lineRef.current));
     if (!plan || archiveView) return;
-    await sendContent(plan.content, plan.pendingRequestId, plan.label, plan.base, lastRequests.current.get(lineRef.current)?.files);
+    await sendContent(plan.content, plan.pendingRequestId, plan.label, plan.base, lastRequests.current.get(lineRef.current)?.files, undefined, undefined, { quotes: messageQuotes(latestMessages.current, plan.base.length) });
   }
   // 换模型继续: the failed turn stays in the thread and the draft stays in the box; the turn's own question and files go out once more, naming the turn and the model.
   async function recover(turnId: string, model: string) {
     const plan = recoveryPlan(latestMessages.current, turnId);
     if (!plan || !model || archiveView) return;
-    await sendContent(plan.content, undefined, undefined, latestMessages.current, plan.files, undefined, { turn_id: plan.turnId, model });
+    await sendContent(plan.content, undefined, undefined, latestMessages.current, plan.files, undefined, { turn_id: plan.turnId, model }, { quotes: turnQuotes(latestMessages.current, plan.turnId) });
   }
   async function replyToCard(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
@@ -184,7 +192,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const reply=manualClarification(card,value);
     await sendContent(reply.message,reply.pendingRequestId);
   }
-  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[],onAccepted?:()=>void,resume?:{turn_id:string;model:string}) {
+  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[],onAccepted?:()=>void,resume?:{turn_id:string;model:string},reply?:ReplySend) {
     const line = lineRef.current, current = lines.current.get(line);
     // 3c: a plain message sent while a turn of this line is answering is an interjection: it goes out at once as a request of its own, and the server
     // says what became of it (taken into the running answer, its own answer, or it stopped the answer).  A card's answer or a retry is not one.
@@ -195,8 +203,10 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (!interject && lines.current.get(line).background) { if (presync.current) return; presync.current = true; try { await syncBeforeSend(line); } finally { presync.current = false; } }
     let context: AgentChatMessage[]; const history = base ?? (interject ? lines.current.get(line).messages : latestMessages.current); try { context = chatContext(history, { role: "user", content }); } catch (error) { setStatus(t(error instanceof Error ? error.message : "消息过长，请缩短后重试。")); return; }
     const lc = lines.current.get(line).lifecycle, n = ++keySeq.current, userKey = `u${n}`, answerKey = `a${n}`;
-    const next = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey, attachments: files });
+    const quotes = reply?.quotes ?? [], sent = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey, attachments: files });
+    const next = quotes.length ? patchByKey(sent, userKey, { reply_quotes: [...quotes] }) : sent;      // the quotes show on the message and stay with it for 重试
     onAccepted?.();      // the message is going out: the composer lets go of its files (a refusal above keeps them)
+    replyDrafts.release(reply?.ticket);      // ...and the basket of the quotes it took (those added meanwhile stay)
     if (!interject && !resume) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
     const keptDraft = resume ? lines.current.get(line).draft : ""; saveDraft(line, keptDraft); const before = latestMessages.current; apply(line, { messages: next, draft: keptDraft, state: "sending", ...(interject ? {} : { status: "" }) });
     const turnBot = botRef.current, tested = turnBot ? { bot_id: turnBot.id } : { catalog_model: "" }, controller = new AbortController(), id = interject ? 0 : lc.begin(controller);
@@ -206,7 +216,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const alive = () => !handle.dead && (interject || lc.isCurrent(id));
     const edit = (change: (items: AgentChatMessage[]) => AgentChatMessage[]) => apply(line, { messages: change(lines.current.get(line).messages) });
     const leave = () => { streams.current.remove(line, handle); return streams.current.count(line) === 0; };
-    const restoreDraft = () => { if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
+    const restoreDraft = () => { replyDrafts.restore(reply?.ticket); if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
     let madeFiles: Attachment[] = [];
     let detachable = false, sawTerminal = false, answering = !interject, gotReceipt = false; let localQueue = ""; let accumulated = ""; let turnId: string|undefined; let citations: NonNullable<AgentChatMessage["citations"]> = []; let citationProtocol: string|undefined; let citationNodes: NonNullable<AgentChatMessage["citation_nodes"]> = []; let clarification:AgentChatMessage["clarification"]; let cardAt:number|undefined; let terminalStatus="complete"; let reusedSources=false; let unverified: ReturnType<typeof normalizeUnverified> = []; let memorySources: ReturnType<typeof mergeMemorySources> = []; const tools: NonNullable<AgentChatMessage["tool_trace"]> = []; let trace: FlowNode[] = []; let thinkingMs: number|undefined; const narration: string[] = []; let checklist: NonNullable<AgentChatMessage["checklist"]>|undefined; let tier: string|undefined; let paused = false, queuedAhead: number|undefined, stoppedByMessage = false; const startedAt = Date.now(); const liveFields = (): Partial<LiveMessage> => (cardAt ? { card_at: cardAt } : {}); const kernelFields = (): Partial<AgentChatMessage> => ({ ...(narration.length ? { narration: [...narration] } : {}), ...(checklist ? { checklist } : {}), ...(tier ? { tier } : {}) });
     let toolProgress: ToolProgressMap = {}; const progressFields = (): Partial<LiveMessage> => (Object.keys(toolProgress).length ? { tool_progress: toolProgress } : {});
@@ -259,7 +269,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "error") throw new Error(String(event.data.code ?? "chat_failed"));
         if (answering) edit(m => upsertAnswer(m, userKey, answer(true)));
         return true;
-      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id),resume);
+      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id),resume,quotes);
       if (!alive()) return;
       const idle = leave();
       edit(m => answering ? upsertAnswer(m, userKey, answer(false)) : m);
@@ -276,7 +286,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
           return;
         }
         const priorBackground = lines.current.get(line).background, known = lines.current.get(line).conversationId; leave();
-        apply(line,{messages: before, state:"ready", status:""});
+        apply(line,{messages: before, state:"ready", status:""}); replyDrafts.restore(reply?.ticket);
         if (!pendingRequestId && !label && !base) { apply(line,{draft:content}); saveDraft(line, content); }
         apply(line,{background:{conversationId: known, turnId: priorBackground?.turnId ?? null, reason:"busy", at: Date.now()}});
         return;

@@ -35,7 +35,7 @@ def _eligible_messages(turn):
     messages=[]
     for message in turn.get('messages',[]):
         if message.get('status','complete')!='complete' or message.get('role') not in {'user','assistant'}:continue
-        if message.get('tool_calls') or message.get('reasoning_content') or message.get('reasoning_details'):continue
+        if (message.get('tool_calls') and message.get('role')!='user') or message.get('reasoning_content') or message.get('reasoning_details'):continue      # a user row's tool_calls is a sidecar (reply_quotes), not a protocol: its question stays eligible, the quotes are never read
         text=message.get('content')
         if isinstance(text,str) and text.strip():messages.append((message.get('role'),text.strip()))
     return messages

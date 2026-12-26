@@ -3,6 +3,9 @@ import { ArrowUp, ChevronUp, Hand, Paperclip, Square } from "lucide-react";
 import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_MESSAGE } from "../../api/attachments";
 import { PendingChips } from "./AttachmentChips";
 import { attachmentDrafts, fileLine, useLineFiles } from "./attachment-drafts";
+import { useReplyDraft } from "./reply-drafts";
+import { ReplyChips } from "./ReplyQuotes";
+import { ReplySelectionButton } from "./ReplySelection";
 import { notify } from "@/components/state/notify";
 import { useDelayedFlag } from "@/components/state/Skeleton";
 import { GuestComposerNotice } from "@/components/GuestComposerNotice";
@@ -71,6 +74,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   const files = useLineFiles(line);
   const readyFiles = files.filter(f => f.state === "ready" && f.item).map(f => f.item!);
   const uploading = files.some(f => f.state === "uploading");
+  const quotes = useReplyDraft(line);
   function addFiles(list: FileList | File[] | null) {
     const chosen = Array.from(list ?? []);
     if (!chosen.length) return;
@@ -135,6 +139,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
       className="data-[dragging]:border-action data-[dragging]:bg-accent/40 relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
       <label htmlFor="agent-draft" className="sr-only">{t("输入消息")}</label>
       <PendingChips files={files} onRemove={removeFile} />
+      <ReplyChips line={line} quotes={quotes} />
       <TurnControls />
       {slashItems.length > 0 && <ul id="skill-picker" data-testid="slash-menu" role="listbox" aria-label={t("技能")} className="absolute inset-x-0 bottom-full z-overlay mb-2 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-pop">
         {slashItems.map((skill, i) => <li key={skill.id} id={`skill-option-${i}`} role="option" aria-selected={i === current} onMouseDown={e => { e.preventDefault(); pickSkill(skill); }}
@@ -161,6 +166,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
         </div>
       </div>
     </form>
+    <ReplySelectionButton line={line} draftBox={draftBox} />
   </div>;
 }
 

@@ -32,6 +32,8 @@ import os
 import re
 from dataclasses import dataclass
 
+from . import reply_quotes
+
 KB = 1024
 BUDGET_KB_MIN = 16
 
@@ -214,7 +216,8 @@ def reply_to_of(row: dict | None) -> list[str]:
     return [str(i) for i in found if isinstance(i, str) and i] if isinstance(found, list) else []
 
 
-def project_turn_history(group: list[dict]) -> list[dict]:
+def answered_users(group: list[dict]) -> list[dict]:
+    """The user rows of a turn that its final answer answers, in the order it names them (all of them for an older answer)."""
     users = [r for r in group if r.get("role") == "user"]
     final = next((r for r in reversed(group) if r.get("role") == "assistant" and not (
         isinstance(r.get("tool_calls"), dict) and r["tool_calls"].get("calls"))), None)
@@ -223,6 +226,11 @@ def project_turn_history(group: list[dict]) -> list[dict]:
         # The answer is paired with exactly the messages it answered, in the order it names them (a message it did not answer is not its).
         by_id = {str(r.get("id")): r for r in users if r.get("id")}
         users = [by_id[i] for i in named if i in by_id] or users
+    return users
+
+
+def project_turn_history(group: list[dict]) -> list[dict]:
+    users = answered_users(group)
     # A turn that took in messages the owner sent while it worked answers all of them: his words, one after another.
     user = {**users[0], "content": "\n".join((r.get("content") or "") for r in users)} if len(users) > 1 else (users[0] if users else None)
     answer = next((r for r in reversed(group) if r.get("role") == "assistant" and not (
@@ -233,6 +241,25 @@ def project_turn_history(group: list[dict]) -> list[dict]:
         result.append({"role": "assistant", "content": answer["content"]})
     return result
 
+
+def quote_notes(group: list[dict]) -> list[dict]:
+    """The quotes the user attached to the messages this turn's answer answered, as one labelled user-role note (the note of
+    ``reply_quotes``, untrusted data), or none.  The question stays plain in ``project_turn_history``; this is only for the raw layer 1,
+    never for summaries, memory, extraction or a read of the original."""
+    quotes = [q for row in answered_users(group) for q in reply_quotes.load(row.get("tool_calls"))]
+    return [{"role": "user", "content": reply_quotes.note(quotes)}] if quotes else []
+
+
+def turn_history_messages(group: list[dict]) -> list[dict]:
+    """A raw turn as the model reads it: its quotes note (if any), then the question, then the answer.  The question is the last
+    user message before the answer; a turn without quotes is exactly ``project_turn_history``."""
+    projected = project_turn_history(group)
+    return [*quote_notes(group), *projected] if projected and projected[0]["role"] == "user" else projected
+
+
+def quote_bytes(group: list[dict]) -> int:
+    """Exact serialized size of the turn's quotes note as it is sent (0 without quotes)."""
+    return sum(json_bytes(message) for message in quote_notes(group))
 
 def turn_catalogue_entry(group: list[dict]) -> dict | None:
     history = project_turn_history(group)
@@ -461,7 +488,7 @@ def layer_rows(rows: list[dict], segments: list[dict], *, l1_bytes: int = L1_BYT
     for group in reversed(complete):
         entry = entries.get(str(group[0].get("turn_id")))
         projected = project_turn_history(group)
-        cost = sum(json_bytes(row) for row in projected)
+        cost = sum(json_bytes(row) for row in projected) + quote_bytes(group)      # layer 1 carries the turn's quotes note (``turn_history_messages``)
         if entry and inline_catalogue:
             cost += inline_note_bytes(entry)
         elif entry:
@@ -650,6 +677,7 @@ def inline_history_messages(context: dict) -> list[dict]:
             messages.append(inline_catalogue_message(turn.catalogue))
     for group in complete_turns(context.get("l1_rows", [])):
         projected = project_turn_history(group)
+        messages.extend(quote_notes(group))      # before the question: the question stays the last user message before its answer
         messages.extend(projected)
         entry = by_turn.get(str(group[0].get("turn_id")))
         if entry and len(projected) > 1:

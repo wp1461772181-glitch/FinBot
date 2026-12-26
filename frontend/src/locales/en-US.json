@@ -3016,5 +3016,18 @@
   "这些是回答前提供的提示，不代表回答引用了它们。": "These are hints provided before answering. They don't mean the answer cited them.",
   "这些是回答时查看的往事，不代表回答逐条引用。": "These are past events viewed while answering. They don't mean the answer cited each one.",
   "跳到原对话": "Jump to original conversation",
-  "只列出前几条。": "Only the first few are listed."
+  "只列出前几条。": "Only the first few are listed.",
+  "带来另一个对话的引用": "Bring a quote from another conversation",
+  "引用太多或太长，请删掉几条再发。": "Too many quotes or they're too long. Remove a few and try again.",
+  "引用整条回答": "Quote the whole answer",
+  "引用的内容太长了：合计最多 40000 字。": "The quoted content is too long: 40000 characters max in total.",
+  "引用这条问题": "Quote this question",
+  "引用选中内容": "Quote selection",
+  "整条": "Whole",
+  "最多引用 10 条。": "You can quote up to 10 items.",
+  "清除全部": "Clear all",
+  "移除引用": "Remove quote",
+  "要引用的内容": "Content to quote",
+  "这段已经引用过了。": "This passage is already quoted.",
+  "选段": "Excerpt"
 }
