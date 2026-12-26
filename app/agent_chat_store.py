@@ -8,6 +8,7 @@ from .agent_chat_models import (AgentConversation, AgentConversationSummary, Age
                                 AgentResearchQueue)
 from . import agent_context as layers
 from . import agent_recall as recall
+from . import turn_vectors
 from .agent_workflow.fp_flags import flag
 log=logging.getLogger(__name__)
 ASYNC_URL=DATABASE_URL
@@ -39,6 +40,9 @@ async def append_message(conversation_id: str, turn_id: str, role: str, content:
         if conv: conv.updated_at=func.now()
         await s.commit()
     if role=="user":await _recall(recall.index_question,conversation_id,content)
+    if role=="assistant" and status=="complete" and content.strip():
+        try:turn_vectors.schedule(conversation_id,turn_id)    # opt-in, background, owner-only; derived data, so a failure is not the answer's
+        except Exception:log.warning("turn vector hook failed",exc_info=True)
     return seq
 async def message_texts(conversation_id: str, ids) -> dict:
     """The user messages of this conversation with these ids, id -> text (what an answer on this page quotes from an earlier page)."""

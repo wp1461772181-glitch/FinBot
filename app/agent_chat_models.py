@@ -136,6 +136,27 @@ class AgentConversationRecallVector(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class AgentTurnVector(Base):
+    """The meaning of one finished turn (the owner's last question and the final answer, ``turn_vectors``) as a vector.  Derived and opt-in
+    (``FINBOT_TURN_VECTORS=1``).  It holds no text: ``text_hash`` says what was embedded, ``message_id`` is the final answer it was made from,
+    and who may see the turn is always decided by joining the conversation (owner, archived, bot), never by a copy kept here.
+    ``vector`` is little-endian float32, unit length."""
+    __tablename__ = "agent_turn_vectors"
+    __table_args__ = (Index("ix_agent_turn_vectors_owner_updated", "owner_hash", "updated_at"),)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True)
+    turn_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # What the vector was made from, as ``turn_vectors._version`` reads it now: the question row's id and Postgres ``xmin`` and the answer row's
+    # ``xmin``.  A row edited in place has a new ``xmin``, so its older vector is stale.  New table: no ensure-column step needed.
+    source_version: Mapped[str] = mapped_column(String(96), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class AgentConversationRecall(Base):
     """The owner's index of past conversations, read by ``recall_conversations`` and the memory page.
     Row ``seq`` 0 holds the owner's own questions; rows 1.. mirror the summary segments.  Every row
