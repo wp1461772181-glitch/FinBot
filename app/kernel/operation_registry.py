@@ -53,6 +53,7 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     # 模型目录与角色
     ("POST", "/agent-chat/model-catalog"): _no("添加模型条目会带密钥，密钥只由 owner 在页面里放"),
     ("POST", "/agent-chat/model-catalog/test"): _no(_READ_ONLY_TEST + "，要用到条目的密钥"),
+    ("POST", "/agent-chat/model-catalog/compatibility"): _no(_READ_ONLY_TEST + "，仅所有者可测试兼容性，要用到条目的密钥"),
     ("POST", "/agent-chat/model-catalog/models"): _no("只列出服务商的可用模型，要用到密钥，不改数据"),
     ("PATCH", "/agent-chat/model-catalog/{name}"): _no("改条目、换密钥、重命名都涉及密钥，只在页面上做"),
     ("DELETE", "/agent-chat/model-catalog/{name}"): _no("删除条目会带走已存的密钥，只在页面上做"),

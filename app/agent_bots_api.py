@@ -229,6 +229,38 @@ async def test_model_endpoint(body: ModelProbeBody, x_chat_session: str | None =
     return {"ok": True, "model": reply.model}
 
 
+class CompatibilityBody(ModelProbeBody):
+    """兼容性测试: the same fields as the test, plus the reasoning tier to try (null: none) and whether to try a picture."""
+    reasoning_effort: str | None = Field(default=None, max_length=16)
+    image: bool = False
+
+
+@router.post("/model-catalog/compatibility")
+async def model_compatibility_endpoint(body: CompatibilityBody, x_chat_session: str | None = Header(default=None)):
+    """兼容性测试, started by the owner on the model dialog: several real calls (tools, a tool result, streaming, optionally a
+    reasoning tier and a picture) with this provider, endpoint, model and key (typed, an environment variable, or the entry's
+    stored one, as the plain test).  Nothing is saved or run; the reply is per-stage statuses and short codes, never a key, a
+    prompt or model text.  Costs real tokens, so only this explicit request makes it."""
+    from pydantic import ValidationError
+    from . import model_compatibility as compatibility
+    from .agent_chat_api import ChatRequest
+    from .agent_chat_provider import REASONING_EFFORTS
+    credential = _owner_only(x_chat_session)
+    key = await asyncio.to_thread(_probe_key, body)
+    if key is None:
+        raise HTTPException(422, "key_required")
+    try:
+        request = ChatRequest(provider=body.provider, base_url=body.base_url or None, model=(body.model or "").strip(),
+                              api_key=key, messages=[])
+    except ValidationError:
+        raise HTTPException(422, "invalid_model_request") from None
+    if body.reasoning_effort is not None and body.reasoning_effort not in REASONING_EFFORTS:
+        raise HTTPException(422, "invalid_reasoning_effort")
+    # The owner is verified above, so the schemas are the ones his own web turn is offered.
+    schemas = await asyncio.to_thread(compatibility.owner_tool_schemas, credential)
+    return await compatibility.run(request, schemas, owner=owner_hash(credential), effort=body.reasoning_effort, image=body.image)
+
+
 @router.post("/model-catalog/models")
 async def discover_catalog_models_endpoint(body: ModelProbeBody, x_chat_session: str | None = Header(default=None)):
     """服务商可用模型 for the catalog form, with the same keys as the test above."""

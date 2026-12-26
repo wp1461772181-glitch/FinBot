@@ -748,7 +748,8 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    elif box is not None:
     others=[t for t in inboxes.running_turns(cid) if t!=turn]+[m.turn_id for m in box.messages]     # turns beside this one are not its history
     if others:cut={"exclude_turns":others}
-   context=await conversation_context(cid,x_chat_session,window=chosen.window,anchored=anchored,**cut) or {}
+   # The history this turn sends is read lean: the rows without the tool bodies and the checking text it never uses (``lean`` in the store).
+   context=await conversation_context(cid,x_chat_session,window=chosen.window,anchored=anchored,lean=True,**cut) or {}
    # SW2 §3.1: read once at the turn start, shared by every model call of the turn (K9).
    self_state=await asyncio.to_thread(_self_state_inputs,cid,x_chat_session,turn,model_label) if fp_flag("FINBOT_SW2_SELF_STATE",True) else None
    history_rows=context.get("l1_rows",[])
@@ -1067,9 +1068,22 @@ async def get_conversation_context(conversation_id:str,bot_id:str|None=Query(def
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge=1),
                        limit:int=Query(default=20,ge=1,le=100),
+                       poll:bool=Query(default=False),since:str|None=Query(default=None,max_length=256),
                        x_chat_session:str|None=Header(default=None)):
- """One page of saved turns for the browser. before is an exclusive turn cursor; limit counts turns."""
+ """One page of saved turns for the browser. before is an exclusive turn cursor; limit counts turns.
+
+ ``poll=true`` (the browser's idle refresh of the newest turns; ignored with ``before``) also returns an opaque ``version`` of the
+ conversation's stored rows.  Sending it back as ``since`` while nothing changed answers ``unchanged`` at once, before any row body is
+ read.  The version is taken before the page is read, so a write in between is only ever seen twice, never missed."""
  if not x_chat_session:raise HTTPException(404,"conversation_not_found")
+ version=None
+ # Called directly (not through FastAPI) the defaults are Query objects: only a real True asks for a poll.
+ if poll is True and before is None:
+  from .agent_chat_store import message_version
+  version=await message_version(conversation_id,x_chat_session)
+  if version is None:raise HTTPException(404,"conversation_not_found")
+  if isinstance(since,str) and since==version:
+   return {"unchanged":True,"version":version,"messages":[],"has_more":False,"next_before":None}
  page=await owned_message_page(conversation_id,x_chat_session,before_sequence=before,limit_turns=limit)
  if page is None:raise HTTPException(404,"conversation_not_found")
  rows=page["messages"]
@@ -1179,7 +1193,9 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
    log.warning("answer feedback unreadable for the history page",exc_info=True);given={}
   for item in messages:
    if item.get("role")=="assistant" and str(item.get("id")) in given:item["feedback"]=given[str(item["id"])]
- return {"messages":messages,"has_more":page["has_more"],"next_before":page["next_before"],"compactions":page.get("compactions",[])}
+ body={"messages":messages,"has_more":page["has_more"],"next_before":page["next_before"],"compactions":page.get("compactions",[])}
+ if version is not None:body["version"]=version
+ return body
 
 
 class AnswerFeedbackBody(BaseModel):

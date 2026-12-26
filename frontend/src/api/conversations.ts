@@ -107,20 +107,26 @@ export async function listAgentConversations(offset=0,signal?:AbortSignal): Prom
   const data=await response.json() as {conversations?:unknown;has_more?:unknown};
   return {conversations:Array.isArray(data.conversations)?data.conversations as unknown as ConversationSummary[]:[],hasMore:data.has_more===true};
 }
-export async function restoreAgentChat(selectedId?: string | null, signal?: AbortSignal, requireExisting=false, before?: number | null, limit=20): Promise<{ conversationId: string | null; createdAt:string|null; messages: AgentChatMessage[]; hasMore:boolean; nextBefore:number|null; compactions?:CompactionNotice[] }> {
+/** `poll` is for the live refresh only (the poll and the sync before a send): `poll=true` and, once a version was read, `since=<version>` (opaque).  A backend that
+ *  does not know them ignores them and answers as always, with no `version`; `unchanged` is honoured only on a request that asked with `poll`. */
+export type RestorePoll = { poll: true; since?: string | null };
+export async function restoreAgentChat(selectedId?: string | null, signal?: AbortSignal, requireExisting=false, before?: number | null, limit=20, poll?: RestorePoll): Promise<{ conversationId: string | null; createdAt:string|null; messages: AgentChatMessage[]; hasMore:boolean; nextBefore:number|null; compactions?:CompactionNotice[]; version?:string|null; unchanged?:boolean }> {
   const conversationId = selectedId ?? conversationForMode(window.localStorage) ?? window.sessionStorage.getItem(chatConversationKey);
   if (!conversationId) return { conversationId: null, createdAt:null, messages: [], hasMore:false, nextBefore:null };
   const params = new URLSearchParams({ limit: String(limit) });
   if (before !== undefined && before !== null) params.set("before", String(before));
+  if (poll?.poll) { params.set("poll", "true"); if (poll.since) params.set("since", poll.since); }
   const response = await fetch(agentChatUrl("messages", configuredApiBaseUrl).replace(/messages$/, `conversations/${encodeURIComponent(conversationId)}/messages`) + `?${params.toString()}`, {
     signal, headers: { Accept: "application/json", "X-Chat-Session": chatCredential() }, cache: "no-store",
   });
   if (response.status === 404) { if(requireExisting)throw new ApiError("无法恢复服务端聊天记录。",404); return { conversationId: null, createdAt:null, messages: [], hasMore:false, nextBefore:null }; }
   if (!response.ok) throw new ApiError("无法恢复服务端聊天记录。", response.status);
-  const data = await response.json() as { messages?: AgentChatMessage[]; has_more?:unknown; next_before?:unknown; compactions?:unknown };
-  return { conversationId, createdAt:conversationCreatedAtForMode(window.localStorage), messages: Array.isArray(data.messages) ? data.messages : [],
+  const data = await response.json() as { messages?: AgentChatMessage[]; has_more?:unknown; next_before?:unknown; compactions?:unknown; version?:unknown; unchanged?:unknown };
+  const unchanged = Boolean(poll?.poll) && data.unchanged === true;
+  return { conversationId, createdAt:conversationCreatedAtForMode(window.localStorage), messages: !unchanged && Array.isArray(data.messages) ? data.messages : [],
     compactions: normalizeCompactions(data.compactions),
-    hasMore: data.has_more === true, nextBefore: typeof data.next_before === "number" ? data.next_before : null };
+    hasMore: !unchanged && data.has_more === true, nextBefore: !unchanged && typeof data.next_before === "number" ? data.next_before : null,
+    version: typeof data.version === "string" && data.version ? data.version : null, unchanged };
 }
 export function clearAgentConversation(): void { selectConversationForMode(window.localStorage,window.sessionStorage,null); }
 export function selectAgentConversation(id:string|null,createdAt?:string|null):void { selectConversationForMode(window.localStorage,window.sessionStorage,id,undefined,createdAt); }
