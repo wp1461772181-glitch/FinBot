@@ -577,6 +577,20 @@ _STATUS_CODES = {400: "provider_model_unavailable_or_invalid_request", 401: "pro
                  429: "provider_rate_or_quota_error"}
 
 
+# The one sentence Anthropic sends with a 400 invalid_request_error when the account has no credit left.  Matched case-insensitively
+# on whitespace-collapsed text; only the fact that it matched is kept, never the text around it.
+_INSUFFICIENT_BALANCE_PHRASE = "your credit balance is too low to access the anthropic api"
+
+
+def _is_insufficient_balance(exc) -> bool:
+    """True when the provider's own error message is the no-credit sentence.  Reads body["error"]["message"] (and the SDK's extracted
+    message), never a repr of the body, so a newline or a run of spaces in the sentence cannot hide it."""
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    candidates = [getattr(exc, "message", None), error.get("message") if isinstance(error, dict) else None, body if isinstance(body, str) else None]
+    return any(isinstance(text, str) and _INSUFFICIENT_BALANCE_PHRASE in " ".join(text.split()).lower() for text in candidates)
+
+
 def failure_from_sdk(exc, stage) -> HTTPException:
     """An SDK exception reduced to a code.  Nothing of its text is kept except a known protocol phrase's class."""
     anthropic = _sdk()
@@ -591,7 +605,9 @@ def failure_from_sdk(exc, stage) -> HTTPException:
         code = _STATUS_CODES.get(status, "provider_error")
         message = str(getattr(exc, "message", "") or "")
         if status == 400:
-            if "anthropic-workspace-id" in message:
+            if _is_insufficient_balance(exc):
+                code = "provider_insufficient_balance"   # an account fault: sending the same request again cannot succeed
+            elif "anthropic-workspace-id" in message:
                 code = "provider_workspace_required"
             elif "bound to a different conversation" in message:
                 code = "provider_protocol_incompatible"

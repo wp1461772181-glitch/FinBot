@@ -15,6 +15,7 @@ import { addCatalogModel, discoverCatalogModels, testCatalogModel, updateCatalog
 import { catalogName, entryMoved, entryProblem, probeFor, saveBody, type CatalogEntryDraft } from "../../../catalog-form.mjs";
 import { createModelDiscoveryScheduler } from "../../../model-discovery.mjs";
 import { ModelPicker } from "./ModelPicker";
+import { CompatibilityPanel, useCompatibility } from "./CompatibilityPanel";
 import { message } from "../../../bot-message";
 import { useLocale } from "../../../i18n";
 import { CATALOG } from "../../../model-profiles.mjs";
@@ -38,6 +39,8 @@ export default function ModelDialog({ initial, taken, onClose, onSaved, returnFo
   const [showKey, setShowKey] = useState(false), [error, setError] = useState(""), [testing, setTesting] = useState(false), [phase, setPhase] = useState<ButtonPhase>("idle");
   const testController = useRef<AbortController | null>(null), discovery = useRef<AbortController | null>(null), scheduler = useRef(createModelDiscoveryScheduler());
   const resetTimer = useRef<number | undefined>(undefined), content = useRef<HTMLDivElement>(null);
+  // 兼容性测试: its state lives here, outside the two shells; it only ever runs from its own button.
+  const compat = useCompatibility();
 
   async function fetchModels(current: CatalogEntryDraft) {
     discovery.current?.abort();
@@ -63,6 +66,8 @@ export default function ModelDialog({ initial, taken, onClose, onSaved, returnFo
 
   function update(patch: Partial<CatalogEntryDraft>, rediscover = false) {
     const next = { ...entry, ...patch };
+    // What was tested is no longer what is on the screen once the service, endpoint, key or model changed.
+    if (rediscover || "model" in patch) compat.reset();
     if (!nameTouched && !next.editing && ("display_name" in patch || "model" in patch || "provider" in patch)) next.name = catalogName(next.display_name || next.model || next.provider, taken);
     setEntry(next);
     if (rediscover) {
@@ -75,7 +80,7 @@ export default function ModelDialog({ initial, taken, onClose, onSaved, returnFo
   const problem = entryProblem(entry, taken);
   const moved = entryMoved(entry);
   async function testAndSave() {
-    if (testing) return;
+    if (testing || compat.running) return;
     if (problem) { setError(t(problem)); return; }
     scheduler.current.cancel(); discovery.current?.abort();
     const controller = new AbortController(); testController.current = controller;
@@ -154,12 +159,13 @@ export default function ModelDialog({ initial, taken, onClose, onSaved, returnFo
         </div>
         <FieldDescription>{t("单位：美元 / 百万 token。用到缓存的调用，缓存价格没填就不算花费（后台会写明缺哪项）。")}</FieldDescription>
       </fieldset>
+      <CompatibilityPanel compat={compat} probe={probeFor(entry)} model={entry.model} disabled={testing} />
       <p className="text-small text-muted-foreground">{t("测试并保存会用当前填写的服务、Model ID 和 key 在服务器上发一次简短请求；成功后才保存，用它的 bot 下一轮生效。")}</p>
       {error && <ErrorBar message={error} />}
     </div>
     <div className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3 lg:px-6">
       <Button type="button" variant="outline" data-testid="model-cancel-test" className="max-lg:h-11" onClick={cancelTest} disabled={!testing}>{t("取消测试")}</Button>
-      <StatefulButton type="button" data-testid="model-test-save" className="max-lg:h-11" phase={phase} resetAfter={1600} disabled={Boolean(problem) && !testing} onClick={() => void testAndSave()}>{t("测试并保存")}</StatefulButton>
+      <StatefulButton type="button" data-testid="model-test-save" className="max-lg:h-11" phase={phase} resetAfter={1600} disabled={(Boolean(problem) && !testing) || compat.running} onClick={() => void testAndSave()}>{t("测试并保存")}</StatefulButton>
     </div>
   </div>;
   const shell = (titleNode: ReactNode, descriptionNode: ReactNode) => <>{titleNode}{descriptionNode}{body}</>;

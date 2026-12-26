@@ -351,6 +351,7 @@ def test_the_card_of_a_threshold_change_shows_the_old_and_new_reading_and_a_dry_
 
 
 def test_the_card_of_a_dry_run_that_has_history_says_when_it_would_have_fired(owner, monkeypatch):
+    monkeypatch.setattr(watch_rules, "today_ny", lambda: TODAY)  # bars are fixed, so pin today to keep the trailing 30-day window stable
     monkeypatch.setattr(watch_rules, "_holdings", lambda o: {"INTC": {"shares": 100.0, "avg_cost": 50.0, "total_assets": 10000.0}})
     daily("INTC", [{"close": 100, "volume": 1000}] * 38 + [{"close": 100, "volume": 9000}, {"close": 100, "volume": 1000}])
     out = prepare({"key": "volume_surge", "levels": level((2, "remind"), (6, "urgent"))}, "set_watch_preset")

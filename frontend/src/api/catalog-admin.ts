@@ -11,6 +11,13 @@ export async function deleteCatalogModel(name:string):Promise<void>{ await botJs
 export type CatalogProbe = { name?: string; provider: string; model?: string; base_url?: string | null; api_key?: string; key_env?: string };
 export async function testCatalogModel(value:CatalogProbe,signal?:AbortSignal):Promise<void>{ await botJson("model-catalog/test",{method:"POST",body:value,signal},"连接失败，请检查服务、Model ID 和 key。"); }
 export async function discoverCatalogModels(value:CatalogProbe,signal?:AbortSignal):Promise<{status:string;ordering:string;truncated?:boolean;models:Array<{id:string;name:string}>}>{ return await botJson("model-catalog/models",{method:"POST",body:value,signal},"暂时无法获取服务商模型列表。"); }
+/** 兼容性测试 (the owner presses it; it costs real tokens): one status per stage, short codes only.  Nothing is saved, and nothing returned
+ *  carries a key, a prompt or what the model wrote.  `tier` is the reasoning tier tried, `sent` what the provider was actually sent for it. */
+export type CompatibilityStage = { id: "connection" | "reasoning" | "tool_call" | "round_trip" | "streaming" | "image";
+  status: "ok" | "failed" | "skipped" | "unsupported" | "buffered"; code: string | null; ms: number | null; tier?: string | null; sent?: string | null; pieces?: number };
+export type CompatibilityResult = { ok: boolean; model: string; stages: CompatibilityStage[] };
+export type CompatibilityProbe = CatalogProbe & { reasoning_effort?: string; image?: boolean };
+export async function testCatalogCompatibility(value:CompatibilityProbe,signal?:AbortSignal):Promise<CompatibilityResult>{ return await botJson("model-catalog/compatibility",{method:"POST",body:value,signal},"兼容性测试没有完成，请重试。"); }
 export type ModelRoles = { roles: Record<string, string | null> };
 export async function getModelRoles(signal?:AbortSignal):Promise<ModelRoles>{ return await botJson("model-roles",{signal},"模型目录暂时无法读取。"); }
 export async function setModelRole(role:string,model:string|null):Promise<void>{ await botJson(`model-roles/${encodeURIComponent(role)}`,{method:"PUT",body:{model}},"保存失败。"); }

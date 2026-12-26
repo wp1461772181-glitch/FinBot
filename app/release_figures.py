@@ -14,10 +14,12 @@ tables by pattern.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
+import threading
 import time
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from . import earnings_reader as reader
@@ -27,6 +29,12 @@ log = logging.getLogger(__name__)
 BASIS = "press_release_unaudited"
 CONCEPT = "press_release"
 BACKOFF_SECONDS = 30 * 60
+JOB = "release-figures"   # the model_calls ledger's ``job`` for this module's calls
+# Faults of the model's account or setup rather than of one release: the same call would fail for every accession.
+PROVIDER_FAULTS = frozenset({"provider_insufficient_balance", "provider_invalid_key", "provider_model_access_denied",
+                             "provider_workspace_required", "provider_sdk_missing"})
+MODEL_BACKOFF_SECONDS = 60 * 60            # the first cooldown after a provider fault, doubled by each failed probe
+MODEL_BACKOFF_MAX_SECONDS = 6 * 60 * 60
 SOURCE_CHARS = reader.EXTRACT_SOURCE_CHARS
 PERIODS_MONTHS = (3, 6, 9, 12)
 FLOW_METRICS = ("revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income", "operating_cash_flow")
@@ -167,8 +175,10 @@ async def extract_release_figures(text: str, model: dict, filed_at: date) -> lis
     """The checked figures of one press release; ``[]`` when it is not an earnings release or nothing survives the checks.
     Raises ReleaseModelError when the model call fails or its reply is not a JSON object (the caller stores nothing)."""
     sent = text[:SOURCE_CHARS]
+    from .model_usage import purpose
     try:
-        raw = await reader._call_model(model, PROMPT, sent)
+        with purpose("earnings", job=JOB):   # the ledger row says which job it was: that is how a restart finds the model's fault again
+            raw = await reader._call_model(model, PROMPT, sent)
     except Exception as exc:  # noqa: BLE001 - network, key, timeout: any provider failure
         raise ReleaseModelError(f"model call failed: {type(exc).__name__}") from exc
     data = reader._json_object(raw)
@@ -186,6 +196,104 @@ _clock = time.monotonic
 def _backed_off(accession: str) -> bool:
     failed = _FAILED.get(accession)
     return failed is not None and _clock() - failed < BACKOFF_SECONDS
+
+
+# --- the model's own backoff -------------------------------------------------------------------------------
+# A provider-level fault (no credit, a rejected key, no access) is a fact about the model, not about the release that happened
+# to meet it: every other release would fail the same way.  So it is kept apart from _FAILED (per accession, transient), holds
+# for ONE model at a time, and grows 1 h, 2 h, 4 h ... up to MODEL_BACKOFF_MAX_SECONDS while probes keep failing.  After a
+# cooldown the next release is the probe; its success clears the state.  Choosing another model (or another key / address)
+# starts clean, and one model's state is never applied to another.  A restart finds the state again in the model_calls ledger.
+
+_MODEL: dict = {"key": None, "failures": 0, "until": 0.0}
+_MODEL_LOCK = threading.Lock()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _model_key(model: dict) -> tuple:
+    """Which model this is.  The key only enters as a digest, and the tuple is never logged."""
+    secret = hashlib.sha256(str(model.get("api_key") or "").encode()).hexdigest()[:16]
+    return (model.get("provider"), model.get("model"), model.get("name"), model.get("base_url"), secret)
+
+
+def _cooldown(failures: int) -> float:
+    return float(min(MODEL_BACKOFF_SECONDS * 2 ** (min(max(failures, 1), 16) - 1), MODEL_BACKOFF_MAX_SECONDS))
+
+
+def provider_fault(exc: BaseException) -> str | None:
+    """The provider-level fault code behind a ReleaseModelError (its cause chain), or None for anything else."""
+    cause = exc.__cause__ if isinstance(exc, ReleaseModelError) else None
+    for _ in range(4):
+        if cause is None:
+            return None
+        detail = getattr(cause, "detail", None)
+        if isinstance(detail, str) and detail in PROVIDER_FAULTS:
+            return detail
+        cause = cause.__cause__
+    return None
+
+
+def _ledger_faults(model: dict) -> tuple[int, float] | None:
+    """(how many of this job's newest calls to this model in a row ended in a provider fault, seconds since the last), from the
+    model_calls ledger; None when there is none or the ledger cannot be read (no table, no database: only memory counts then)."""
+    try:
+        from sqlalchemy import select
+        from .agent_chat_models import ModelCall
+        from .database import SessionLocal
+        name = str(model["name"])[:40] if model.get("name") else None
+        query = (select(ModelCall.ok, ModelCall.error, ModelCall.created_at)
+                 .where(ModelCall.job == JOB, ModelCall.provider == str(model.get("provider") or "")[:32],
+                        ModelCall.model == str(model.get("model") or "")[:160],
+                        ModelCall.catalog_name == name if name else ModelCall.catalog_name.is_(None))
+                 .order_by(ModelCall.created_at.desc()).limit(12))
+        with SessionLocal() as db:
+            rows = db.execute(query).all()
+        faults = []
+        for ok, error, created_at in rows:
+            if ok or error not in PROVIDER_FAULTS:
+                break
+            faults.append(created_at)
+        if not faults:
+            return None
+        newest = faults[0] if faults[0].tzinfo else faults[0].replace(tzinfo=UTC)
+        return len(faults), max(0.0, (_now() - newest).total_seconds())
+    except Exception as exc:  # noqa: BLE001 - the ledger is a help, never a requirement
+        log.debug("release figures: model ledger not read (%s)", type(exc).__name__)
+        return None
+
+
+def _model_wait(model: dict) -> float:
+    """Seconds the model is still cooling down (0: it may be called, as a probe when it has faulted before)."""
+    key = _model_key(model)
+    with _MODEL_LOCK:
+        if _MODEL["key"] != key:
+            _MODEL.update(key=key, failures=0, until=0.0)
+            seen = _ledger_faults(model)
+            if seen:
+                failures, age = seen
+                _MODEL.update(failures=failures, until=_clock() + max(0.0, _cooldown(failures) - age))
+        return max(0.0, _MODEL["until"] - _clock())
+
+
+def _model_fault(model: dict) -> float:
+    """Record one more provider fault of this model; the cooldown it starts, in seconds."""
+    key = _model_key(model)
+    with _MODEL_LOCK:
+        if _MODEL["key"] != key:
+            _MODEL.update(key=key, failures=0, until=0.0)
+        _MODEL["failures"] += 1
+        wait = _cooldown(_MODEL["failures"])
+        _MODEL["until"] = _clock() + wait
+        return wait
+
+
+def _model_ok(model: dict) -> None:
+    with _MODEL_LOCK:
+        if _MODEL["key"] == _model_key(model):
+            _MODEL.update(failures=0, until=0.0)
 
 
 _UNSET = "(content_financials IS NULL OR content_financials::text = 'null')"
@@ -264,7 +372,11 @@ def _text_of(row_id: str) -> str:
 def run_once(*, symbol: str | None = None, model: dict | None = None) -> dict:
     """One pass over the candidates; each is read and committed on its own, so one failure leaves the others alone.
     Returns {candidates, written, no_figures, failed}. A model failure stores nothing (the row stays unset) and the
-    accession is not tried again for BACKOFF_SECONDS in this process."""
+    accession is not tried again for BACKOFF_SECONDS in this process.
+    A provider-level fault of the model (no credit, rejected key, no access) ends the pass at once, stores nothing, does not
+    mark the accession as failed (it stays unset and is read once the model works), and puts the whole model into a growing
+    cooldown (see _model_wait); while it lasts no call is made, releases that appear meanwhile included. Such a pass adds
+    ``provider_blocked`` to the result: the fault's code, or ``cooldown`` for a pass that made no call."""
     from .agent_workflow.fp_flags import flag
     stats = {"candidates": 0, "written": 0, "no_figures": 0, "failed": 0}
     if not flag("FINBOT_RELEASE_FIGURES", True):
@@ -276,14 +388,27 @@ def run_once(*, symbol: str | None = None, model: dict | None = None) -> dict:
     model = model or _owner_model()
     if model is None:
         return stats
+    wait = _model_wait(model)
+    if wait > 0:
+        stats["provider_blocked"] = "cooldown"
+        log.info("release figures: model cooling down after a provider fault, %d s left; %d releases wait", wait, len(candidates))
+        return stats
     for item in candidates:
         try:
             text = _text_of(item["id"])
             figures = asyncio.run(extract_release_figures(text, model, item["filed_at"]))
+            _model_ok(model)
             if _store(item["id"], figures):
                 stats["written" if figures else "no_figures"] += 1
         except Exception as exc:  # noqa: BLE001 - one release must not stop the rest
-            _FAILED[item["accession_number"]] = _clock()
             stats["failed"] += 1
-            log.warning("release figures: %s %s failed (%s)", item["symbol"], item["accession_number"], exc)
+            code = provider_fault(exc)
+            if code is None:
+                _FAILED[item["accession_number"]] = _clock()
+                log.warning("release figures: %s %s failed (%s)", item["symbol"], item["accession_number"], exc)
+                continue
+            # The model, not this release: nothing is stored, the accession is not marked, and the rest are not tried.
+            stats["provider_blocked"] = code
+            log.warning("release figures: model unusable (%s); pass stopped, next try in %d s", code, _model_fault(model))
+            break
     return stats

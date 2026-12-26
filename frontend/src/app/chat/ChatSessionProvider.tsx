@@ -9,9 +9,9 @@ import { normalizeUnverified } from "../../chat-unverified.mjs";
 import { useLocale } from "../../i18n";
 import { chatContext } from "../../agentChatLifecycle.js";
 import { createLineStore, lineKey, loadDraft, saveDraft } from "../../chat-lines.mjs";
-import { planTailSync, pollDelay } from "../../chat-sync.mjs";
+import { createSyncCursor, evaluateTail, pollDelay, syncLineOnce } from "../../chat-sync.mjs";
 import { addUser, createStreamSet, moveMerged, patchByKey, removeByKey, upsertAnswer, withdrawAnswer, type StreamHandle } from "../../chat-interject.mjs";
-import { arrivalSplit, backgroundExpired, completeTurnsOnly, dropDetached, loadDetached, markDetachedGone, resumePlan, restoredBeforeSend, saveDetached, streamBreak, type Background } from "../../chat-detached.mjs";
+import { arrivalSplit, backgroundExpired, dropDetached, loadDetached, markDetachedGone, resumePlan, restoredBeforeSend, saveDetached, streamBreak, type Background } from "../../chat-detached.mjs";
 import { parseCompactCommand, type CompactionNotice } from "../../context-usage.mjs";
 import { restoreConversationAfterPersistence, restoreConversationSafely } from "../../chat-session.mjs";
 import { normalizeClarification, selectedClarification, selectedOptions, manualClarification } from "../../chat-clarification.mjs";
@@ -51,10 +51,14 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
   // FP13-c: the turn a line left running on the server (the banner), the turns this page did not watch finish (by conversation), and per-turn send bookkeeping.
   const [background,setBackground]=useState<Background|null>(null), [awayByConv,setAwayByConv]=useState<Record<string,string[]>>({});
   const streams = useRef(createStreamSet()), keySeq = useRef(0), presync = useRef(false), [sendNote, setSendNote] = useState("");
+  // The version of the newest page the server last described, per line (see chat-sync.mjs).  Any state change of a line forgets it (see `apply`).
+  const syncCursor = useRef(createSyncCursor());
   const localStore = () => { try { return window.localStorage; } catch { return undefined; } };
   // Write a line's state; only the viewed line mirrors it into the React state, so a background answer cannot touch the page.
   function apply(line:string, patch:{messages?:AgentChatMessage[];state?:State;status?:string;conversationId?:string|null;historyHasMore?:boolean;historyBefore?:number|null;restoring?:boolean;draft?:string;loaded?:boolean;background?:Background|null}) {
     lines.current.update(line, patch);
+    // An answer starting or ending, a restore, a new conversation: what the line holds no longer follows from the last version read, and a request already in the air is stale.
+    if (patch.state !== undefined || patch.restoring !== undefined || patch.conversationId !== undefined) syncCursor.current.reset(line);
     if (lineRef.current === line) { if (patch.messages !== undefined) { setMessages(patch.messages); latestMessages.current = patch.messages; } if (patch.state !== undefined) setState(patch.state); if (patch.status !== undefined) setStatus(patch.status); if (patch.conversationId !== undefined) setConversationId(patch.conversationId); if (patch.historyHasMore !== undefined) setHistoryHasMore(patch.historyHasMore); if (patch.historyBefore !== undefined) setHistoryBefore(patch.historyBefore); if (patch.restoring !== undefined) setRestoring(patch.restoring); if (patch.draft !== undefined) setDraftState(patch.draft); if (patch.background !== undefined) setBackground(patch.background); }
     bump(n => n + 1);
   }
@@ -90,18 +94,19 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (!conversationId || archiveView || importedReadOnly) return;
     const line = lineRef.current, target = conversationId;
     let timer = 0, failures = 0, controller: AbortController | null = null, stopped = false;
+    syncCursor.current.reset(line);      // a new open conversation starts with a full read
     const schedule = () => { if (!stopped) timer = window.setTimeout(() => void poll(), pollDelay({ hidden: document.visibilityState === "hidden", failures })); };
     async function poll() {
       if (stopped) return;
       if (document.visibilityState === "hidden") { schedule(); return; }
       const current = lines.current.get(line);
-      if (lineRef.current !== line || current.restoring || current.state === "sending" || current.state === "testing" || current.state === "restoring") { schedule(); return; }
-      controller = new AbortController();
+      if (lineRef.current !== line || current.restoring || current.state === "sending" || current.state === "testing" || current.state === "restoring") { syncCursor.current.reset(line); schedule(); return; }
+      const request = new AbortController(); controller = request;
+      const live = () => !stopped && !request.signal.aborted && lineRef.current === line && conversationIdRef.current === target;
       try {
-        const page = await restoreAgentChat(target, controller.signal, true, null, 6);
-        if (stopped || controller.signal.aborted || lineRef.current !== line || conversationIdRef.current !== target) return;
-        mergeTail(line, target, page);
-        failures = 0;
+        const result = await syncLine(line, target, request.signal, live);
+        if (!live()) return;
+        if (result === "ok") failures = 0; else if (result === "failed") failures += 1;      // an ignored reply is neither: the next poll reads again
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
         failures += 1;
@@ -326,6 +331,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if(switched){
       // Leave the old line running in the background: park its view and show the target line's own state.
       lines.current.update(prev,{messages:latestMessages.current});
+      syncCursor.current.reset(prev);syncCursor.current.reset(line);
       lineRef.current=line;lines.current.setActive(line);
       const s=lines.current.get(line), text=s.draft||loadDraft(line);
       setMessages(s.messages);latestMessages.current=s.messages;setState(s.state as State);setStatus(s.status);setConversationId(s.conversationId);setHistoryHasMore(s.historyHasMore);setHistoryBefore(s.historyBefore);setRestoring(s.restoring);setBackground(s.background ?? null);setDraftState(text);s.draft=text;setArchiveView(null);bump(n=>n+1);
@@ -338,12 +344,14 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
   }
   // FP13-c: the turns of the open conversation that this page did not watch finish (the divider), and the background banner's own functions.
   const awayTurns = conversationId ? (awayByConv[conversationId] ?? []) : [];
-  // The poll and the send-time sync share one merge: whole turns only, the chat-sync plan, then the background's bookkeeping.
-  function mergeTail(line:string, target:string, page:{messages:AgentChatMessage[]}) {
-    const cur = lines.current.get(line), plan = planTailSync(cur, completeTurnsOnly(page.messages), target), bg = cur.background;
-    if (plan && !plan.added) {
+  // The poll and the send-time sync share one merge: whole turns only (chat-sync reads older pages when the newest page does not reach a shared turn), then the background's bookkeeping.
+  // Returns what the window did to the line; `ignored` (busy, another conversation) and `gap` leave it untouched.
+  function mergeTail(line:string, target:string, tail:AgentChatMessage[]) {
+    const cur = lines.current.get(line), plan = evaluateTail(cur, tail, target), bg = cur.background;
+    if (plan.kind === "ignored" || plan.kind === "gap") return plan.kind;
+    if (plan.kind === "merge" && !plan.added) {
       apply(line, { messages: plan.messages });      // only a number check that landed on an answer already shown (5d-1): no arrival
-    } else if (plan) {
+    } else if (plan.kind === "merge") {
       const arrived = newTurnIds(cur.messages, plan.messages), marker = loadDetached(localStore(), target), ownTurnId = marker?.turnId ?? bg?.turnId ?? null;
       const split = arrivalSplit({ arrived, messages: plan.messages, ownTurnId, background: bg });
       apply(line, { messages: plan.messages });
@@ -351,14 +359,29 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
       if (split.ownArrived) dropDetached(localStore(), target);
       if (split.away.length) setAwayByConv(m => ({ ...m, [target]: [...(m[target] ?? []), ...split.away] }));
       setExternalTurns(known => [...known, ...split.external]); setFreshExternal(true);
-    } else if (bg && backgroundExpired(bg, Date.now())) {
-      apply(line, { background: null, status: t("后台那一轮一直没有结果出现，可能已被中断；需要的话可以再发一次。") });
-      dropDetached(localStore(), target);
-    }
+    } else expireBackground(line, target);
+    return plan.kind;
+  }
+  // A background turn that never showed up: after its wait the banner goes.  Runs also when the server says nothing changed.
+  function expireBackground(line:string, target:string) {
+    const bg = lines.current.get(line).background;
+    if (!bg || !backgroundExpired(bg, Date.now())) return;
+    apply(line, { background: null, status: t("后台那一轮一直没有结果出现，可能已被中断；需要的话可以再发一次。") });
+    dropDetached(localStore(), target);
+  }
+  // One read of the newest page of an open conversation (the live poll and the sync before a send).  `ok`: the line is up to date as of the version it read;
+  // `failed`: older pages did not reach a turn the line shows (nothing merged); `ignored`: the reply no longer concerns this line (nothing merged, no version kept).
+  async function syncLine(line:string, target:string, signal:AbortSignal|undefined, live:()=>boolean) {
+    return syncLineOnce<AgentChatMessage>({
+      cursor: syncCursor.current, line, conversationId: target, isCurrent: live, getLine: () => lines.current.get(line),
+      // Only the newest page is a poll (poll / since); older pages are plain reads.
+      fetchPage: ({ before, limit, poll, since }) => restoreAgentChat(target, signal, true, before, limit, poll ? { poll: true, since } : undefined),
+      merge: tail => mergeTail(line, target, tail), expire: () => expireBackground(line, target),
+    });
   }
   async function syncBeforeSend(line:string) {
     const cid = lines.current.get(line).conversationId; if (!cid) return;
-    try { const page = await restoreAgentChat(cid, undefined, true, null, 6); if (lineRef.current === line && lines.current.get(line).conversationId === cid) mergeTail(line, cid, page); }
+    try { await syncLine(line, cid, undefined, () => lineRef.current === line && lines.current.get(line).conversationId === cid); }
     catch { /* a failed sync is not a failed send: the send goes on */ }
   }
   // Stop a turn this page started and then let go of (its stop button was pressed while it was still watched).  The list is touched only if the stopped placeholder is still the last message.
