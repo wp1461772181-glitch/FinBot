@@ -2,7 +2,8 @@ import { useEffect, type ComponentType } from "react";
 import { Navigate, Outlet, createHashRouter, type RouteObject } from "react-router";
 import { DelayedSkeleton, PageSkeleton } from "@/components/state/Skeleton";
 import { skeletonKind } from "../skeleton-kind.mjs";
-import { PATTERNS, SETTINGS_SECTIONS, paths } from "../routes.mjs";
+import { PATTERNS, SETTINGS_SECTIONS, homePath, paths } from "../routes.mjs";
+import { getChatMode } from "../api/base";
 import { RouteError } from "./RouteError";
 import { SessionRoot } from "./session";
 import { legacyTarget, normalizeStartupHash, watchLegacyHashes } from "./legacy-bridge";
@@ -23,10 +24,12 @@ const page = (load: Loader, name: string, props?: Record<string, unknown>): Pick
     return { Component: props ? () => <Component {...props} /> : Component };
   },
 });
-const to = (path: string) => ({ element: <Navigate to={path} replace /> });
 
 /** The catch-all: an old-form address the router met before the legacy-address bridge did, or one nobody knows, goes where the old router sent it. */
 function Fallback() { return <Navigate to={legacyTarget(window.location.hash)} replace />; }
+
+/** The bare address (and /login once signed in): the owner's 今天, a guest's chat.  An address typed on purpose (#/chat) never comes here. */
+function Home() { return <Navigate to={homePath(getChatMode())} replace />; }
 
 /** The research area's layout: no markup of its own.  Entering it reads the automatic monitor once (the navigation's dot), through a module that is fetched then. */
 function ResearchRoot() {
@@ -57,6 +60,7 @@ const researchPages: RouteObject[] = [
   { path: PATTERNS.research, ...page(() => import("./pages/research"), "ResearchRoute") },
   { path: PATTERNS.company, ...page(() => import("./pages/research"), "CompanyRoute") },
   { path: PATTERNS.companyLatest, ...page(() => import("./pages/latest"), "LatestRoute") },
+  { path: PATTERNS.dossier, ...page(() => import("./research/DossierPage"), "DossierPage") },
   { path: PATTERNS.forecasts, ...page(() => import("./pages/forecasts"), "ForecastsRoute") },
   { path: PATTERNS.forecast, ...page(() => import("./pages/forecast"), "ForecastRoute") },
   { path: PATTERNS.judgment, ...page(() => import("./pages/judgment"), "JudgmentRoute") },
@@ -69,8 +73,9 @@ const researchPages: RouteObject[] = [
   { path: PATTERNS.monitor, ...page(() => import("./pages/monitor"), "MonitorRoute") },
 ];
 
-/** 持仓 (P7.1), 任务 (P7.2), 后台 (the owner's read-only backstage), the assistant's skills, memory, news sources, knowledge and 全部 bot pages (P8.1, P9.1) and the five settings pages (P8.2). */
+/** 今天 (the owner's home), 持仓 (P7.1), 任务 (P7.2), 后台 (the owner's read-only backstage), the assistant's skills, memory, news sources, knowledge and 全部 bot pages (P8.1, P9.1) and the five settings pages (P8.2). */
 const personalPages: RouteObject[] = [
+  { path: PATTERNS.today, ...page(() => import("./today/TodayPage"), "TodayPage") },
   { path: PATTERNS.portfolio, ...page(() => import("./pages/portfolio"), "PortfolioRoute") },
   { path: PATTERNS.routines, ...page(() => import("./pages/routines"), "RoutinesRoute") },
   { path: PATTERNS.backstage, ...page(() => import("./pages/backstage"), "BackstageRoute") },
@@ -99,8 +104,8 @@ const routes: RouteObject[] = [
     // While the first page's chunk loads: after 400ms, a skeleton of the shape the address's page will have (a quick load shows nothing).
     HydrateFallback: FirstLoad,
     children: [
-      { index: true, ...to(paths.chat()) },
-      { path: PATTERNS.login, ...to(paths.chat()) },
+      { index: true, Component: Home },
+      { path: PATTERNS.login, Component: Home },
       // The error boundary sits below the layout, so a page that fails to load leaves the shell standing.
       { ErrorBoundary: RouteError, children: [...chatPages, ...personalPages, { Component: ResearchRoot, children: researchPages }, { path: "*", Component: Fallback }] },
     ],

@@ -33,7 +33,26 @@ def test_default_intervals():
     assert {n: i for n, i, _ in background.LOOPS} == {"routine-tasks": 300, "sec-monitor": 3600, "market-refresh": 3600, "earnings-monitor": 60,
                                                          "news-poll": 900, "release-figures": 600, "company-facts": 21600, "work-watch": 60, "memory-jobs": 600,
                                                          "morning-brief": 60, "duty-selfcheck": 60, "earnings-calendar": 21600, "earnings-prep": 60,
-                                                         "knowledge-index": 120, "follow-ups": 300, "attachment-purge": 3600}
+                                                         "knowledge-index": 120, "follow-ups": 300, "attachment-purge": 3600,
+                                                         "thesis-check": 600}
+
+
+def test_thesis_check_runs_for_the_configured_owner_only_and_the_switch_turns_it_off(monkeypatch):
+    from app import agent_task_runner, thesis_scan
+    from app.agent_chat_store import owner_hash
+    asked = []
+    monkeypatch.setattr(thesis_scan, "run", lambda owner: asked.append(owner) or {"groups": 0})
+    monkeypatch.setattr(agent_task_runner, "owner_credential", lambda: "the-owner")
+    monkeypatch.delenv("FINBOT_THESIS_CHECK", raising=False)
+    background.run_thesis_check()                       # on by default
+    assert asked == [owner_hash("the-owner")]
+    monkeypatch.setenv("FINBOT_THESIS_CHECK", "off")
+    background.run_thesis_check()
+    assert asked == [owner_hash("the-owner")]
+    monkeypatch.setenv("FINBOT_THESIS_CHECK", "on")
+    monkeypatch.setattr(agent_task_runner, "owner_credential", lambda: None)      # no configured owner: nobody to check for
+    background.run_thesis_check()
+    assert asked == [owner_hash("the-owner")]
 
 
 def test_news_poll_runs_one_refresh_and_the_switch_turns_it_off(monkeypatch):

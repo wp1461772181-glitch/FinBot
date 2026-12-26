@@ -24,8 +24,8 @@ export function storedChatMode(): "guest" | "personal" | null {
 export function SessionRoot() {
   const [mode, setMode] = useState<"guest" | "personal" | null>(storedChatMode);
   const { pathname } = useLocation();
-  // First visit: the bare address (the router has already turned an empty hash into /chat) lands on #/login.
-  if (!mode && (pathname === "/" || pathname === paths.chat())) return <Navigate to={paths.login()} replace />;
+  // First visit: the bare address and #/chat move to #/login.  A typed #/chat is remembered, so the login returns to it; the bare address is no target.
+  if (!mode && (pathname === "/" || pathname === paths.chat())) return <Navigate to={paths.login()} replace state={pathname === "/" ? null : { target: pathname }} />;
   if (!mode || (mode === "guest" && pathname === paths.login())) return <Suspense fallback={null}><LoginPage onMode={setMode} /></Suspense>;
   return <AgentChatProviderRoot key={chatSessionKey(mode, localStorage.getItem(mode === "personal" ? "market-evidence-agent:personal-chat-session:v1" : "market-evidence-agent:chat-session:v1"))}><WorkspaceLayout key={mode} onModeChange={setMode} /><PresenceHost /></AgentChatProviderRoot>;
 }

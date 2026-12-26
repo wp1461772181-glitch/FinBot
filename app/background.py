@@ -27,6 +27,7 @@ BRIEF_SECONDS = 60         # the morning brief looks whether today's is due (08:
 SELFCHECK_SECONDS = 60     # the missed-alert check looks whether today's is due (07:45–12:00 Beijing) and not run yet
 PREP_SECONDS = 60         # the evening preparation looks whether tonight's is due (20:00–23:00 Beijing) and not written yet
 EARNINGS_CALENDAR_SECONDS = 6 * 3600   # the calendar itself refetches once a day (earnings_calendar.STALE_AFTER)
+THESIS_CHECK_SECONDS = 600   # the owner's confirmed assumptions against filings filed after them (app.thesis_scan)
 
 
 def enabled() -> bool:
@@ -241,6 +242,26 @@ def run_follow_ups() -> None:
         follow_ups.run_due(owner)
 
 
+def run_thesis_check() -> None:
+    """FINBOT_THESIS_CHECK (default on): the configured owner's active assumptions against newly filed 10-Q/10-K/earnings 8-K (app.thesis_scan).
+    Only the scan is switched off; recording and the pages are not touched."""
+    from .agent_workflow.fp_flags import flag
+
+    if not flag("FINBOT_THESIS_CHECK", True):
+        return
+    from .agent_chat_store import owner_hash
+    from .agent_task_runner import owner_credential
+
+    credential = owner_credential()
+    if not credential:
+        return
+    from . import thesis_scan
+
+    done = thesis_scan.run(owner_hash(credential))
+    if done["groups"]:
+        log.info("thesis check: %s", done)
+
+
 ATTACHMENT_PURGE_SECONDS = 3600
 
 
@@ -297,6 +318,7 @@ LOOPS = (
     ("knowledge-index", KNOWLEDGE_INDEX_SECONDS, run_knowledge_index),
     ("follow-ups", FOLLOW_UP_SECONDS, run_follow_ups),
     ("attachment-purge", ATTACHMENT_PURGE_SECONDS, run_attachment_purge),
+    ("thesis-check", THESIS_CHECK_SECONDS, run_thesis_check),
 )
 
 

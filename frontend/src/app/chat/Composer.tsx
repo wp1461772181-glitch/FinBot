@@ -5,6 +5,7 @@ import { PendingChips } from "./AttachmentChips";
 import { attachmentDrafts, fileLine, useLineFiles } from "./attachment-drafts";
 import { useReplyDraft } from "./reply-drafts";
 import { ReplyChips } from "./ReplyQuotes";
+import { useResearchLanding } from "./ResearchActions";
 import { ReplySelectionButton } from "./ReplySelection";
 import { notify } from "@/components/state/notify";
 import { useDelayedFlag } from "@/components/state/Skeleton";
@@ -47,6 +48,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   // focus on the sidebar row.  The box can be typed in while the line's history is still on its way (design 6.7: content does not wait): only sending
   // is held back (the send button and Enter), and a draft belongs to its line, not to the history.
   const lineReady = !bot || c.bot?.id === bot.id;
+  useResearchLanding(bot, lineReady, draftBox);   // a draft handed over from the dossier page lands in the default bot's box
   useLayoutEffect(() => {
     if (!lineReady) return;
     landHandoff(bot?.id ?? null);

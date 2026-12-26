@@ -51,6 +51,10 @@ export default function MoreDrawer({ open, onOpenChange, props }: { open: boolea
             {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.map(item => <li key={item.id}><Link to={areaPath("research", props.symbol, item.id)} onClick={close} aria-current={assistantItem === item.id && onAdvancedPage(props.path) ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}
           </ul>
         </details>}
+        {props.personal && <>
+          <p className={sectionTitle}>{t("持仓")}</p>
+          <ul className="flex flex-col"><li><Link to={paths.portfolio()} onClick={close} aria-current={props.path.startsWith(paths.portfolio()) ? "page" : undefined} className={rowClass}>{t("持仓")}</Link></li></ul>
+        </>}
         <p className={sectionTitle}>{t("助手")}</p>
         <ul className="flex flex-col">
           {areaItems("assistant", { personal: props.personal }).map(item => <li key={item.id}><Link to={areaPath("assistant", props.symbol, item.id)} onClick={close} aria-current={props.path.startsWith("/assistant") && assistantItem === item.id ? "page" : undefined} className={rowClass}>{t(item.label)}</Link></li>)}

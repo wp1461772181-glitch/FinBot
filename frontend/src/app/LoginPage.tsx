@@ -10,7 +10,7 @@ import { BOT_AVATAR_SIZE } from "../bot-sizes.mjs";
 import { useLocale } from "../i18n";
 import { BotPresence } from "@/components/bot/BotPresence";
 import { DEFAULT_AVATAR } from "../orb.mjs";
-import { paths } from "../routes.mjs";
+import { homePath, paths } from "../routes.mjs";
 
 /** FinBot's own look on this page: the round, ink-black body (the default bot's). */
 const FINBOT_LOOK = { shape: "cercle", color: "encre" };
@@ -19,18 +19,19 @@ const FINBOT_LOOK = { shape: "cercle", color: "encre" };
  * The login page (design 4.1, D3).  One centred card: FinBot's Bloub, large, its eyes following the pointer; the
  * login-code field with its error right under it; 登录; and, below, the quieter way in, 只读浏览.  The robot
  * illustration stays here as a small brand mark (D5).  It stands in for any address while no mode is chosen, so a deep
- * link survives the login (the reader lands on the page they asked for); only the bare "/" and "/login" go on to the chat.
+ * link survives the login (the reader lands on the page they asked for); only the bare "/" and "/login" go on to 今天 (owner) or the chat (guest).
  */
 export default function LoginPage({ onMode }: { onMode: (mode: "guest" | "personal") => void }) {
   const { t } = useLocale();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const enter = (mode: "guest" | "personal") => {
     onMode(mode);
-    if (pathname === "/" || pathname === paths.login()) navigate(paths.chat(), { replace: true });
+    // No explicit target (the bare address, or /login opened by hand): the owner lands on 今天, a guest in the chat.  A remembered #/chat stays.
+    if (pathname === "/" || pathname === paths.login()) navigate(homePath(mode, (state as { target?: string } | null)?.target), { replace: true });
   };
   async function login(event: FormEvent) {
     event.preventDefault();

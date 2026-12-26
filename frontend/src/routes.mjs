@@ -5,6 +5,8 @@
 // turns it into the "#/…" an <a href> needs when it is not a router link (Markdown answers, window.open).
 //
 // Routes added to the design's list, each because something that exists today needs an address:
+//   /today                            今天, the owner's daily briefing and the page the app opens on (a guest opens the chat)
+//   /research/c/:symbol/dossier       the company's dossier
 //   /research/c/:symbol/latest        resolver: the symbol's newest forecast, then redirect (#revisions → ?section=versions)
 //   /research/evidence                the evidence centre without a version (the symbol comes from ?symbol=; ?upload=1 opens the upload dialog)
 //   /assistant/skills/:skillId        a skill's editor (drafts link to it)
@@ -24,6 +26,7 @@ export const BACKSTAGE_TABS = ["answers", "usage", "operations", "deliveries", "
 /** Route patterns in react-router syntax, one per address the app answers.  The router builds its map from these. */
 export const PATTERNS = {
   login: "/login",
+  today: "/today",
   chat: "/chat",
   chatBot: "/chat/:botId",
   chatBotSettings: "/chat/:botId/settings",
@@ -32,6 +35,7 @@ export const PATTERNS = {
   research: "/research",
   company: "/research/c/:symbol",
   companyLatest: "/research/c/:symbol/latest",
+  dossier: "/research/c/:symbol/dossier",
   forecasts: "/research/forecasts",
   forecast: "/research/forecasts/:rootId",
   judgment: "/research/judgments/:eventId",
@@ -79,6 +83,8 @@ export function symbolParam(value) {
 
 export const paths = {
   login: () => "/login",
+  /** 今天: the owner's daily briefing and home. */
+  today: () => "/today",
   chat: (botId) => (botId ? `/chat/${seg(botId)}` : "/chat"),
   chatSettings: (botId) => `/chat/${seg(botId)}/settings`,
   chatConversation: (conversationId) => `/chat/c/${seg(conversationId)}`,
@@ -87,6 +93,8 @@ export const paths = {
   company: (symbol, tab) => `/research/c/${seg(symbolParam(symbol))}${query({ tab: tab && tab !== "overview" && COMPANY_TABS.includes(tab) ? tab : "" })}`,
   /** The symbol's newest forecast, opened by a small resolver ({section: "versions"} lands on the version list). */
   companyLatest: (symbol, { section } = {}) => `/research/c/${seg(symbolParam(symbol))}/latest${query({ section })}`,
+  /** A company's dossier (the folder page of the company). */
+  dossier: (symbol) => `/research/c/${seg(symbolParam(symbol))}/dossier`,
   forecasts: ({ symbol } = {}) => `/research/forecasts${query({ symbol: symbolParam(symbol) })}`,
   forecast: (rootId, { version, revise, section } = {}) => `/research/forecasts/${seg(rootId)}${query({ version, revise, section })}`,
   judgment: (eventId) => `/research/judgments/${seg(eventId)}`,
@@ -108,6 +116,16 @@ export const paths = {
   backstage: (tab) => (BACKSTAGE_TABS.includes(tab) ? `/backstage/${tab}` : "/backstage"),
   devKit: ({ probe, states, data, bots } = {}) => (probe ? "/dev/kit/probe" : states ? "/dev/kit/states" : data ? "/dev/kit/data" : bots ? "/dev/kit/bots" : "/dev/kit"),
 };
+
+/**
+ * Where the app opens: the owner's 今天, a guest's chat.  An `explicit` address the reader asked for (a typed #/chat, a deep link) is kept;
+ * only the bare root and /login count as asking for nothing.
+ */
+export function homePath(mode, explicit) {
+  const asked = typeof explicit === "string" ? explicit : "";
+  if (asked.startsWith("/") && asked !== "/" && asked !== paths.login()) return asked;
+  return mode === "personal" ? paths.today() : paths.chat();
+}
 
 /** "#/research/…" for a path: the form an <a href> or the location bar holds. */
 export function hashHref(path) {

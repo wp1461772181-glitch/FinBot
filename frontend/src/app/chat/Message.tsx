@@ -19,6 +19,7 @@ import { SentChips } from "./AttachmentChips";
 import { SentQuotes } from "./ReplyQuotes";
 import { useAddReplyQuote } from "./use-reply-add";
 import { messageQuote } from "./use-reply-range";
+import { ResearchMenu } from "./ResearchActions";
 import type { AgentChatMessage } from "../../api/conversations";
 import { deleteAnswerFeedback, putAnswerFeedback } from "../../api/conversations";
 import { FAILED_TEXT, REASON_MAX, REASON_PLACEHOLDER, THUMBS, asksReason, feedbackBody, forgetLocal, nextVerdict, readLocal, serverVerdict, toggleLocal, uploadBody, uploadFor, type AnswerVerdict } from "../../answer-feedback.mjs";
@@ -158,6 +159,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
         <button type="button" className={footButton} aria-label={copiedHere ? t("已复制") : copy.failed === i ? t("复制失败") : t("复制回答")} title={t("复制回答")} onClick={(event) => { event.stopPropagation(); void copy.copyText(m.content, i); }}>{copiedHere ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
         {quotable && <button type="button" data-testid="quote-answer" className={footButton} aria-label={t("引用整条回答")} title={t("引用整条回答")} onClick={(event) => { event.stopPropagation(); quoteWhole(); }}><Quote aria-hidden="true" /></button>}
         {m.turn_id && <AnswerThumbs fb={fb} />}
+        {quotable && m.turn_id && <ResearchMenu m={m} bot={bot} draftBox={draftBox} />}
       </div>
     </div>}
     {m.memory_sources && !m.queued_ahead && <MemorySources items={m.memory_sources} />}

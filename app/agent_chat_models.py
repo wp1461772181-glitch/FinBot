@@ -810,3 +810,17 @@ class MemoryEvent(Base):
     bot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     symbol: Mapped[str | None] = mapped_column(String(12), nullable=True)
     reconstructed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sql_text("false"))
+
+
+class DossierPin(Base):
+    """A chat turn the owner pinned to one company's research dossier (``app/research_dossier.py``).  A reference only: the question and answer are
+    read from the live turn each time, so a turn that is archived or gone shows nothing.  Unpinning removes this row and nothing else."""
+    __tablename__ = "dossier_pins"
+    __table_args__ = (UniqueConstraint("owner_hash", "symbol", "conversation_id", "turn_id", name="uq_dossier_pin_turn"),
+                      Index("ix_dossier_pins_owner_symbol", "owner_hash", "symbol", sql_text("created_at DESC")))
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(12), nullable=False)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False)
+    turn_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -14,10 +14,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[];
 export const ASSISTANT_SECTIONS: readonly AssistantSection[];
 export const SOURCE_TYPES: readonly SourceType[];
 export const BACKSTAGE_TABS: readonly BackstageTab[];
-export const PATTERNS: Record<"login" | "chat" | "chatBot" | "chatBotSettings" | "chatConversation" | "chatHistory" | "research" | "company" | "companyLatest" | "forecasts" | "forecast" | "judgment" | "evidenceIndex" | "evidence" | "evidenceSource" | "materials" | "scores" | "replay" | "monitor" | "portfolio" | "routines" | "assistantBots" | "assistantSkills" | "assistantSkill" | "assistantMemory" | "assistantNews" | "assistantKnowledge" | "settings" | "backstage" | "backstageTab" | "devKit" | "devKitProbe" | "devKitStates" | "devKitData" | "devKitBots", string>;
+export const PATTERNS: Record<"login" | "today" | "dossier" | "chat" | "chatBot" | "chatBotSettings" | "chatConversation" | "chatHistory" | "research" | "company" | "companyLatest" | "forecasts" | "forecast" | "judgment" | "evidenceIndex" | "evidence" | "evidenceSource" | "materials" | "scores" | "replay" | "monitor" | "portfolio" | "routines" | "assistantBots" | "assistantSkills" | "assistantSkill" | "assistantMemory" | "assistantNews" | "assistantKnowledge" | "settings" | "backstage" | "backstageTab" | "devKit" | "devKitProbe" | "devKitStates" | "devKitData" | "devKitBots", string>;
 
 export const paths: {
   login(): string;
+  today(): string;
+  dossier(symbol: string): string;
   chat(botId?: string | null): string;
   chatSettings(botId: string): string;
   chatConversation(conversationId: string): string;
@@ -43,6 +45,7 @@ export const paths: {
   devKit(options?: { probe?: boolean; states?: boolean; data?: boolean; bots?: boolean }): string;
 };
 
+export function homePath(mode: "guest" | "personal" | null | undefined, explicit?: string | null): string;
 export function symbolParam(value: unknown): string;
 export function hashHref(path: string): string;
 export function splitPath(path: string): { pathname: string; params: URLSearchParams };
