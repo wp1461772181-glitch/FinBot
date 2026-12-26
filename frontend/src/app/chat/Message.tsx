@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from "react";
-import { Check, Copy, LoaderCircle, Pencil, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, LoaderCircle, Pencil, Quote, ThumbsDown, ThumbsUp } from "lucide-react";
 import { MemorySources } from "./MemorySources";
 import { confirm } from "@/components/state/confirm";
 import { notify } from "@/components/state/notify";
@@ -16,6 +16,9 @@ import { isTaskPostHead } from "../../task-posts.mjs";
 import { doneLineState, type TurnEnd } from "../../signature.mjs";
 import { roundSources, turnKey } from "../../panel-model.mjs";
 import { SentChips } from "./AttachmentChips";
+import { SentQuotes } from "./ReplyQuotes";
+import { useAddReplyQuote } from "./use-reply-add";
+import { messageQuote } from "./use-reply-range";
 import type { AgentChatMessage } from "../../api/conversations";
 import { deleteAnswerFeedback, putAnswerFeedback } from "../../api/conversations";
 import { FAILED_TEXT, REASON_MAX, REASON_PLACEHOLDER, THUMBS, asksReason, feedbackBody, forgetLocal, nextVerdict, readLocal, serverVerdict, toggleLocal, uploadBody, uploadFor, type AnswerVerdict } from "../../answer-feedback.mjs";
@@ -63,6 +66,12 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
   const { t, locale } = useLocale(), c = useChat(), panel = usePanel();
   const [tapped, setTapped] = useState(false);
   const fb = useAnswerFeedback(m, onFeedback);      // before the returns below: a hook runs on every message (it does nothing for the owner's own)
+  const addQuote = useAddReplyQuote(fileLine(bot), draftBox);
+  // Quoting (a message, or text selected in it) is for the owner's live line; an answer can be quoted once it is finished.
+  const canQuote = c.verified && !c.archiveView && !c.restoring;
+  const quoteWhole = () => { const quote = messageQuote(m, c.conversationId); if (quote) addQuote(quote); };
+  // Which message a selection belongs to (read by ReplySelection from the page): the text of this message only.
+  const quoteSource = { "data-reply-source": "", "data-reply-role": m.role, "data-reply-turn": m.turn_id, "data-reply-conversation": c.conversationId ?? undefined } as const;
   const common = { id: `chat-message-${i}`, "data-testid": "message", "data-role": m.role, "data-turn-index": turnIndex, "data-last": last || undefined, ...(entry === undefined ? {} : { "data-entry": "", style: { "--entry-delay": `${entry}s` } as CSSProperties }) } as const;
 
   if (m.role === "user" && isTaskPostHead(m.content)) {
@@ -81,14 +90,17 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
       if (box) { box.focus(); box.setSelectionRange(m.content.length, m.content.length); }
     }
     return <article {...common} onClick={() => setTapped(x => !x)} className="group/msg flex min-w-0 flex-col items-end gap-1 rounded-md" data-tapped={tapped || undefined}>
-      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-lg bg-brand-soft px-4 py-2.5 text-chat text-ink max-md:max-w-[92%]" data-testid="user-bubble">{m.content}</div>
+      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-lg bg-brand-soft px-4 py-2.5 text-chat text-ink max-md:max-w-[92%]" data-testid="user-bubble" {...(canQuote ? { ...quoteSource, "data-reply-plain": "" } : {})}>{m.content}</div>
       <SentChips items={m.attachments} />
+      <SentQuotes items={m.reply_quotes} />
       {mark && <p data-testid="delivery-note" data-kind={mark.kind} role="status" className="text-caption text-muted-foreground">{mark.kind === "queued" ? queuedText(mark.ahead ?? 0, locale) : t(DELIVERY_TEXT[mark.kind])}</p>}
       <div className="flex items-center">
       <button type="button" data-testid="copy-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
         aria-label={copiedHere ? t("已复制") : copy.failed === i ? t("复制失败") : t("复制问题")} title={t("复制问题")} onClick={(event) => { event.stopPropagation(); void copy.copyText(m.content, i); }}>
         {copiedHere ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
       </button>
+      {canQuote && <button type="button" data-testid="quote-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
+        aria-label={t("引用这条问题")} title={t("引用这条问题")} onClick={(event) => { event.stopPropagation(); quoteWhole(); }}><Quote aria-hidden="true" /></button>}
       {canEdit && <button type="button" data-testid="edit-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
         aria-label={t("编辑问题")} title={t("编辑后作为新消息发送")} onClick={(event) => { event.stopPropagation(); void edit(); }}><Pencil aria-hidden="true" /></button>}
     </div>
@@ -104,6 +116,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
   const lineState = doneLineState(m, { streaming: streaming || running, ended });
   const stoppedByMessage = m.status === "stopped" || m.status === "cancelled" && (Boolean(m.stopped_by_message) || (m.reply_to?.length ?? 0) > 1);
   const kernelProgress = progressModel({ narration: m.narration, checklist: m.checklist, tier: m.tier, toolTrace: m.tool_trace, running });
+  const quotable = canQuote && Boolean(m.content) && !running && !streaming && !m.paused && !m.queued_ahead && !["running", "failed", "cancelled", "stopped"].includes(m.status ?? "");
   return <article {...common} data-tapped={tapped || undefined} onClick={() => setTapped(x => !x)} className="group/msg flex min-w-0 flex-col gap-2 rounded-md">
     {/* 1. head: small avatar, bot name, time */}
     <header className="flex items-center gap-2 text-caption text-muted-foreground">
@@ -119,7 +132,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
       : <TurnSteps m={m} i={i} running={running} status={running ? c.status : ""} />}</div>}
     {running && !m.queued_ahead && <ToolProgress m={m as LiveMessage} />}
     {/* 3. text (4. public marks ride inside it as links) */}
-    {m.content && <div data-answer-text="" data-paused={m.paused || undefined} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
+    {m.content && <div data-answer-text="" data-paused={m.paused || undefined} {...(quotable ? quoteSource : {})} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
     <SentChips items={m.files} made />
     {m.paused && <p data-testid="paused-note" role="status" className="text-small text-muted-foreground">{t("写到这里先停下了：你刚发的消息在处理，处理完会接着答。")}</p>}
     {/* 5. confirmation card: folds to a line once answered or past its time */}
@@ -143,6 +156,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
         onClick={(event) => { event.stopPropagation(); panel.showSource(turnKey(m, i), null, event.currentTarget, event.detail === 0); }}>{t("来源")} {sourceCount}</button>}
       <div data-testid="message-foot" className={`${sourceCount > 0 ? "" : "-ml-2 "}flex items-center gap-0.5 opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100`}>
         <button type="button" className={footButton} aria-label={copiedHere ? t("已复制") : copy.failed === i ? t("复制失败") : t("复制回答")} title={t("复制回答")} onClick={(event) => { event.stopPropagation(); void copy.copyText(m.content, i); }}>{copiedHere ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
+        {quotable && <button type="button" data-testid="quote-answer" className={footButton} aria-label={t("引用整条回答")} title={t("引用整条回答")} onClick={(event) => { event.stopPropagation(); quoteWhole(); }}><Quote aria-hidden="true" /></button>}
         {m.turn_id && <AnswerThumbs fb={fb} />}
       </div>
     </div>}

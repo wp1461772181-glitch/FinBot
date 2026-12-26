@@ -18,6 +18,7 @@ from . import model_usage
 from . import work
 from . import agent_resume
 from . import memory_preload
+from . import reply_quotes as quotes_of
 from .agent_workflow.fp_flags import flag as fp_flag
 from .kernel.ask import ASK
 from .kernel import inbox as inboxes
@@ -334,6 +335,15 @@ class StreamRequest(BaseModel):
  attachments:list[str]=Field(default_factory=list,max_length=5)
  # B3: the owner's one-shot recovery of a failed turn (agent_resume): the failed turn's id and the catalog model to run it on; both or neither.
  resume_turn_id:str|None=Field(default=None,max_length=36); resume_model:str|None=Field(default=None,min_length=1,max_length=40)
+ # Text the user picked from earlier messages, sent with this message as data for the model (see reply_quotes).  Not with a card press; a resume restores its own.
+ reply_quotes:list[quotes_of.ReplyQuote]=Field(default_factory=list,max_length=quotes_of.MAX_ENTRIES)
+ @field_validator("reply_quotes")
+ @classmethod
+ def quotes_within_size(cls,value):return quotes_of.check_total(value)
+ @model_validator(mode="after")
+ def quotes_not_with_card_or_resume(self):
+  if self.reply_quotes and (self.pending_request_id or self.resume_turn_id):raise ValueError("quotes are not allowed with a card press or a resume")
+  return self
  @model_validator(mode="after")
  def resume_pair(self):
   if self.resume_turn_id is None and self.resume_model is None:return self
@@ -623,12 +633,13 @@ async def _interject(payload,credential,bot,chosen,model_label,cid,target):
  text=payload.message
  message_id=str(uuid.uuid4());message_turn=str(uuid.uuid4())
  arrived=[*inboxes.running_turns(cid),*(m.turn_id for m in target.messages)]    # the rows a separate turn started from this message leaves out
- sequence=await append_message(cid,message_turn,"user",text,message_id=message_id)
+ quotes=list(payload.reply_quotes)      # stored on its row and shown to the model with it, whether the turn merges it or it becomes its own
+ sequence=await append_message(cid,message_turn,"user",text,message_id=message_id,**({"tool_calls":quotes_of.sidecar(quotes)} if quotes else {}))
  if payload.attachments:      # a message sent while a turn works keeps its files with its own turn
   from . import attachments as _attachments
   await asyncio.to_thread(_attachments.bind,owner_hash(credential),payload.attachments,cid,message_turn)
  message=inboxes.Message(id=message_id,text=text,turn_id=message_turn,sequence=sequence if isinstance(sequence,int) else None,
-                         excluded=frozenset(arrived),future=asyncio.get_running_loop().create_future())
+                         excluded=frozenset(arrived),future=asyncio.get_running_loop().create_future(),quote_note=quotes_of.note(quotes) if quotes else "")
  if not target.put(message):message.future.set_result(inboxes.Outcome(inboxes.SEPARATE,target.turn_id,True))   # the turn closed meanwhile: it is its own turn
  listening={"on":True}
  async def launch():
@@ -685,9 +696,13 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    if lock.locked():lock.release()
    if LOCKS.get(cid) is lock:LOCKS.pop(cid,None)
  resume_note=None
+ quotes=list(payload.reply_quotes)
  if payload.resume_turn_id:
   # B3: checked again under the conversation's lock (a turn may have started since stream_chat checked); a refusal gives the lock back.
-  try:resume_note=await agent_resume.check(payload,x_chat_session,cid,bot)
+  # The failed attempt's quotes come back with its question.
+  try:
+   resume_note=await agent_resume.check(payload,x_chat_session,cid,bot)
+   quotes=await asyncio.to_thread(quotes_of.stored,cid,payload.resume_turn_id,payload.message)
   except BaseException:
    give_back_lock();raise
  try: await asyncio.wait_for(REQUEST_SLOTS.acquire(),timeout=2)
@@ -735,7 +750,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    # the user saw on the button.
    shown=payload.display_message.strip() if payload.pending_request_id and payload.display_message else ""
    if separate is None:
-    await append_message(cid,turn,"user",shown or payload.message,message_id=user_message_id)
+    await append_message(cid,turn,"user",shown or payload.message,message_id=user_message_id,**({"tool_calls":quotes_of.sidecar(quotes)} if quotes else {}))
    if payload.attachments:
     from . import attachments as _attachments
     await asyncio.to_thread(_attachments.bind,owner_hash(x_chat_session),payload.attachments,cid,turn)
@@ -797,10 +812,11 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    else:
     messages.extend(layers.history_messages(context.get("half_turns",[]), omitted=len(context.get("overflow") or [])))
     for group in layers.complete_turns(history_rows):
-     messages.extend(layers.project_turn_history(group))
+     messages.extend(layers.turn_history_messages(group))
    messages.extend(layers.unfinished_messages(context.get("unfinished"),turn) if fp_flag("FINBOT_FP3_UNFINISHED_TURNS",True) else [])
    skill_block,active_skill,question=await _turn_skills(x_chat_session,bot,payload.message,bool(payload.pending_request_id),anchored)
    messages.append({"role":"user","content":question})
+   if quotes:messages.append({"role":"user","content":quotes_of.note(quotes)})      # data after the question, labelled; the question itself is unchanged
    memory_note=layers.summary_message(context.get("segments",[]),kernel=anchored)
    if memory_note:messages.append(memory_note)
    if hint_note:messages.append(hint_note)      # after the question like the summary: the cached prefix does not change
@@ -1206,7 +1222,8 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
    if row.get("files"):item["files"]=row["files"]
    messages.append(item)
   elif row.get("role")=="user":messages.append({"role":"user","content":row["content"],"status":row["status"],"turn_id":row["turn_id"],**({"id":row["id"]} if row.get("id") else {}),
-                                               **({"attachments":row["attachments"]} if row.get("attachments") else {})})
+                                               **({"attachments":row["attachments"]} if row.get("attachments") else {}),
+                                               **({"reply_quotes":quotes_of.dump(stored_quotes)} if (stored_quotes:=quotes_of.load(row.get("tool_calls"))) else {})})
 
   # A card-answering call has no tool result of its own: whether it is still running or already done
   # depends on what happened to the card.  Ask the server instead of guessing.

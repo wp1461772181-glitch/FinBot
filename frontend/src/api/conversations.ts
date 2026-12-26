@@ -7,6 +7,7 @@ import { resumeFields } from "../chat-recovery.mjs";
 import type { FlowNode } from "../turn-flow.mjs";
 import type { UnverifiedLine } from "../chat-unverified.mjs";
 import { nextChunk, STREAM_IDLE_MS } from "../chat-detached.mjs";
+import { wireQuotes, withCleanQuotes } from "../reply-drafts.mjs";
 import { ApiError, apiErrorFromPayload, chatCredential, configuredApiBaseUrl } from "./base";
 
 export type AgentChatProvider = "deepseek" | "kimi" | "minimax" | "qwen" | "zhipu" | "doubao" | "hunyuan" | "baidu" | "siliconflow" | "openrouter" | "custom";
@@ -15,7 +16,10 @@ export type AgentCitation = { ordinal?:number; chunk_id?: string | null; documen
 
 export type AgentClarification = {request_id:string;reason:string;question?:string;display?:{title?:string;agent_suggestion?:boolean;saved_date?:string;web_date?:string;url?:string;alternative?:string;targets?:Array<Record<string,string>>};choices:Array<{label:string;value:string}>;options?:Array<{value:string;label:string;detail?:string}>;select?:{min:number;max:number}};
 
-export type AgentChatMessage = { attachments?: import("./attachments").Attachment[]; files?: import("./attachments").Attachment[]; citation_protocol?: string; citation_nodes?: { source_ref: string; citation_id?: string; quote?: string }[]; unverified_lines?: UnverifiedLine[]; memory_sources?: unknown[]; public_marks?: unknown[]; role: "user" | "assistant" | "tool"; content: string; status?: string; turn_id?: string; reused_sources?: boolean; citations?: AgentCitation[]; clarification?: AgentClarification; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string; tool_trace?: Array<{ call_id?: string; name: string; arguments?: unknown; result?: unknown; status: string; card?: boolean }>; trace?: FlowNode[]; thinking_ms?: number; started_at?: number; narration?: string[]; checklist?: Array<{ text: string; status: string }>; tier?: string;
+/** A snapshot of text the reader picked from an earlier message, sent with the next question (the client's copy: untrusted, like pasted text). */
+export type ReplyQuote = { role: "user" | "assistant"; kind: "selection" | "message"; text: string; turn_id?: string; conversation_id?: string };
+
+export type AgentChatMessage = { reply_quotes?: ReplyQuote[]; attachments?: import("./attachments").Attachment[]; files?: import("./attachments").Attachment[]; citation_protocol?: string; citation_nodes?: { source_ref: string; citation_id?: string; quote?: string }[]; unverified_lines?: UnverifiedLine[]; memory_sources?: unknown[]; public_marks?: unknown[]; role: "user" | "assistant" | "tool"; content: string; status?: string; turn_id?: string; reused_sources?: boolean; citations?: AgentCitation[]; clarification?: AgentClarification; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string; tool_trace?: Array<{ call_id?: string; name: string; arguments?: unknown; result?: unknown; status: string; card?: boolean }>; trace?: FlowNode[]; thinking_ms?: number; started_at?: number; narration?: string[]; checklist?: Array<{ text: string; status: string }>; tier?: string;
   /** 5d-1: the figure check the server keeps on a kernel answer a few seconds after it (absent: not checked). */
   reconciliation?: { version?: number; figures?: number; flagged?: Array<{ line: string; values: string[] }>; error?: string };
   /** 5d-3a: the owner's 「好／不好」 on this answer as the server keeps it (absent: none, or a guest's page). */
@@ -124,15 +128,15 @@ export async function restoreAgentChat(selectedId?: string | null, signal?: Abor
   if (!response.ok) throw new ApiError("无法恢复服务端聊天记录。", response.status);
   const data = await response.json() as { messages?: AgentChatMessage[]; has_more?:unknown; next_before?:unknown; compactions?:unknown; version?:unknown; unchanged?:unknown };
   const unchanged = Boolean(poll?.poll) && data.unchanged === true;
-  return { conversationId, createdAt:conversationCreatedAtForMode(window.localStorage), messages: !unchanged && Array.isArray(data.messages) ? data.messages : [],
+  return { conversationId, createdAt:conversationCreatedAtForMode(window.localStorage), messages: !unchanged && Array.isArray(data.messages) ? data.messages.map(withCleanQuotes) : [],
     compactions: normalizeCompactions(data.compactions),
     hasMore: !unchanged && data.has_more === true, nextBefore: !unchanged && typeof data.next_before === "number" ? data.next_before : null,
     version: typeof data.version === "string" && data.version ? data.version : null, unchanged };
 }
 export function clearAgentConversation(): void { selectConversationForMode(window.localStorage,window.sessionStorage,null); }
 export function selectAgentConversation(id:string|null,createdAt?:string|null):void { selectConversationForMode(window.localStorage,window.sessionStorage,id,undefined,createdAt); }
-export async function agentChatStream(config: AgentChatConfig | { bot_id: string } | { catalog_model: string }, message: string, conversationId: string | null, signal: AbortSignal, onEvent: (event: AgentChatEvent) => boolean | void, pendingRequestId?:string, displayMessage?:string, onNote?: (note: string) => void, attachments?: string[], resume?: { turn_id: string; model: string }): Promise<string> {
-  const response = await fetch(agentChatUrl("stream", configuredApiBaseUrl), { method: "POST", signal, cache: "no-store", headers: { Accept: "text/event-stream", "Content-Type": "application/json", "X-Chat-Session": chatCredential() }, body: JSON.stringify({ ...config, message, conversation_id: conversationId, detach: true, ...(pendingRequestId?{pending_request_id:pendingRequestId,...(displayMessage?{display_message:displayMessage}:{})}:{}), ...(attachments?.length?{attachments}:{}), ...resumeFields(resume) }) });
+export async function agentChatStream(config: AgentChatConfig | { bot_id: string } | { catalog_model: string }, message: string, conversationId: string | null, signal: AbortSignal, onEvent: (event: AgentChatEvent) => boolean | void, pendingRequestId?:string, displayMessage?:string, onNote?: (note: string) => void, attachments?: string[], resume?: { turn_id: string; model: string }, replyQuotes?: readonly ReplyQuote[]): Promise<string> {
+  const response = await fetch(agentChatUrl("stream", configuredApiBaseUrl), { method: "POST", signal, cache: "no-store", headers: { Accept: "text/event-stream", "Content-Type": "application/json", "X-Chat-Session": chatCredential() }, body: JSON.stringify({ ...config, message, conversation_id: conversationId, detach: true, ...(pendingRequestId?{pending_request_id:pendingRequestId,...(displayMessage?{display_message:displayMessage}:{})}:{}), ...(attachments?.length?{attachments}:{}), ...(wireQuotes(replyQuotes, { resume, pendingRequestId }).length?{reply_quotes:wireQuotes(replyQuotes, { resume, pendingRequestId })}:{}), ...resumeFields(resume) }) });
   if (!response.ok) { const payload = await response.json().catch(() => null); throw apiErrorFromPayload(payload, response.status); }
   const reader = response.body?.getReader(); if (!reader) throw new ApiError("服务未返回流式响应。");
   const decoder = new TextDecoder(); let buffer = "", answer = "", eventName = "message", receivedDone = false, detachable = false;

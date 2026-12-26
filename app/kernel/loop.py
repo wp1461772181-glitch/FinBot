@@ -24,6 +24,7 @@ from .. import agent_resume
 from .. import agent_skills
 from .. import latest_known
 from ..agent_context import is_catalogue_message, is_memory_message
+from .. import reply_quotes
 from ..agent_tool_catalog import schemas
 from ..agent_workflow import consent
 from ..agent_workflow.evidence import strip_invalid_markers
@@ -186,7 +187,7 @@ def _wake_schemas(context) -> list[dict]:
 
 def _user_text(question: str, history: list[dict]) -> str:
     """What the person typed in this conversation: the user's own figures may be bound by ``calculate``."""
-    typed = [m["content"] for m in history if m.get("role") == "user" and isinstance(m.get("content"), str)]
+    typed = [m["content"] for m in history if m.get("role") == "user" and isinstance(m.get("content"), str) and not reply_quotes.is_note(m)]
     return "\n".join([*typed, question])
 
 
@@ -634,6 +635,8 @@ async def _intake(run: _Run) -> None:
         message.shown = True
         message.withdraws = tuple(id(p) for p in run.proposals)
         run.messages.append({"role": "user", "content": prompt.neutralise(message.text)})
+        if message.quote_note:      # data, labelled as such; his words above stay as typed
+            run.messages.append({"role": "user", "content": prompt.neutralise(message.quote_note)})
         await images.attach_interjected(run, message.turn_id)      # its pictures after its words; its other files listed
     run.messages.append({"role": "system", "content": prompt.interjection_note([m.id[:inboxes.SHORT_ID] for m in fresh], paused=run.cut)})
     run.cut = False
@@ -704,7 +707,7 @@ def _previous_user_message(history: list[dict], question: str, *, original: bool
     history only when a user message equal to it follows the last assistant message; otherwise (a reply press, a card press) the previous
     message is simply the last one the person typed.  After a card press ``original`` is true: the question is the card's own, asked
     before the card, so it is the last matching user message wherever it stands."""
-    body = [m for m in history if not is_memory_message(m) and not is_catalogue_message(m)]
+    body = [m for m in history if not is_memory_message(m) and not is_catalogue_message(m) and not reply_quotes.is_note(m)]
     after = next((i for i in range(len(body) - 1, -1, -1) if body[i].get("role") == "assistant"), -1)
     asked = next((i for i in range(len(body) - 1, -1 if original else after, -1) if body[i].get("role") == "user" and body[i].get("content") == question), None)
     typed = [m["content"] for m in (body[:asked] if asked is not None else body) if m.get("role") == "user" and isinstance(m.get("content"), str)]

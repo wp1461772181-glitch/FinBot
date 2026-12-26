@@ -65,6 +65,7 @@ class Message:
     decision: str | None = None
     note: str = ""
     defaulted: bool = False
+    quote_note: str = ""         # the quotes sent with it (``reply_quotes.note``), shown to the model right after its words
 
 
 class Inbox:
