@@ -102,7 +102,7 @@ export function QuestionRail({ turns, activeTurn, transcriptRef, conversationId 
   const cardSaved = Boolean(cardTurn?.turnId && bookmarks.has(cardTurn.turnId)), bookmarkable = Boolean(conversationId && cardTurn?.turnId);
   return (
     <>
-      <nav data-testid="question-rail" className="sticky top-1/2 col-start-1 row-start-1 mr-3 hidden max-h-[min(70vh,40rem)] -translate-y-1/2 self-start justify-self-end overflow-y-auto [scrollbar-width:none] lg:flex lg:flex-col [&::-webkit-scrollbar]:hidden" aria-label={t("问题导航")} onPointerMove={onRailPointerMove} onPointerUp={() => { scrubbing.current = false; }} onPointerCancel={() => { scrubbing.current = false; }}>
+      <nav data-testid="question-rail" className="sticky top-1/2 col-start-1 row-start-1 -ml-3 hidden max-h-[min(70vh,40rem)] -translate-y-1/2 self-start justify-self-start overflow-y-auto [scrollbar-width:none] lg:flex lg:flex-col [&::-webkit-scrollbar]:hidden" aria-label={t("问题导航")} onPointerMove={onRailPointerMove} onPointerUp={() => { scrubbing.current = false; }} onPointerCancel={() => { scrubbing.current = false; }}>
         {turns.map((turn, index) => {
           const saved = Boolean(turn.turnId && bookmarks.has(turn.turnId));
           return <button key={turn.userIndex} type="button" data-rail-index={index} data-bookmarked={saved || undefined} data-focused={index === focusIndex || undefined} aria-label={`${t("问题导航")}: ${turn.question}`} aria-current={index === activeTurn ? "location" : undefined} style={{ "--marker-progress": markerProgress(index, focusIndex) } as CSSProperties}

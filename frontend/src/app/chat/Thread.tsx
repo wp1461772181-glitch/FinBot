@@ -168,7 +168,7 @@ function ThreadBody({ bot, draftBox }: { bot?: Bot | null; draftBox: RefObject<H
       </div>}
       {c.restoring && c.messages.length === 0 && <DelayedSkeleton active><div className="mx-auto w-full max-w-[760px] py-6"><SkeletonMessages /></div></DelayedSkeleton>}
       {c.messages.length === 0 ? (c.restoring ? null : <OptionalChunk><Suspense fallback={null}><EmptyChat bot={bot} verified={c.verified} onPick={(text) => { c.setDraft(text); draftBox.current?.focus(); }} /></Suspense></OptionalChunk>) : c.messages.length > 0 &&
-        <div className="mx-auto grid w-full grid-cols-1 pb-20 pt-6 lg:max-w-[880px] lg:grid-cols-[minmax(3rem,1fr)_minmax(0,760px)_minmax(0,1fr)]">
+        <div className="mx-auto grid w-full grid-cols-1 pb-20 pt-6 lg:grid-cols-[minmax(3rem,1fr)_minmax(0,760px)_minmax(0,1fr)]">
           <QuestionRail turns={railTurns} activeTurn={activeTurn} transcriptRef={transcriptRef} conversationId={c.conversationId} />
           <div data-testid="thread" className="flex min-w-0 flex-col gap-7 lg:col-start-2 lg:row-start-1">{c.messages.map((m, i) => <Fragment key={i}>
             {externalStarts.has(i) && <ExternalDivider content={m.role === "user" ? m.content : ""} />}
