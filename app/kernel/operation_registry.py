@@ -35,6 +35,8 @@ _READ_ONLY_TEST = "只读的连通或试跑，不改任何数据"
 OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     ("POST", "/agent-chat/dossiers/{symbol}/notes"): _no("固定哪条回答到标的档案由用户本人在网页上明确选择，助手不应自行决定或代为整理固定内容"),
     ("DELETE", "/agent-chat/dossiers/{symbol}/notes/{note_id}"): _no("取消固定哪条回答由用户本人在网页上明确选择，助手不应自行管理固定内容，取消固定只移除档案笔记并保留原对话"),
+    ("PUT", "/agent-chat/bookmarks/{conversation_id}/{turn_id}"): _no("收藏哪条提问由用户本人在网页上选择，助手不应自行决定；收藏只记一条引用，不改对话"),
+    ("DELETE", "/agent-chat/bookmarks/{conversation_id}/{turn_id}"): _no("取消收藏由用户本人在网页上操作，只移除收藏引用并保留原对话"),
     # 对话与登录
     ("POST", "/agent-chat/stream"): _no("它就是助手本身，不是助手要操作的对象"),
     ("POST", "/agent-chat/hello"): _no("只读的连通测试，游客可用，不改数据"),

@@ -1,0 +1,12 @@
+export declare const OUTLINE_MIN_CHARS: number;
+export declare const OUTLINE_MIN_HEADINGS: number;
+export declare const OUTLINE_MAX_ITEMS: number;
+export declare const OUTLINE_TITLE_MAX: number;
+export type RenderedHeading = { level: number; text: string };
+export type OutlineItem = { index: number; level: number; depth: number; text: string; parent: string; nth: number; total: number };
+export declare function scanHeadings(markdown: string | null | undefined): RenderedHeading[];
+export declare function worthOutline(markdown: string | null | undefined): boolean;
+export declare function cleanTitle(text: string | null | undefined): string;
+export declare function buildOutline(headings: readonly RenderedHeading[] | null | undefined): OutlineItem[];
+export declare function cleanCell(text: string | null | undefined): string;
+export declare function tableText(rows: readonly (readonly (string | null | undefined)[])[] | null | undefined): string;

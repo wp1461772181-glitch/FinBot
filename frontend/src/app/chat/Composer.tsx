@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { ArrowUp, ChevronUp, Hand, Paperclip, Square } from "lucide-react";
 import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_MESSAGE } from "../../api/attachments";
-import { PendingChips } from "./AttachmentChips";
+import { PendingChips, type PendingFile } from "./AttachmentChips";
 import { attachmentDrafts, fileLine, useLineFiles } from "./attachment-drafts";
+import { useDraftWarning } from "./draft-warning";
+import { isLostFile } from "../../attachment-drafts.mjs";
 import { useReplyDraft } from "./reply-drafts";
 import { ReplyChips } from "./ReplyQuotes";
 import { useResearchLanding } from "./ResearchActions";
@@ -76,11 +78,15 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   const files = useLineFiles(line);
   const readyFiles = files.filter(f => f.state === "ready" && f.item).map(f => f.item!);
   const uploading = files.some(f => f.state === "uploading");
+  // Files a reload found unfinished or too old: the send waits until the reader adds them again or lets them go.
+  const lost = files.filter(isLostFile);
+  const shown = files.filter(f => !isLostFile(f)) as PendingFile[];
   const quotes = useReplyDraft(line);
+  const draftsUnsaved = useDraftWarning() && mode === "personal";
   function addFiles(list: FileList | File[] | null) {
     const chosen = Array.from(list ?? []);
     if (!chosen.length) return;
-    const room = ATTACHMENTS_PER_MESSAGE - files.filter(f => f.state !== "failed").length;
+    const room = ATTACHMENTS_PER_MESSAGE - files.filter(f => f.state === "uploading" || f.state === "ready").length;
     chosen.forEach((file, index) => {
       const tooMany = index >= room, tooBig = file.size > ATTACHMENT_MAX_BYTES;
       const refused = tooMany ? t("一条消息最多带 5 个文件。") : tooBig ? t("文件太大了：单个最多 10 MB。") : "";
@@ -104,7 +110,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     if (action === "menu-next" || action === "menu-previous") setPickIndex(i => (i + (action === "menu-next" ? 1 : -1) + slashItems.length) % slashItems.length);
     else if (action === "menu-pick") pickSkill(slashItems[current]);
     else if (action === "menu-close") setPickClosed(true);
-    else if ((c.draft.trim() || readyFiles.length) && !uploading && !c.restoring) form.current?.requestSubmit();
+    else if ((c.draft.trim() || readyFiles.length) && !uploading && !lost.length && !c.restoring) form.current?.requestSubmit();
   }
   const sending = c.state === "sending" || c.state === "testing";
   // A history restore that drags on can be cancelled too; a quick one never flashes the stop button.
@@ -117,7 +123,7 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   const backendDown = useBackendDown().down;
   const said = announcement({ phase: turnSignal({ chatState: c.state, messages: c.messages }).phase, waiting: waitingCard, offline: isOffline({ backendDown, chatState: c.state, messages: c.messages }), tool: runningTool(c.messages) });
   const saying = said ? `${waitingName} ${t(said.phrase)}${said.detail ? `${colon()}${t(toolLabel(said.detail))}` : ""}` : "";
-  const sendDisabled = Boolean(c.archiveView) || c.restoring || !c.verified || (!c.draft.trim() && !readyFiles.length) || uploading || c.state === "testing";
+  const sendDisabled = Boolean(c.archiveView) || c.restoring || !c.verified || (!c.draft.trim() && !readyFiles.length) || uploading || lost.length > 0 || c.state === "testing";
   const fine = typeof window !== "undefined" && window.matchMedia?.("(pointer: fine) and (min-width: 640px)").matches;
   const placeholder = sending && c.verified ? t("回答中也可以接着说…") : bot ? `${t("给")} ${bot.name} ${t("发消息…")}${fine ? ` · ${t("Enter 发送，Shift+Enter 换行")}` : ""}` : t(c.verified ? "给 Agent 发消息…" : "登录个人聊天后才能对话");
 
@@ -135,12 +141,21 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     </button>}
     {c.sendNote && <p data-testid="send-note" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.sendNote}</p>}
     {c.status && c.state !== "sending" && c.state !== "error" && <p data-testid="chat-status" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.status}</p>}
+    {draftsUnsaved && <p data-testid="draft-warning" role="status" className="mb-2 px-1 text-small text-muted-foreground">{t("浏览器没能保存部分草稿，刷新前请先复制重要内容。")}</p>}
     <form ref={form} data-testid="composer" data-dragging={dragging || undefined}
-      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } const sent = files.map(f => f.key); void c.send(event, readyFiles, () => attachmentDrafts.release(line, sent)); }}
+      onSubmit={event => { if (c.restoring || uploading || lost.length || attachmentDrafts.settle(line)) { event.preventDefault(); return; } const sent = files.map(f => f.key); void c.send(event, readyFiles, () => attachmentDrafts.release(line, sent)); }}
       onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)} onDrop={onDrop}
       className="data-[dragging]:border-action data-[dragging]:bg-accent/40 relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
       <label htmlFor="agent-draft" className="sr-only">{t("输入消息")}</label>
-      <PendingChips files={files} onRemove={removeFile} />
+      {lost.length > 0 && <div role="alert" data-testid="lost-files" className="mx-3 mt-3 rounded-sm border border-danger/50 px-3 py-2 text-small text-ink">
+        <p>{t("这些文件没有传完，或已过期（服务器只保留 24 小时）。请重新添加，或忽略后再发送。")}</p>
+        <p data-testid="lost-names" className="mt-1 break-words text-muted-foreground">{lost.map(f => f.name).join("、")}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" data-testid="lost-reattach" onClick={() => picker.current?.click()} className="inline-flex min-h-8 items-center rounded-sm border border-line px-3 text-small outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11">{t("重新添加文件")}</button>
+          <button type="button" data-testid="lost-dismiss" onClick={() => attachmentDrafts.dismissLost(line)} className="inline-flex min-h-8 items-center rounded-sm border border-line px-3 text-small outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11">{t("忽略这些文件")}</button>
+        </div>
+      </div>}
+      <PendingChips files={shown} onRemove={removeFile} />
       <ReplyChips line={line} quotes={quotes} />
       <TurnControls />
       {slashItems.length > 0 && <ul id="skill-picker" data-testid="slash-menu" role="listbox" aria-label={t("技能")} className="absolute inset-x-0 bottom-full z-overlay mb-2 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-pop">

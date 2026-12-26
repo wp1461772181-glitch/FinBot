@@ -9,21 +9,14 @@ import { colon, useLocale } from "../../i18n";
 import { paths } from "../../routes.mjs";
 import { useLoad } from "../use-load";
 import { useWorkspace } from "../workspace";
-import { Companies, Earnings, Highlights, Overview, QuickStart, Recent } from "./TodaySections";
-import { earningsCalendar, greeting, isQuiet, isStale, longDate, normalizeToday, quickStart, unavailableLabels } from "./today-model.mjs";
+import { Companies, Earnings, Freshness, Highlights, Overview, QuickStart, Recent } from "./TodaySections";
+import { briefingStatus, earningsCalendar, greeting, isStale, isVerifiedQuiet, leadKey, longDate, normalizeToday, quickStart, unavailableLabels } from "./today-model.mjs";
 
 /** The one read of the page: the briefing, made safe to draw.  An answer that is not a briefing is an error, not an empty day. */
 async function readToday(signal: AbortSignal) {
   const today = normalizeToday(await getToday(signal));
   if (!today) throw new Error("今天的内容暂时无法读取。");
   return today;
-}
-
-/** The sentence under the greeting: what to do first. */
-function lead(pending: number, highlights: number): string {
-  if (pending > 0) return "有事情等你确认。";
-  if (highlights > 0) return "先看下面这几条。";
-  return "今天没有新的动态。";
 }
 
 function TodayLoading() {
@@ -52,10 +45,13 @@ function TodayContent() {
     window.addEventListener("focus", back);
     return () => { document.removeEventListener("visibilitychange", back); window.removeEventListener("focus", back); };
   }, [reload]);
+  // The clock keeps moving while the page stays open, so an old answer is marked as old without waiting for a click.
+  useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(id); }, []);
 
   const date = new Date(now);
   const missing = today ? unavailableLabels(today.unavailable) : [];
-  const quiet = isQuiet(today) && missing.length === 0;
+  const status = briefingStatus(today, { failed: load.error != null, loading: load.loading, now });
+  const quiet = isVerifiedQuiet(today, status);
   const start = quickStart(today);
   const earnings = today ? earningsCalendar(today.companies, now) : [];
   return <main aria-labelledby="today-title" aria-busy={load.loading || undefined} className="mx-auto flex w-full max-w-[1040px] flex-col gap-8 px-4 py-6 lg:px-8 lg:py-10">
@@ -63,7 +59,8 @@ function TodayContent() {
       <div className="min-w-0">
         <p className="text-small text-muted-foreground">{longDate(date, locale)}</p>
         <h1 id="today-title" className="mt-1 text-title-m font-semibold text-ink">{t(greeting(date.getHours()))}</h1>
-        {today && <p className="mt-1 text-body text-ink-2">{t(lead(today.counts.pending, today.highlights.length))}</p>}
+        {today && <p className="mt-1 text-body text-ink-2">{t(leadKey(today, status))}</p>}
+        {today && <Freshness status={status} onRetry={() => void reload()} />}
       </div>
       <Link to={paths.chat()} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-md bg-primary px-5 text-body font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-10 sm:w-auto">
         <MessageSquare aria-hidden="true" className="size-4" />{t("直接问 FinBot")}

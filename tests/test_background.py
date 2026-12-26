@@ -34,7 +34,7 @@ def test_default_intervals():
                                                          "news-poll": 900, "release-figures": 600, "company-facts": 21600, "work-watch": 60, "memory-jobs": 600,
                                                          "morning-brief": 60, "duty-selfcheck": 60, "earnings-calendar": 21600, "earnings-prep": 60,
                                                          "knowledge-index": 120, "follow-ups": 300, "attachment-purge": 3600,
-                                                         "thesis-check": 600}
+                                                         "thesis-check": 600, "turn-vectors": 600}
 
 
 def test_thesis_check_runs_for_the_configured_owner_only_and_the_switch_turns_it_off(monkeypatch):
@@ -102,3 +102,15 @@ def test_a_missing_figures_pass_that_fails_does_not_stop_the_facts_sweep(monkeyp
     monkeypatch.setattr(company_facts, "refresh_all", lambda: ran.append(1) or {"symbols": 0, "facts": 0, "ratios": 0, "check_failures": [], "errors": {}})
     background.run_company_facts()
     assert ran == [1]
+
+
+def test_turn_vector_pass_runs_only_when_opted_in(monkeypatch):
+    from app import turn_vectors
+    passes = []
+    monkeypatch.setattr(turn_vectors, "maintain", lambda: passes.append(1) or {"repaired": 1, "embedded": 0})
+    monkeypatch.delenv("FINBOT_TURN_VECTORS", raising=False)
+    background.run_turn_vectors()
+    assert passes == []
+    monkeypatch.setenv("FINBOT_TURN_VECTORS", "1")
+    background.run_turn_vectors()
+    assert passes == [1]

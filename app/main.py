@@ -155,6 +155,8 @@ from .today import router as today_router
 from .research_dossier import router as research_dossier_router
 app.include_router(today_router)
 app.include_router(research_dossier_router)
+from .question_bookmarks import router as question_bookmarks_router
+app.include_router(question_bookmarks_router)
 
 
 # 公开模式下对业务请求校验访问头并禁缓存；健康检查和预检请求放行。

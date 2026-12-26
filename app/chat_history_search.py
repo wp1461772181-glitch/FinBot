@@ -34,7 +34,9 @@ SNIPPET_BEFORE = 40
 SNIPPET_LENGTH = 140
 TITLE_LENGTH = 120
 QUESTION_MAX = 4_000       # a turn's question, per message
-ANSWER_MAX = 30_000
+# One char above the 40k frontend limit, so the frontend refuses answers over 40k
+# instead of quoting a truncated one as whole. The server still bounds the answer.
+ANSWER_MAX = 40_001
 SOURCE_MAX = 10
 SOURCE_TITLE_MAX = 200
 SOURCE_QUOTE_MAX = 500

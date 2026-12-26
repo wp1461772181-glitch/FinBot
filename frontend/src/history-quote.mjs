@@ -1,6 +1,8 @@
 // 引用追问: a past question and answer written into the composer's draft as a visibly delimited, attributed quote.
 // The quote is text the owner can edit; nothing here sends or runs anything.  Pure.
 
+import { MAX_QUOTE_CHARS, codepoints } from "./reply-drafts.mjs";
+
 export const QUOTE_LIMITS = { question: 600, answer: 2400, sources: 5, title: 80, sourceQuote: 200, url: 200, total: 4000, followup: 300, min: 200 };
 const ANSWER_FLOOR = 300;
 
@@ -117,7 +119,36 @@ export function quoteIntoDraft(draft, input, limits = QUOTE_LIMITS) {
   return { ok: true, draft: appendQuote(base, built.text), truncated: built.truncated };
 }
 
-/** A quote may be written only into the draft it was asked for: false once the owner is on another line or conversation. */
+/** A quote may be written only into the draft it was asked for: false once the owner is on another line, conversation or login (`owner`, when given). */
 export function quoteStillWanted(asked, now) {
-  return Boolean(asked) && asked.line === now.line && asked.conversationId === now.conversationId && asked.token === now.token;
+  return Boolean(asked) && asked.line === now.line && asked.conversationId === now.conversationId && asked.token === now.token && (asked.owner ?? "") === (now.owner ?? "");
+}
+
+// ---- Structured reply quotes (the shape reply-drafts.mjs keeps).  Text goes in exactly as it was; nothing is cut. ----
+
+/** A piece of text as a "selection" quote with its origin, or null (no text, an unknown speaker, or no origin). */
+export function snippetQuote({ role, text, turnId, conversationId }) {
+  if ((role !== "user" && role !== "assistant") || typeof text !== "string" || !text.trim() || !turnId || !conversationId) return null;
+  return { role, kind: "selection", text, turn_id: turnId, conversation_id: conversationId };
+}
+
+/** A search hit's snippet, whole and as the server sent it (a file hit is the owner's own text, so it counts as theirs). */
+export function hitSnippetQuote(hit) {
+  return snippetQuote({ role: hit?.role === "assistant" ? "assistant" : "user", text: hit?.snippet, turnId: hit?.turnId, conversationId: hit?.conversationId });
+}
+
+/** The shown excerpt of a memory source; null when the source does not say who spoke. */
+export function memorySnippetQuote(item) {
+  return snippetQuote({ role: item?.role, text: item?.snippet, turnId: item?.turn_id, conversationId: item?.conversation_id });
+}
+
+/**
+ * A whole answer as a "message" quote.  `{ ok: false, reason }` when there is nothing to quote ("empty"), no origin ("origin"), or the answer alone
+ * is over what a basket holds ("long": it is never cut to fit).
+ */
+export function answerQuote({ answer, turnId, conversationId }) {
+  if (typeof answer !== "string" || !answer.trim()) return { ok: false, reason: "empty" };
+  if (!turnId || !conversationId) return { ok: false, reason: "origin" };
+  if (codepoints(answer) > MAX_QUOTE_CHARS) return { ok: false, reason: "long" };
+  return { ok: true, quote: { role: "assistant", kind: "message", text: answer, turn_id: turnId, conversation_id: conversationId } };
 }

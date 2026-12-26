@@ -9,9 +9,9 @@ import { confirm } from "@/components/state/confirm";
 import { notify } from "@/components/state/notify";
 import { getChatMode } from "../../api/base";
 import type { Bot } from "../../api/bots";
-import { pinResearchNote } from "../../api/research-pin";
+import { pinResearchNotes, type PinOutcome } from "../../api/research-pin";
 import { chatIdentityKeys } from "../../chat-identity.mjs";
-import { createDraftInbox, firstTicker, pinTarget, placeDraft, RESEARCH_ACTIONS } from "../../research-draft.mjs";
+import { collectTargets, createDraftInbox, pinTargets, placeDraft, RESEARCH_ACTIONS, suggestTargets, turnEvidence, unsavedSymbols, type TargetReason, type TargetSuggestion } from "../../research-draft.mjs";
 import { useLocale } from "../../i18n";
 import { paths } from "../../routes.mjs";
 import { botSymbol } from "../../workspace-cards.mjs";
@@ -78,8 +78,10 @@ export function useResearchLanding(bot: Bot | null | undefined, lineReady: boole
 export function ResearchMenu({ m, bot, draftBox }: { m: AgentChatMessage; bot?: Bot | null; draftBox: RefObject<HTMLTextAreaElement | null> }) {
   const { t } = useLocale(), c = useChat(), workspace = useContext(WorkspaceContext);
   const addQuote = useAddReplyQuote(fileLine(bot), draftBox), place = useDraftPlacer(draftBox);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<TargetSuggestion[] | null>(null);
   if (getChatMode() !== "personal" || !m.turn_id || !c.conversationId) return null;
+  /** Suggestions come from this turn only (its question, its answer, its sources); the page's and the bot's symbol are added as unselected hints. */
+  const openSave = () => setSaving(suggestTargets({ ...turnEvidence(c.messages, m), ambient: [bot ? botSymbol(bot, "") : "", workspace?.symbol] }));
   const ask = (prompt: string) => {
     const quote = messageQuote(m, c.conversationId);
     if (quote && addQuote(quote)) void place(t(prompt));
@@ -95,60 +97,99 @@ export function ResearchMenu({ m, bot, draftBox }: { m: AgentChatMessage; bot?: 
       <DropdownMenuContent align="start" className="min-w-44" data-testid="research-menu-list" onClick={event => event.stopPropagation()}>
         {RESEARCH_ACTIONS.map(action => <DropdownMenuItem key={action.id} data-testid={`research-${action.id}`} onSelect={() => ask(action.prompt)}>{t(action.label)}</DropdownMenuItem>)}
         <DropdownMenuSeparator />
-        <DropdownMenuItem data-testid="research-save" onSelect={() => setSaving(true)}>{t("保存到公司档案")}</DropdownMenuItem>
+        <DropdownMenuItem data-testid="research-save" onSelect={openSave}>{t("保存到公司档案")}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {saving && <SaveToDossier open onOpenChange={setSaving} conversationId={c.conversationId} turnId={m.turn_id}
-      initial={firstTicker(bot ? botSymbol(bot, "") : "", workspace?.symbol)} />}
+    {saving && <SaveToDossier open onOpenChange={open => { if (!open) setSaving(null); }} conversationId={c.conversationId} turnId={m.turn_id} suggestions={saving} />}
   </>;
 }
 
-/** 保存到公司档案: the owner names the company (the one the bot or the page already has is filled in), the server pins the answer; the same answer twice is one note. */
-function SaveToDossier({ open, onOpenChange, conversationId, turnId, initial }: { open: boolean; onOpenChange: (open: boolean) => void; conversationId: string; turnId: string; initial: string }) {
+const REASON_LABEL: Record<TargetReason, string> = { question: "问题里提到", answer: "回答里提到", source: "来源里有", workspace: "当前页面" };
+
+/**
+ * 保存到公司档案: the owner picks the companies (suggested from this answer and its question; only strong evidence is pre-selected, otherwise it is left empty)
+ * or types codes, reviews the list, and saves.  One request per company; the same answer twice is one note.  A failed company stays in the list and
+ * only the failed ones are retried.
+ */
+function SaveToDossier({ open, onOpenChange, conversationId, turnId, suggestions }: { open: boolean; onOpenChange: (open: boolean) => void; conversationId: string; turnId: string; suggestions: TargetSuggestion[] }) {
   const { t } = useLocale();
-  const [code, setCode] = useState(initial), [pending, setPending] = useState(false), [error, setError] = useState(""), [savedSymbol, setSavedSymbol] = useState("");
+  const [chosen, setChosen] = useState(() => suggestions.filter(item => item.selected).map(item => item.symbol));
+  const [code, setCode] = useState(""), [pending, setPending] = useState(false), [error, setError] = useState("");
+  const [results, setResults] = useState<Record<string, PinOutcome>>({});
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const target = pinTarget({ symbol: code, conversationId, turnId });
+  const { symbols, invalid, tooMany } = collectTargets(chosen, code);
+  const todo = unsavedSymbols(symbols, results);
+  const failed = symbols.filter(symbol => results[symbol]?.ok === false).length;
+  const allSaved = symbols.length > 0 && todo.length === 0;
+  const toggle = (symbol: string) => { setChosen(list => list.includes(symbol) ? list.filter(item => item !== symbol) : [...list, symbol]); setError(""); };
   async function save(event: FormEvent) {
     event.preventDefault();
     if (pending) return;
-    if (!target) { setError(t("请填写股票代码，例如 AAPL。")); return; }
+    if (!symbols.length && !invalid.length) { setError(t("请填写股票代码，例如 AAPL。")); return; }
+    if (invalid.length) { setError(`${t("这些不是有效的股票代码：")}${invalid.join("、")}`); return; }
+    if (tooMany) { setError(t("一次最多保存 10 家公司。")); return; }
+    const targets = pinTargets({ symbols: todo, conversationId, turnId });
+    if (!targets.length) { setError(t("请填写股票代码，例如 AAPL。")); return; }
     setPending(true); setError("");
     try {
-      await pinResearchNote(target.symbol, target.body);
-      if (live.current) setSavedSymbol(target.symbol);
-    } catch (failure) {
-      if (live.current) setError(failure instanceof Error && failure.message ? t(failure.message) : t("保存没有成功，请重试。"));
+      const outcomes = await pinResearchNotes(targets);
+      if (live.current) setResults(old => ({ ...old, ...Object.fromEntries(outcomes.map(outcome => [outcome.symbol, outcome])) }));
     } finally {
       if (live.current) setPending(false);
     }
   }
+  const single = symbols.length === 1 ? symbols[0] : "";
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent data-testid="research-save-dialog" closeLabel={t("关闭")} onClick={event => event.stopPropagation()}>
+    <DialogContent data-testid="research-save-dialog" closeLabel={t("关闭")} onClick={event => event.stopPropagation()} className="max-h-[90dvh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>{t("保存到公司档案")}</DialogTitle>
-        <DialogDescription>{t("把这条回答和你的问题放进某家公司的档案，之后在档案页查看。")}</DialogDescription>
+        <DialogDescription>{t("把这条回答和你的问题放进公司的档案，之后在档案页查看。可以选多家公司。")}</DialogDescription>
       </DialogHeader>
-      {savedSymbol ? <>
-        <p role="status" data-testid="research-saved" className="text-small text-ink">{t("已保存到")} {savedSymbol} {t("的档案。")}</p>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("关闭")}</Button>
-          <Button asChild><Link to={paths.dossier(savedSymbol)} data-testid="research-open-dossier" onClick={() => onOpenChange(false)}>{t("打开档案")}</Link></Button>
-        </DialogFooter>
-      </> : <form onSubmit={event => void save(event)} className="flex min-w-0 flex-col gap-3">
+      <form onSubmit={event => void save(event)} className="flex min-w-0 flex-col gap-3">
+        {suggestions.length > 0 && <fieldset className="flex min-w-0 flex-col gap-2" disabled={pending} data-testid="research-suggestions">
+          <legend className="mb-1 text-small text-ink-2">{t("可能相关的公司")}</legend>
+          <div className="flex flex-wrap gap-2">
+            {suggestions.map(item => {
+              const on = chosen.includes(item.symbol);
+              return <button key={item.symbol} type="button" aria-pressed={on} data-testid={`research-chip-${item.symbol}`} onClick={() => toggle(item.symbol)}
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-sm border px-2.5 text-small outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 ${on ? "border-primary bg-accent text-ink" : "border-border text-ink-2 hover:bg-accent"}`}>
+                <span className="font-mono">{item.symbol}</span>
+                <span className="text-caption text-muted-foreground">{item.reasons.map(reason => t(REASON_LABEL[reason])).join("、")}</span>
+              </button>;
+            })}
+          </div>
+          {!chosen.length && <p className="text-caption text-muted-foreground">{t("没有足够把握，请点选公司或在下面填写代码。")}</p>}
+        </fieldset>}
         <label htmlFor="research-symbol" className="text-small text-ink-2">{t("股票代码")}</label>
-        <Input id="research-symbol" data-testid="research-symbol" value={code} maxLength={10} autoComplete="off" autoCapitalize="characters" placeholder={t("例如 AAPL")}
+        <Input id="research-symbol" data-testid="research-symbol" value={code} maxLength={80} autoComplete="off" autoCapitalize="characters" placeholder={t("例如 AAPL，多个用逗号或空格分开")}
           aria-invalid={error ? true : undefined} aria-describedby={error ? "research-save-error" : undefined} disabled={pending}
           onChange={event => { setCode(event.target.value); setError(""); }} />
+        <section aria-label={t("将保存到")} data-testid="research-targets" className="flex min-w-0 flex-col gap-1.5">
+          <h3 className="text-small text-ink-2">{symbols.length ? `${t("将保存到")}（${symbols.length}）` : t("还没有选择公司")}</h3>
+          {symbols.length > 0 && <ul className="flex flex-col gap-1.5">
+            {symbols.map(symbol => {
+              const result = results[symbol];
+              return <li key={symbol} data-testid={`research-target-${symbol}`} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm border border-border px-2.5 py-1.5 text-small">
+                <span className="font-mono text-ink">{symbol}</span>
+                {result?.ok === true && <span role="status" className="flex items-center gap-3 text-caption text-ink-2">{t("已保存")}
+                  <Link to={paths.dossier(symbol)} data-testid={single ? "research-open-dossier" : `research-open-dossier-${symbol}`} onClick={() => onOpenChange(false)} className="inline-flex min-h-8 items-center text-primary underline-offset-2 hover:underline max-lg:min-h-11">{t("打开档案")}</Link></span>}
+                {result?.ok === false && <span role="alert" data-testid={`research-failed-${symbol}`} className="min-w-0 text-caption text-danger">{t("没有保存")}：{t(result.message)}</span>}
+              </li>;
+            })}
+          </ul>}
+        </section>
+        {allSaved && <p role="status" data-testid="research-saved" className="text-small text-ink">{t("已保存到")} {symbols.join("、")} {t("的档案。")}</p>}
+        {!allSaved && failed > 0 && <p data-testid="research-partial" className="text-caption text-ink-2">{t("有公司没有保存成功。已保存的不会重复保存，点“重试未保存的”只重试失败的。")}</p>}
         {error && <p id="research-save-error" role="alert" data-testid="research-save-error" className="text-caption text-danger">{error}</p>}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("取消")}</Button>
-          <Button type="submit" disabled={pending || !code.trim()} aria-busy={pending} data-testid="research-save-submit">
-            {pending && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}{t("保存")}
-          </Button>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{allSaved ? t("关闭") : t("取消")}</Button>
+          {!allSaved && <Button type="submit" disabled={pending || (!symbols.length && !code.trim())} aria-busy={pending} data-testid="research-save-submit">
+            {pending && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}
+            {failed > 0 ? t("重试未保存的") : symbols.length > 1 ? `${t("保存")} ${symbols.length}` : t("保存")}
+          </Button>}
         </DialogFooter>
-      </form>}
+      </form>
     </DialogContent>
   </Dialog>;
 }

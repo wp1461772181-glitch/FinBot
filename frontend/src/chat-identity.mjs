@@ -1,3 +1,5 @@
+import { newId } from "./new-id.mjs";
+
 export const chatIdentityKeys = Object.freeze({
   mode: "market-evidence-agent:chat-mode:v1",
   guest: "market-evidence-agent:chat-session:v1",
@@ -9,7 +11,34 @@ export const chatIdentityKeys = Object.freeze({
   conversationCreatedAt: "market-evidence-agent:chat-conversation-created:v1",
   guestCreatedAt: "market-evidence-agent:chat-conversation-created:guest:v1",
   personalCreatedAt: "market-evidence-agent:chat-conversation-created:personal:v1",
+  // Unsent composer drafts (text, quotes, files) of a personal login live under `draftRoot` + an opaque id (`draftOwner`), never under the credential.
+  // The id is rotated, and every draft under the root is deleted, whenever the login changes or ends.
+  draftOwner: "market-evidence-agent:draft-owner:v1",
+  draftRoot: "market-evidence-agent:drafts:",
 });
+
+/** The opaque id of the signed-in personal login's drafts ("" for a guest, or before the first draft of a login: read only). */
+export function draftOwnerId(storage) {
+  try { return currentChatMode(storage) === "personal" ? storage.getItem(chatIdentityKeys.draftOwner) ?? "" : ""; } catch { return ""; }
+}
+/** The same id, made on first use.  "" for a guest, or when the storage refuses the id (nothing is then kept). */
+export function ensureDraftOwner(storage, randomId = newId) {
+  try {
+    if (currentChatMode(storage) !== "personal") return "";
+    let id = storage.getItem(chatIdentityKeys.draftOwner);
+    if (!id) { id = randomId(); storage.setItem(chatIdentityKeys.draftOwner, id); }
+    return id;
+  } catch { return ""; }
+}
+/** Delete every stored composer draft and forget the id (the files themselves stay on the server).  The next login gets a new id. */
+export function purgeDrafts(storage) {
+  try {
+    const doomed = [];
+    if (typeof storage.key === "function") for (let i = 0; i < storage.length; i += 1) { const key = storage.key(i); if (key?.startsWith(chatIdentityKeys.draftRoot)) doomed.push(key); }
+    doomed.forEach(key => storage.removeItem(key));
+    storage.removeItem(chatIdentityKeys.draftOwner);
+  } catch { /* a blocked storage keeps nothing to purge */ }
+}
 
 export function currentChatMode(localStorage) {
   return localStorage.getItem(chatIdentityKeys.mode) === "personal" && localStorage.getItem(chatIdentityKeys.personal) ? "personal" : "guest";
@@ -17,6 +46,8 @@ export function currentChatMode(localStorage) {
 
 export function changeChatMode(localStorage, sessionStorage, mode, credential) {
   const previous = currentChatMode(localStorage);
+  // Another login, or none: the drafts of the one before go (the same login signing in again keeps its own).
+  if (!(mode === "personal" && credential && credential === localStorage.getItem(chatIdentityKeys.personal))) purgeDrafts(localStorage);
   if (previous === "guest" && !localStorage.getItem(chatIdentityKeys.guest)) {
     const legacyGuest = sessionStorage.getItem(chatIdentityKeys.legacySession);
     if (legacyGuest) localStorage.setItem(chatIdentityKeys.guest, legacyGuest);

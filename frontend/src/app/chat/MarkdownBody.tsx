@@ -1,5 +1,7 @@
+import { useRef } from "react";
 import { Skeleton } from "@/components/state/Skeleton";
 import { useLocale } from "../../i18n";
+import { AnswerOutline } from "./AnswerOutline";
 import { useMarkdown } from "./markdown-loader";
 
 /** What stands where the answer's text will be until the renderer chunk is in: the same blocks as the history skeleton. */
@@ -18,7 +20,11 @@ export function MessageBodySkeleton() {
 export function MarkdownBody({ plain, text, streaming }: { plain: string; text: string; streaming: boolean }) {
   const { t } = useLocale();
   const { phase, Renderer, retry } = useMarkdown();
-  if (Renderer) return <div data-testid="message-body" data-md="ready" data-streaming={streaming || undefined} className="markdown-body chat-prose"><Renderer text={text} /></div>;
+  const body = useRef<HTMLDivElement>(null);
+  if (Renderer) return <>
+    {!streaming && <AnswerOutline text={plain} bodyRef={body} />}
+    <div ref={body} data-testid="message-body" data-md="ready" data-streaming={streaming || undefined} className="markdown-body chat-prose"><Renderer text={text} /></div>
+  </>;
   if (phase === "failed") return <>
     <div data-testid="message-body" data-md="plain" className="chat-prose whitespace-pre-wrap break-words">{plain}</div>
     <p data-testid="markdown-failed" className="mt-1 flex items-center gap-2 text-caption text-muted-foreground">

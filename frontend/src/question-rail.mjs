@@ -36,6 +36,21 @@ export function readBookmarkedTurns(storage, conversationId) {
   }
 }
 
+/** Every pre-server bookmark kept in this browser, across conversations: the ones 导入本机收藏 can move to the server. */
+export function readAllBookmarkedTurns(storage) {
+  try {
+    const saved = JSON.parse(storage.getItem(BOOKMARK_STORAGE_KEY) ?? "{}");
+    return Object.entries(saved ?? {}).flatMap(([conversationId, turns]) => (Array.isArray(turns) ? turns : []).filter(turnId => typeof turnId === "string").map(turnId => ({ conversationId, turnId })));
+  } catch {
+    return [];
+  }
+}
+
+export function removeBookmarkedTurn(storage, conversationId, turnId) {
+  const turns = readBookmarkedTurns(storage, conversationId);
+  if (turns.delete(turnId)) writeBookmarkedTurns(storage, conversationId, turns);
+}
+
 export function writeBookmarkedTurns(storage, conversationId, turnIds) {
   if (!conversationId) return;
   try {

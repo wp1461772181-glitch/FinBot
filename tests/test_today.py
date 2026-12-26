@@ -171,7 +171,7 @@ def test_recent_keeps_only_real_answered_threads_of_the_owner(tables):
     put(AgentBot(id=bot, owner_hash=OWNER, name="英伟达组"))
     keep, turn, rows = _conversation(OWNER, "英伟达新 CEO 对毛利率有什么影响？", bot_id=bot)
     put(*rows)
-    earlier, at = uuid.uuid4(), NOW - timedelta(days=5)        # an older answered question of the same thread is not listed
+    earlier, at = uuid.uuid4(), NOW - timedelta(days=5)        # an older answered question of the same thread is listed too
     put(AgentMessage(conversation_id=keep, turn_id=earlier, sequence=3, role="user", content="更早的问题", created_at=at),
         AgentMessage(conversation_id=keep, turn_id=earlier, sequence=4, role="assistant", content="答复", created_at=at))
     excluded = [_conversation(OWNER, "归档的会话问题", archived=True), _conversation(OWNER, "评测用问题", origin="ruler"),
@@ -185,14 +185,20 @@ def test_recent_keeps_only_real_answered_threads_of_the_owner(tables):
                    media_type="application/pdf", size=1, sha256="0" * 64))
     recent = today.collect(OWNER, NOW)["recent"]
     assert recent == [{"conversation_id": str(keep), "turn_id": str(turn), "bot_id": str(bot), "bot_name": "英伟达组",
-                       "question": "英伟达新 CEO 对毛利率有什么影响？", "at": (NOW - timedelta(days=1)).isoformat()}]
+                       "question": "英伟达新 CEO 对毛利率有什么影响？", "at": (NOW - timedelta(days=1)).isoformat()},
+                      {"conversation_id": str(keep), "turn_id": str(earlier), "bot_id": str(bot), "bot_name": "英伟达组",
+                       "question": "更早的问题", "at": at.isoformat()}]
 
 
-def test_recent_is_the_newest_five_conversations(tables):
-    made = [_conversation(OWNER, f"第 {n} 个研究问题", age_days=n + 1) for n in range(7)]
+def test_recent_lists_different_questions_newest_first_up_to_the_cap(tables):
+    topics = ["苹果服务收入的增速能否持续", "英伟达数据中心毛利率走势如何", "微软云业务资本开支会不会过高", "特斯拉交付量下滑的原因是什么",
+              "亚马逊广告业务对利润的贡献有多大", "谷歌搜索份额被 AI 侵蚀了吗", "Meta 的 Reality Labs 亏损还会扩大吗"]
+    made = [_conversation(OWNER, text, age_days=n + 1) for n, text in enumerate(topics)]
     for _c, _t, rows in made:
         put(*rows)
-    assert [r["conversation_id"] for r in today.collect(OWNER, NOW)["recent"]] == [str(c) for c, _t, _r in made[:5]]
+    result = today.collect(OWNER, NOW)["recent"]
+    assert [r["conversation_id"] for r in result] == [str(c) for c, _t, _r in made[:today.MAX_RECENT]]
+    assert today.MAX_RECENT == 6
 
 
 def test_the_route_is_owner_only(tables, monkeypatch):
@@ -352,4 +358,5 @@ def test_pinned_only_companies_follow_the_followed_ones_and_only_his_live_pins_c
     assert [(c["symbol"], c["held"], c["watched"], c["view"]) for c in result["companies"]] == [
         ("AAPL", True, False, None), ("MSFT", False, True, None), ("TSLA", False, False, "长期看好"),
         ("AMD", False, False, None), ("NVDA", False, False, None)]
+    assert {c["symbol"]: c["pinned"] for c in result["companies"]} == {"AAPL": True, "MSFT": False, "TSLA": False, "AMD": True, "NVDA": True}
     assert result["counts"] == {"holdings": 1, "watching": 1, "views": 1, "pending": 0} and result["unavailable"] == []

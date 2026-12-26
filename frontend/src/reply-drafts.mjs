@@ -1,8 +1,9 @@
-// The quotes waiting to go out with the next question: ONE basket, in memory only, bound to one chat line at a time.  Pure: the identity of the
-// signed-in owner comes in as a function; a different owner (another login) never sees the basket of the one before.
+// The quotes waiting to go out with the next question: ONE basket, bound to one chat line at a time.  In memory, and (when `slots` is given) kept in
+// the browser for the signed-in owner so a reload brings it back.  Pure: the identity of the signed-in owner comes in as a function; a different owner (another login) never sees the basket of the one before.
 //
 // The basket changes line only on purpose: `move` (the explicit 带过来 button) or `add` on another line (the quote joins what was collected and
 // the whole basket goes with it).  Nothing here sends anything.  A quote is a client snapshot of text the reader saw: as untrusted as pasted text.
+import { parseJson } from "./draft-slots.mjs";
 export const MAX_QUOTES = 10;
 export const MAX_QUOTE_CHARS = 40000;
 const ROLES = ["user", "assistant"], KINDS = ["selection", "message"];
@@ -51,26 +52,47 @@ export function turnQuotes(messages, turnId) {
   return user >= 0 ? messageQuotes(list, user) : [];
 }
 
-export function createReplyDrafts({ owner = () => "" } = {}) {
-  let state = { owner: owner(), epoch: 0, line: "", quotes: NONE };
-  const listeners = new Set();
+/** The basket kept in a slot: `{ v: 1, line, quotes }` (the quotes with their origin).  Corrupt or over the limits: what fits is kept, whole entries only. */
+export function parseBasket(raw) {
+  const data = parseJson(raw), none = { line: "", quotes: NONE };
+  if (!data || data.v !== 1 || typeof data.line !== "string" || !data.line) return none;
+  const quotes = [];
+  for (const quote of cleanQuotes(data.quotes)) {
+    if (quotes.length < MAX_QUOTES && !quotes.some(q => sameQuote(q, quote)) && withinLimits([...quotes, quote])) quotes.push(quote);
+  }
+  return quotes.length ? { line: data.line, quotes } : none;
+}
+const encodeBasket = (line, quotes) => (quotes.length ? JSON.stringify({ v: 1, line, quotes }) : "");
 
-  // Every write starts here: a changed owner starts over with an empty basket.
+/** `slots` (draft-slots.mjs) keeps the basket across page loads; without it the basket lives in memory only. */
+export function createReplyDrafts({ owner = () => "", slots } = {}) {
+  const read = () => { const raw = slots?.get("quotes") ?? ""; return { ...parseBasket(raw), raw }; };
+  let state = { owner: owner(), epoch: 0, ...read() };
+  const listeners = new Set();
+  const notify = () => listeners.forEach(fn => fn());
+
+  // Every write starts here: a changed owner starts over with that owner's own basket; the same owner takes in what another tab stored meanwhile.
   function current() {
     const who = owner();
-    if (state.owner !== who) state = { owner: who, epoch: state.epoch + 1, line: "", quotes: NONE };
+    if (state.owner !== who) state = { owner: who, epoch: state.epoch + 1, ...read() };
+    else if (slots && (slots.get("quotes") ?? "") !== state.raw) state = { ...state, ...read() };
     return state;
   }
   function put(line, quotes) {
-    state = quotes.length ? { ...state, line, quotes } : { ...state, line: "", quotes: NONE };
-    listeners.forEach(fn => fn());
+    const kept = quotes.length ? { line, quotes } : { line: "", quotes: NONE };
+    slots?.set("quotes", encodeBasket(kept.line, kept.quotes));
+    // `raw` is what the storage really holds now: a refused write is not mistaken for another tab's change
+    state = { ...state, ...kept, raw: slots ? slots.get("quotes") ?? "" : "" };
+    notify();
   }
-  const live = () => owner() === state.owner;
+  const live = () => owner() === state.owner || (current(), true);
 
   /** The quotes of one line (the same array until it changes; empty when the basket is on another line). */
-  function quotes(line) { return live() && state.line === line ? state.quotes : NONE; }
+  function quotes(line) { live(); return state.line === line ? state.quotes : NONE; }
   /** How many quotes wait on some other line (what 带过来 would bring here). */
-  function other(line) { return live() && state.line !== line ? state.quotes.length : 0; }
+  function other(line) { live(); return state.line !== line ? state.quotes.length : 0; }
+  /** Take in what the storage holds now (another tab wrote it, or the login changed). */
+  function refresh() { const before = state; current(); if (state !== before) notify(); }
 
   /** Add a quote at the end.  "duplicate": the same quote is already there (or it has no text); "full": already MAX_QUOTES; "long": too much text. */
   function add(line, quote) {
@@ -115,5 +137,5 @@ export function createReplyDrafts({ owner = () => "" } = {}) {
   }
   function subscribe(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
-  return { quotes, other, add, remove, clear, move, take, release, restore, subscribe };
+  return { quotes, other, add, remove, clear, move, take, release, restore, refresh, subscribe };
 }

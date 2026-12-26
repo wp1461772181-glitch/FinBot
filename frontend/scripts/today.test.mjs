@@ -257,7 +257,8 @@ test("quick start: points at the first company when there is no view; silent onc
 test("a quiet day: no repeated empty copy, 接着问 sits in the main column, the calendar is drawn only with dates", () => {
   const sections = src("app/today/TodaySections.tsx"), page = src("app/today/TodayPage.tsx");
   assert.doesNotMatch(sections, /最近几天没有新的动态/);
-  assert.match(page, /今天没有新的动态。/);
+  assert.doesNotMatch(page, /今天没有新的动态/, "no empty reassurance is written in the page: leadKey decides when it may be said");
+  assert.match(page, /leadKey\(today, status\)/);
   assert.match(page, /<Highlights[\s\S]*<Recent[\s\S]*<QuickStart[\s\S]*<Companies[\s\S]*<\/div>\s*<Earnings/);
   assert.match(sections, /财报日历/);
   assert.match(sections, /t\("预计"\)[\s\S]*t\("美东"\)/);

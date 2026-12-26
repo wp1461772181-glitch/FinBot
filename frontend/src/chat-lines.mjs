@@ -1,8 +1,16 @@
 import { AgentChatLifecycle } from "./agentChatLifecycle.js";
 import { awaitsUser } from "./chat-clarification.mjs";
+import { chatIdentityKeys, currentChatMode, draftOwnerId, ensureDraftOwner } from "./chat-identity.mjs";
+import { draftWarning } from "./draft-warning.mjs";
 
 const DRAFT_KEY = line => `market-evidence-agent:draft:${line}:v1`;
 const defaultStorage = () => { try { return globalThis.localStorage; } catch { return undefined; } };
+// A personal login's text is kept under its opaque draft id (deleted when the login ends); a guest keeps the plain key.  null: personal, but no id yet / refused.
+const textKey = (line, storage, create) => {
+  if (typeof storage.getItem !== "function" || currentChatMode(storage) !== "personal") return DRAFT_KEY(line);
+  const owner = create ? ensureDraftOwner(storage) : draftOwnerId(storage);
+  return owner ? `${chatIdentityKeys.draftRoot}${owner}:text:${line}` : null;
+};
 
 /** One chat line per bot ("bot:<id>"), per opened conversation ("conv:<id>") or the legacy single line ("local"). */
 export function lineKey(bot, conversationId) {
@@ -12,11 +20,20 @@ export function lineKey(bot, conversationId) {
 }
 
 export function loadDraft(line, storage = defaultStorage()) {
-  try { return storage?.getItem(DRAFT_KEY(line)) ?? ""; } catch { return ""; }
+  try { const key = storage && textKey(line, storage, false); return key ? storage.getItem(key) ?? "" : ""; } catch { return ""; }
 }
 
-export function saveDraft(line, text, storage = defaultStorage()) {
-  try { if (text) storage?.setItem(DRAFT_KEY(line), text); else storage?.removeItem(DRAFT_KEY(line)); } catch { /* a full or blocked storage must not break typing */ }
+// A personal login's write that the storage refuses is reported to `report` (the composer then warns); a guest's never is.
+export function saveDraft(line, text, storage = defaultStorage(), report = draftWarning.report) {
+  const slot = `text:${line}`;
+  let personal = false;
+  try {
+    personal = Boolean(storage) && typeof storage.getItem === "function" && currentChatMode(storage) === "personal";
+    const key = storage && textKey(line, storage, Boolean(text));
+    if (key) { if (text) storage.setItem(key, text); else storage.removeItem(key); }
+    if (personal && (key || !text)) report(slot, true);
+    else if (personal) report(slot, false);   // text with no place to keep it: the storage refused the login's draft id
+  } catch { if (personal) report(slot, false); /* a full or blocked storage must not break typing */ }
 }
 
 const blank = () => ({ messages: [], state: "idle", status: "", conversationId: null, historyHasMore: false, historyBefore: null, restoring: false, draft: "", loaded: false, unseen: false, background: null, lifecycle: new AgentChatLifecycle() });

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router";
-import { ChevronDown, History, Info, ListTree, PanelRight, Search, Settings } from "lucide-react";
+import { Bookmark, ChevronDown, History, Info, ListTree, PanelRight, Search, Settings } from "lucide-react";
 import { PopPanel } from "@/components/PopPanel";
 import { OptionalChunk } from "../../OptionalChunk";
 import { chatTurnPreviews } from "../../chat-thread.mjs";
@@ -19,6 +19,8 @@ import { openHistorySearch } from "./history-search-events";
 // The phone's two drawers (the bot switcher and 目录) are only needed once pressed: chunks of their own.
 const BotSwitcherDrawer = lazy(() => import("./BotSwitcherDrawer"));
 const OutlineDrawer = lazy(() => import("./OutlineDrawer"));
+// 我的收藏 is likewise only loaded once opened.
+const BookmarkCenter = lazy(() => import("./BookmarkCenter"));
 
 const iconButton = "inline-flex size-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring lg:size-9 lg:min-w-0 [&_svg]:size-[18px]";
 
@@ -43,6 +45,10 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
   // The phone's two drawers: the bot switcher (the avatar and name are its button) and 目录 (the question rail, which has no room in a narrow line).
   const [switcher, setSwitcher] = useState(false), [outline, setOutline] = useState(false);
   const [switcherUsed, setSwitcherUsed] = useState(false), [outlineUsed, setOutlineUsed] = useState(false);
+  // 我的收藏 (owner only): its own button from `lg` up; on a phone the header has no room for one more, so it is reached through 目录.
+  const [center, setCenter] = useState(false), [centerUsed, setCenterUsed] = useState(false);
+  const owner = getChatMode() === "personal";
+  const openCenter = () => { setCenterUsed(true); setCenter(true); };
   const turns = chatTurnPreviews(c.messages).map(turn => ({ ...turn, turnId: c.messages[turn.userIndex]?.turn_id }));
   const companies = bot?.focus?.companies?.map(company => company.symbol).filter(Boolean) ?? [];
   const subtitle = [bot?.title, companies.join(" · ")].filter(Boolean).join(" · ");
@@ -70,14 +76,16 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
         <button type="button" data-testid="history-toggle" className={`${iconButton} lg:hidden`} aria-expanded={historyOpen} aria-label={t("历史对话")} title={t("历史对话")} onClick={() => setHistoryOpen(x => !x)}><History aria-hidden="true" /></button>
       </>}
       <div className="flex shrink-0 items-center gap-1">
-        {railShouldShow(turns.length) && <button type="button" data-testid="outline-button" className={`${iconButton} w-auto gap-1.5 px-2.5 text-small max-sm:px-0 lg:hidden`} aria-haspopup="dialog" aria-expanded={outline} onClick={() => { setOutlineUsed(true); setOutline(true); }}><ListTree aria-hidden="true" /><span className="max-sm:sr-only">{t("目录")}</span></button>}
+        {(railShouldShow(turns.length) || owner) && <button type="button" data-testid="outline-button" className={`${iconButton} w-auto gap-1.5 px-2.5 text-small max-sm:px-0${owner && turns.length > 0 && !railShouldShow(turns.length) ? "" : " lg:hidden"}`} aria-haspopup="dialog" aria-expanded={outline} onClick={() => { setOutlineUsed(true); setOutline(true); }}><ListTree aria-hidden="true" /><span className="max-sm:sr-only">{t("目录")}</span></button>}
+        {owner && <button type="button" data-testid="bookmarks-button" className={`${iconButton} max-lg:hidden`} aria-haspopup="dialog" aria-expanded={center} aria-label={t("我的收藏")} title={t("我的收藏")} onClick={openCenter}><Bookmark aria-hidden="true" /></button>}
         <AboutThisChat />
         {getChatMode() === "personal" && <button type="button" data-testid="history-search-button" className={iconButton} aria-haspopup="dialog" aria-label={t("搜索历史对话")} title={t("搜索历史对话")} onClick={openHistorySearch}><Search aria-hidden="true" /></button>}
         {bot && <Link to={paths.chatSettings(bot.id)} data-testid="bot-settings" className={iconButton} aria-label={t("bot 设置")} title={t("bot 设置")}><Settings aria-hidden="true" /></Link>}
         <button type="button" data-testid="side-toggle" className={`${iconButton} w-auto lg:w-auto gap-1.5 px-2.5 text-small aria-expanded:bg-accent aria-expanded:text-ink`} aria-expanded={panel.open} aria-controls="chat-panel" aria-label={panel.open ? t("收起右侧面板") : t("打开右侧面板")} title={panel.open ? t("收起右侧面板") : t("打开右侧面板")} onClick={panel.toggle}><PanelRight aria-hidden="true" /><span className="max-sm:sr-only">{t("面板")}</span></button>
       </div>
       {phone && switcherUsed && <OptionalChunk><Suspense fallback={null}><BotSwitcherDrawer open={switcher} onOpenChange={setSwitcher} /></Suspense></OptionalChunk>}
-      {phone && outlineUsed && <OptionalChunk><Suspense fallback={null}><OutlineDrawer turns={turns} conversationId={c.conversationId} open={outline} onOpenChange={setOutline} /></Suspense></OptionalChunk>}
+      {outlineUsed && <OptionalChunk><Suspense fallback={null}><OutlineDrawer turns={turns} conversationId={c.conversationId} open={outline} onOpenChange={setOutline} onOpenCenter={owner ? openCenter : undefined} /></Suspense></OptionalChunk>}
+      {owner && centerUsed && <OptionalChunk><Suspense fallback={null}><BookmarkCenter open={center} onOpenChange={setCenter} /></Suspense></OptionalChunk>}
     </header>
   );
 }

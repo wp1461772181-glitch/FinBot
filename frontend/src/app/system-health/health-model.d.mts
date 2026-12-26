@@ -1,13 +1,31 @@
 export type HealthState = "failing" | "degraded" | "recovered" | "ok" | "stale" | "idle" | "unknown";
+export type CapabilityState = HealthState | "inactive" | "unmeasured";
 export type HealthArea = {
   id: string; state: HealthState; streak: number; since: string | null; last_attempt_at: string | null; last_ok_at: string | null;
   last_failure_at: string | null; last_code: string | null; ok_count: number; failure_count: number;
   pending?: number | null; waiting_seconds?: number | null;
 };
-export type SystemHealth = { checked_at: string; overall: "failing" | "degraded" | "ok" | "idle"; areas: HealthArea[] };
+/** One owner capability (`capabilities` of the health read).  Only `id` and `state` are always there; the rest depends on the item. */
+export type HealthCapability = {
+  id: string; state: CapabilityState;
+  turns?: number | null; current?: number | null; pending?: number | null; age_seconds?: number | null; refreshing?: boolean; refresh_failed?: boolean;
+  model?: string | null; source?: string | null; reason?: string | null;
+  last_ok_at?: string | null; last_failure_at?: string | null; last_code?: string | null; failure_count?: number;
+  enabled?: boolean; text_enabled?: boolean; active?: number; textual?: number; last_check_at?: string | null;
+  holds?: number; broken?: number; unknown?: number; unchecked?: number; due?: number | null;
+  pins?: number; orphan?: number; missing?: number; archived?: number;
+  chats?: number; behind?: number; last_summary_at?: string | null;
+};
+export type SystemHealth = { checked_at: string; overall: "failing" | "degraded" | "ok" | "idle"; areas: HealthArea[]; capabilities?: HealthCapability[] };
+export type CapabilityLine = { label: string; value: string | number; time?: boolean; detail?: string };
+export type CapabilityView = { id: string; label: string; state: CapabilityState; stateText: string; lines: CapabilityLine[]; action: string; models: boolean };
 export const AREA_LABELS: Record<string, string>;
 export const STATE_LABELS: Record<string, string>;
 export const CODE_TEXT: Record<string, string>;
+export const CAPABILITY_LABELS: Record<string, string>;
+export const CAPABILITY_STATE_LABELS: Record<string, string>;
+export const CAPABILITY_PHRASES: readonly string[];
+export const CAPABILITY_SECTION: string;
 export const MODEL_ACTION: string;
 export const OTHER_ACTION: string;
 export const DELIVERY_ACTION: string;
@@ -21,4 +39,6 @@ export function usesDelivery(id: string): boolean;
 export function failingAreas(health: SystemHealth | null | undefined): HealthArea[];
 export function codeText(code: string | null | undefined): string;
 export function actionFor(area: HealthArea): string;
+export function capabilityView(item: HealthCapability | null | undefined): CapabilityView;
+export function capabilityViews(health: SystemHealth | null | undefined): CapabilityView[];
 export function reconcileNotices(stored: Record<string, number> | null | undefined, health: SystemHealth | null | undefined, nowMs: number): { notify: HealthArea[]; next: Record<string, number> };
