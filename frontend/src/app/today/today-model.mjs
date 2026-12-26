@@ -4,12 +4,14 @@
 import { isRecordId, paths } from "../../routes.mjs";
 
 export const MAX_HIGHLIGHTS = 12;
-export const MAX_RECENT = 5;
+export const MAX_RECENT = 6;
 /** Companies listed before 「展开」; the rest follow on request. */
 export const COMPANY_PREVIEW = 8;
 export const MAX_EARNINGS = 6;
 /** A briefing older than this is read again when the page is back in front. */
 export const STALE_MS = 60_000;
+/** A briefing computed longer ago than this is shown as possibly out of date, with a way to read it again. */
+export const STALE_AFTER_MS = 300_000;
 
 const KINDS = ["thesis", "filing", "alert", "task", "confirm"];
 const TICKER = /^[A-Z]{1,5}(?:[.-][A-Z]{1,2})?$/;
@@ -66,6 +68,7 @@ export function normalizeToday(payload) {
     if (row.close !== undefined) company.close = price(row.close);
     if (row.price_date !== undefined) company.price_date = day(row.price_date);
     if (row.earnings_date !== undefined) company.earnings_date = day(row.earnings_date);
+    if (row.pinned !== undefined) company.pinned = row.pinned === true;
     companies.push(company);
   }
   const turns = new Set();
@@ -101,11 +104,12 @@ export function companyName(company) {
   return name.toUpperCase() === company.symbol ? "" : name;
 }
 
-/** Why the company is on the page.  A company with no holding, no queue entry and no view is only saved. */
+/** Why the company is on the page.  A company he only pinned a chat turn to is 「已固定」; one with nothing at all is only saved. */
 export function companyStatus(company) {
   if (company.held) return "持有";
   if (company.watched) return "自选";
-  return company.view ? "有观点" : "已保存";
+  if (company.view) return "有观点";
+  return company.pinned ? "已固定" : "已保存";
 }
 
 /** A stored calendar day ("2026-12-24") as "12月24日" in the interface language; the day itself, with no time zone shift. */
@@ -150,6 +154,35 @@ export function isQuiet(today) {
   if (!today) return false;
   const { counts } = today;
   return !today.highlights.length && !today.companies.length && !today.recent.length && !counts.holdings && !counts.watching && !counts.views && !counts.pending;
+}
+
+/** Parts whose absence does not hide a signal: the quotes, the pinned companies and the recent questions.  Any other part (an unknown one too) counts as critical. */
+const OPTIONAL_PARTS = ["market", "pinned", "recent", "threads"];
+
+/**
+ * How far the briefing can be trusted.  `kind`: loading (nothing yet), failed (nothing, and the read failed), stale (the last read failed, or it was
+ * computed over STALE_AFTER_MS ago), partial (a critical part could not be read), ready.  `asOf` is the server's time for what is shown.
+ */
+export function briefingStatus(today, { failed = false, loading = false, now }) {
+  if (!today) return { kind: failed ? "failed" : "loading", stale: false, partial: false, refreshing: loading, asOf: "" };
+  const at = Date.parse(today.as_of);
+  const stale = failed || (Number.isFinite(at) && now - at >= STALE_AFTER_MS);
+  const partial = today.unavailable.some((name) => !OPTIONAL_PARTS.includes(name));
+  return { kind: stale ? "stale" : partial ? "partial" : "ready", stale, partial, refreshing: loading, asOf: today.as_of };
+}
+
+/** The empty page is only said when everything was read, just now: no part missing, no failed refresh, no old answer. */
+export function isVerifiedQuiet(today, status) {
+  return Boolean(today) && status.kind === "ready" && today.unavailable.length === 0 && isQuiet(today);
+}
+
+/** The sentence under the greeting.  「没有新的动态」 is said only when the whole week was read and the answer is fresh. */
+export function leadKey(today, status) {
+  if (today.counts.pending > 0) return "有事情等你确认。";
+  if (today.highlights.length > 0) return "先看下面这几条。";
+  if (status.stale) return "内容可能已过期，请刷新。";
+  if (status.partial) return "有些内容没读到，暂时不能确认有没有新动态。";
+  return "最近 7 天没有新的动态。";
 }
 
 /** The salutation for the hour of the reader's own day (0-23). */
@@ -219,7 +252,7 @@ export function countTiles(counts, unavailable = []) {
 const PART_LABEL = {
   holdings: "持仓", portfolio: "持仓", watching: "自选", watchlist: "自选", research_queue: "自选", views: "观点", owner_views: "观点",
   pending: "待确认", confirm: "待确认", confirmations: "待确认", inbox: "待确认", thesis: "观点", filings: "文件", filing: "文件",
-  news: "新闻", alerts: "提醒", tasks: "任务", recent: "最近的提问", threads: "最近的提问", companies: "公司",
+  news: "新闻", alerts: "提醒", tasks: "任务", recent: "最近的提问", threads: "最近的提问", companies: "公司", market: "行情", pinned: "固定的公司",
 };
 export function unavailableLabels(unavailable) {
   return [...new Set(unavailable.map((name) => PART_LABEL[name] ?? "部分内容"))];
@@ -230,4 +263,27 @@ export function recentLink(row, bots) {
   const bot = row.bot_id ? bots.find((candidate) => candidate.id === row.bot_id) : null;
   if (bot) return bot.is_default ? paths.chat() : paths.chat(bot.id);
   return isRecordId(row.conversation_id) ? paths.chatConversation(row.conversation_id) : paths.chat();
+}
+
+/** A recent question as the history jump wants it (the shape of a search hit): the exact turn, nothing more is claimed about it. */
+export function recentHit(row) {
+  return { conversationId: row.conversation_id, turnId: row.turn_id, botId: row.bot_id, messageId: "", role: "user", createdAt: row.at, title: row.question, snippet: row.question };
+}
+
+/**
+ * Where a jump to a turn goes, as the search dialog does it: the bot's line (the default bot's is /chat), else the conversation's own page.
+ * `botId` is what the chat page will show there (null on the conversation page); `jump` is false when the hit cannot name a turn (then the page is just opened).
+ */
+export function turnTarget(hit, bots) {
+  const jump = isRecordId(hit.conversationId) && Boolean(hit.turnId);
+  if (hit.botId) {
+    const bot = bots.find((candidate) => candidate.id === hit.botId);
+    return { path: bot?.is_default ? paths.chat() : paths.chat(hit.botId), botId: hit.botId, jump };
+  }
+  return { path: isRecordId(hit.conversationId) ? paths.chatConversation(hit.conversationId) : paths.chat(), botId: null, jump };
+}
+
+/** A click the page handles itself; a modified one (new tab, new window, download) or a non-primary button is left to the link's address. */
+export function isPlainClick(event) {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.defaultPrevented;
 }

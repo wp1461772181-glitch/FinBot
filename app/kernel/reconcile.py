@@ -212,7 +212,18 @@ def store(message_id, result: dict) -> bool:
             return False
         row.tool_calls = {**_record(row.tool_calls), KEY: result}
         db.commit()
-        return True
+    _refresh_vector(message_id)
+    return True
+
+
+def _refresh_vector(message_id) -> None:
+    """The sidecar write leaves the answer's text alone but gives the row a new ``xmin``, which the turn's vector (``FINBOT_TURN_VECTORS=1``)
+    reads as a change.  Write the new marker into that one vector now, database only; any failure leaves it to the periodic ``repair``."""
+    try:
+        from .. import turn_vectors
+        turn_vectors.refresh_marker(message_id)
+    except Exception:  # noqa: BLE001 - derived data; the reconciliation is already stored
+        log.warning("reconcile: vector marker of %s not refreshed", message_id)
 
 
 def check_and_store(message_id) -> None:

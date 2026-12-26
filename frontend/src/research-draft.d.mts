@@ -15,3 +15,17 @@ export function createDraftInbox(options?: { owner?: () => string; now?: () => n
 export function normalizeTicker(value: unknown): string;
 export function firstTicker(...candidates: unknown[]): string;
 export function pinTarget(input: { symbol: unknown; conversationId?: string | null; turnId?: string | null }): { symbol: string; body: { conversation_id: string; turn_id: string } } | null;
+
+
+export const MAX_TARGETS: number;
+export type TargetReason = "question" | "answer" | "source" | "workspace";
+export type TargetSuggestion = { symbol: string; selected: boolean; reasons: TargetReason[] };
+export type TurnMessage = { role?: string; content?: string; turn_id?: string; [key: string]: unknown };
+export function scanText(text: unknown, known?: ReadonlySet<string>): { marked: Map<string, number>; loose: Map<string, number> };
+export function structuredSymbols(message: unknown): string[];
+export function turnEvidence(messages: readonly TurnMessage[] | null | undefined, message: TurnMessage): { question: string; answer: string; structured: string[] };
+export function suggestTargets(input?: { question?: string; answer?: string; structured?: readonly string[]; ambient?: readonly unknown[] }): TargetSuggestion[];
+export function parseTickers(text: unknown): { symbols: string[]; invalid: string[] };
+export function collectTargets(chosen: readonly string[], text: unknown): { symbols: string[]; invalid: string[]; tooMany: boolean };
+export function pinTargets(input: { symbols: readonly string[]; conversationId?: string | null; turnId?: string | null }): { symbol: string; body: { conversation_id: string; turn_id: string } }[];
+export function unsavedSymbols(symbols: readonly string[], results: Record<string, { ok: boolean } | undefined> | null | undefined): string[];

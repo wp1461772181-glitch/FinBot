@@ -7,6 +7,7 @@ import { ApiError } from "../../api/base";
 import { listBots, type Bot } from "../../api/bots";
 import { searchHistory, type HistoryHit } from "../../api/history-search";
 import { appendHits, createLatest, highlightParts, hitKey, normalizeQuery, searchQuery } from "../../history-search.mjs";
+import { hitSnippetQuote } from "../../history-quote.mjs";
 import { formatDateTime, useLocale } from "../../i18n";
 
 const field = "h-11 w-full rounded-md border border-input bg-background px-3 text-body text-ink outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9";
@@ -16,8 +17,8 @@ const labelClass = "flex min-w-0 flex-col gap-1 text-caption text-muted-foregrou
  * 搜索历史: the owner's whole history, every bot.  Words (a company's name or code is just a word), a kind, a bot and a date range;
  * a hit opens its turn in the thread, or goes into the draft as a quote.  Full-screen on a phone, a dialog from `sm` up.
  */
-export default function HistorySearchDialog({ open, onOpenChange, onJump, onQuote, quoting, quoteError, onCloseFocus }: {
-  open: boolean; onOpenChange: (open: boolean) => void; onJump: (hit: HistoryHit) => void; onQuote: (hit: HistoryHit, botName: string) => void;
+export default function HistorySearchDialog({ open, onOpenChange, onJump, onQuoteSnippet, onQuoteAnswer, quoting, quoteError, onCloseFocus }: {
+  open: boolean; onOpenChange: (open: boolean) => void; onJump: (hit: HistoryHit) => void; onQuoteSnippet: (hit: HistoryHit) => void; onQuoteAnswer: (hit: HistoryHit) => void;
   quoting: string | null; quoteError: string; onCloseFocus: (event: Event) => void;
 }) {
   const { t, locale } = useLocale();
@@ -99,9 +100,12 @@ export default function HistorySearchDialog({ open, onOpenChange, onJump, onQuot
                 {hit.title && <span className="truncate text-body text-ink">{hit.title}</span>}
                 <span className="line-clamp-3 break-words text-small text-ink-2">{highlightParts(hit.snippet, searched.current).map((p, i) => p.hit ? <mark key={i} className="rounded-sm bg-brand/20 text-inherit">{p.text}</mark> : <span key={i}>{p.text}</span>)}</span>
               </button>
-              <Button type="button" variant="ghost" size="sm" className="min-h-11 shrink-0 self-center sm:min-h-8" disabled={quoting !== null} onClick={() => onQuote(hit, name)}>
-                {quoting === key ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" /> : null}{t("引用追问")}
-              </Button>
+              <div className="flex shrink-0 flex-col justify-center gap-1">
+                <Button type="button" variant="ghost" size="sm" data-testid="quote-snippet" className="min-h-11 sm:min-h-8" disabled={quoting !== null || !hitSnippetQuote(hit)} onClick={() => onQuoteSnippet(hit)}>{t("引用匹配片段")}</Button>
+                <Button type="button" variant="ghost" size="sm" data-testid="quote-answer" className="min-h-11 sm:min-h-8" disabled={quoting !== null} onClick={() => onQuoteAnswer(hit)}>
+                  {quoting === key ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" /> : null}{t("引用整条回答")}
+                </Button>
+              </div>
             </li>; })}
         </ul>}
         {hasMore && <div className="flex justify-center py-3"><Button type="button" variant="outline" size="sm" disabled={phase === "more"} onClick={() => void run(hits.length)}>{phase === "more" ? t("正在加载…") : t("加载更多")}</Button></div>}

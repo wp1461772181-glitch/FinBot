@@ -1,7 +1,8 @@
 """The owner's 「今天」 page data: one read-only snapshot of what is worth looking at now.
 
 ``GET /agent-chat/today`` (owner only) returns the companies he follows (held first), the most useful recent signals
-(``highlights``, at most 12) and the research threads he is still on (``recent``, at most 5).  Nothing is written, no model
+(``highlights``, at most 12) and the questions he asked lately (``recent``, at most 6: different questions, a long conversation may
+give several; each names its conversation and turn).  Nothing is written, no model
 is called and no setting or read mark is touched.  Every source is read on its own, with bounded column-limited queries
 (never a filing's text or a message's full body); a source that fails is named in ``unavailable`` and left out, so an
 empty list means "nothing there" and ``unavailable`` means "could not look".
@@ -34,6 +35,7 @@ from .agent_chat_store import owner_hash
 from .agent_chat_stream import _owner_only
 from .agent_recall import owner_message_clause
 from .attachments import Attachment
+from .company_directory import ALIASES, COMPANIES
 from .database import SessionLocal
 from .models import SecFilingInventory
 from .owner_views import display_name
@@ -45,7 +47,8 @@ router = APIRouter(prefix="/agent-chat", tags=["today"])
 SIGNAL_DAYS = 7
 RECENT_DAYS = 14
 MAX_HIGHLIGHTS = 12
-MAX_RECENT = 5
+MAX_RECENT = 6
+RECENT_ROWS = 150
 MAX_SYMBOLS = 120
 FILINGS_PER_SYMBOL = 2
 
@@ -320,8 +323,110 @@ def _filings(db, symbols: list[str], since: datetime, skip: set[str], now: datet
     return found
 
 
+_WORDS = re.compile(r"[a-z0-9]+")
+_CJK_RUN = re.compile(r"[\u3400-\u9fff]+")
+_PHRASE = (r"(?:请|麻烦)?(?:继续|接着说?|然后呢?|好的?|是的?|对的?|嗯|可以|行|没问题|谢谢|多谢|详细点|详细些|展开|展开说说|再说说|还有呢|为什么|为啥"
+           r"|yes|yeah|yep|ok|okay|sure|continue|go on|more|thanks?|thank you|why)(?:吧|啊|呢|的|了|一下|点)?")
+_FOLLOW_UP = re.compile(rf"(?:{_PHRASE}\s*){{1,3}}")        # at most three phrases: bounded backtracking
+_STRIP = re.compile(r"[\W_]+")
+MIN_TOPIC_TOKENS = 5        # fewer word pieces than this is a short reply, not a topic: it only fills a gap
+PER_CONVERSATION = 2        # first pass: one long chat does not take the whole list
+
+
+def _tokens(text: str) -> set[str]:
+    """Word pieces of a question: Latin words and numbers, and every two neighbouring Chinese characters."""
+    lowered = text.casefold()
+    found = {w for w in _WORDS.findall(_CJK_RUN.sub(" ", lowered)) if len(w) > 1 or w.isdigit()}
+    for run in _CJK_RUN.findall(lowered):
+        if len(run) == 1:
+            found.add(run)
+        else:
+            found.update(run[i:i + 2] for i in range(len(run) - 1))
+    return found
+
+
+def _is_follow_up(question: str) -> bool:
+    return bool(_FOLLOW_UP.fullmatch(_STRIP.sub(" ", question.casefold()).strip()))
+
+
+_UPPER_WORD = re.compile(r"(?<![A-Za-z])[A-Z]{2,5}(?![A-Za-z])")
+_NOT_TICKERS = frozenset(
+    "AI GPU CPU EPS PE PB PS ROE ROA ROI ROIC CEO CFO CTO ETF IPO FY USD GDP CPI PPI SEC API QOQ YOY TTM FCF EBIT EBITDA "
+    "MACD RSI KDJ OK PK VS TMT ESG PMI FOMC".split())
+_QUARTER_EN = re.compile(r"(?<![a-z])q([1-4])(?![0-9])")
+_QUARTER_ZH = re.compile(r"(?<![上下前本这])第?([一二三四1-4])季度")
+_YEAR = re.compile(r"(?<![0-9])(20[0-9]{2})(?![0-9])|fy\s?([0-9]{2})(?![0-9])")
+_HALF = re.compile(r"(上|下)半年|(?<![a-z])h([12])(?![0-9])")
+_LATIN_ALIASES = re.compile(
+    r"(?<![a-z0-9])(" + "|".join(re.escape(a) for a in sorted(ALIASES, key=len, reverse=True) if a.isascii()) + r")(?![a-z0-9])")
+_CJK_ALIASES = tuple(a for a in ALIASES if not a.isascii())
+_DIGITS = {"一": "1", "二": "2", "三": "3", "四": "4"}
+
+
+def _anchors(text: str) -> frozenset[str]:
+    """What a question is about: the companies and the explicit periods it names.  Two questions that share a template but differ
+    here (NVDA / AMD, Q1 / Q2, 英伟达 / 苹果) are different topics.  A company is a ticker, a name from the company directory, or an
+    unknown capitalised ticker; a period is a quarter, a year or a half year.  Relative words (「上一个季度」, 「最新」) are not anchors."""
+    lowered = text.casefold()
+    found = {f"co:{ALIASES[a]}" for a in _LATIN_ALIASES.findall(lowered)}
+    found.update(f"co:{ALIASES[a]}" for a in _CJK_ALIASES if a in lowered)
+    for word in _UPPER_WORD.findall(text):
+        if word in COMPANIES or (word.casefold() not in ALIASES and word not in _NOT_TICKERS):
+            found.add(f"co:{word}")
+    found.update(f"co:{w.upper()}" for w in _WORDS.findall(lowered) if len(w) >= 4 and w.upper() in COMPANIES)
+    found.update(f"q:{q}" for q in _QUARTER_EN.findall(lowered))
+    found.update(f"q:{_DIGITS.get(q, q)}" for q in _QUARTER_ZH.findall(lowered))
+    for year, short in _YEAR.findall(lowered):
+        found.add(f"y:{year or '20' + short}")
+    found.update(f"h:{'12'[half == '下'] if half else n}" for half, n in _HALF.findall(lowered))
+    return frozenset(found)
+
+
+def _same_question(a: set[str], b: set[str]) -> bool:
+    """A repeat or a light rewording: most word pieces of the shorter one are in the other.  Different numbers (Q2 and Q3, 2025 and 2026)
+    make different questions."""
+    if not a or not b:
+        return a == b
+    if {t for t in a if t[-1].isdigit()} != {t for t in b if t[-1].isdigit()}:
+        return False
+    shared = len(a & b)
+    return shared / len(a | b) >= 0.6 or (min(len(a), len(b)) >= 4 and shared / min(len(a), len(b)) >= 0.85)
+
+
+def _topics(rows) -> list[tuple]:
+    """Pick at most ``MAX_RECENT`` different questions from rows (newest first): ``(conversation, turn, bot, question, at)``.
+
+    Unusable ones go first (private text, too short, a bare 「继续」), then repeats of a newer question: similar wording with the same
+    companies and periods.  A different company or period is a different topic, however alike the wording.  Questions with enough words come
+    before short ones, and no conversation gives more than ``PER_CONVERSATION`` until the rest have had their turn; the picks are
+    returned newest first.  The question is his own words, cut and cleaned; nothing is inferred or added."""
+    pool, turns = [], set()
+    for conversation_id, turn_id, content, created_at, bot_id in rows:
+        question = _plain(content, 160)
+        if turn_id in turns or len(question) < 4 or _PRIVATE.search(content or "") or _is_follow_up(question):
+            continue
+        turns.add(turn_id)
+        tokens = _tokens(question)
+        anchors = _anchors(question)
+        if any(anchors == other[6] and _same_question(tokens, other[5]) for other in pool):
+            continue
+        pool.append((conversation_id, turn_id, bot_id, question, created_at, tokens, anchors))
+    strong = [p for p in pool if len(p[5]) >= MIN_TOPIC_TOKENS]
+    weak = [p for p in pool if len(p[5]) < MIN_TOPIC_TOKENS]
+    picked: list[tuple] = []
+    for group, cap in ((strong, PER_CONVERSATION), (strong, None), (weak, None)):
+        for p in group:
+            if len(picked) == MAX_RECENT:
+                break
+            if p not in picked and (cap is None or sum(q[0] == p[0] for q in picked) < cap):
+                picked.append(p)
+    picked.sort(key=lambda p: _utc(p[4]), reverse=True)
+    return [p[:5] for p in picked]
+
+
 def _recent(db, owner: str, now: datetime) -> list[dict]:
-    """The newest answered question of each of his live conversations: no archived or test ones, no task posts, no files."""
+    """His latest different questions (a long conversation can give several): no archived or test conversations, no task posts, no
+    unanswered turns, none with files.  Bounded: the newest ``RECENT_ROWS`` questions of the last ``RECENT_DAYS`` days, 800 characters each."""
     answer = aliased(AgentMessage)
     rows = db.execute(
         select(AgentMessage.conversation_id, AgentMessage.turn_id, func.left(AgentMessage.content, 800),
@@ -334,18 +439,8 @@ def _recent(db, owner: str, now: datetime) -> list[dict]:
                               answer.role == "assistant", answer.status == "complete", answer.content != ""),
                ~exists().where(Attachment.conversation_id == AgentMessage.conversation_id,
                                Attachment.turn_id == AgentMessage.turn_id))
-        .order_by(AgentMessage.created_at.desc()).limit(60)).all()
-    seen, picked = set(), []
-    for conversation_id, turn_id, content, created_at, bot_id in rows:
-        if conversation_id in seen:
-            continue
-        seen.add(conversation_id)
-        question = _plain(content, 160)
-        if len(question) < 4 or _PRIVATE.search(content or ""):
-            continue
-        picked.append((conversation_id, turn_id, bot_id, question, created_at))
-        if len(picked) == MAX_RECENT:
-            break
+        .order_by(AgentMessage.created_at.desc(), AgentMessage.sequence.desc()).limit(RECENT_ROWS)).all()
+    picked = _topics(rows)
     bot_ids = {p[2] for p in picked if p[2]}
     names = dict(db.execute(select(AgentBot.id, AgentBot.name).where(AgentBot.owner_hash == owner, AgentBot.id.in_(bot_ids))).all()) \
         if bot_ids else {}
@@ -373,9 +468,9 @@ def collect(owner_hash: str, now: datetime | None = None) -> dict:
                                                lambda: _inbox(db, owner_hash, since, now, shown), ([], 0, set()))
         filings = _section(db, "filings", unavailable, lambda: _filings(db, followed, since, accessions, now), [])
         recent = _section(db, "recent", unavailable, lambda: _recent(db, owner_hash, now), [])
-        held_set = set(held)
-        companies = [{"symbol": s, "name": display_name(s), "held": s in held_set, "watched": s in queue, "view": views.get(s)}
-                     for s in symbols]
+        held_set, pinned_set = set(held), set(pinned)
+        companies = [{"symbol": s, "name": display_name(s), "held": s in held_set, "watched": s in queue, "view": views.get(s),
+                      "pinned": s in pinned_set} for s in symbols]
         from .today_market import enrich
         _section(db, "market", unavailable, lambda: enrich(db,companies,now), None)
         db.rollback()

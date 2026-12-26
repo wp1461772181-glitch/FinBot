@@ -1,16 +1,13 @@
-// Wires the reply quotes to the signed-in owner; the composer, the messages and the chat session share this one basket.
+// Wires the reply quotes to the signed-in owner; the composer, the messages and the chat session share this one basket.  The basket is kept in the
+// browser (draft-owner.ts) so a reload or a reopened tab of the same login brings it back.
 import { useSyncExternalStore } from "react";
-import { chatIdentityKeys } from "../../chat-identity.mjs";
 import { createReplyDrafts } from "../../reply-drafts.mjs";
 import type { ReplyQuote } from "../../api/conversations";
-
-/** Who is signed in, only to tell one login from another (kept in memory, never written anywhere). */
-function owner(): string {
-  try { return typeof window === "undefined" || window.localStorage.getItem(chatIdentityKeys.mode) !== "personal" ? "" : window.localStorage.getItem(chatIdentityKeys.personal) ?? ""; } catch { return ""; }
-}
+import { draftOwner, draftSlots, refreshOnStorage } from "./draft-owner";
 
 /** The one basket of quotes; it belongs to one line (`fileLine(bot)`) at a time. */
-export const replyDrafts = createReplyDrafts({ owner });
+export const replyDrafts = createReplyDrafts({ owner: draftOwner, slots: draftSlots });
+refreshOnStorage(replyDrafts.refresh);
 
 export const useReplyDraft = (line: string): readonly ReplyQuote[] => useSyncExternalStore(replyDrafts.subscribe, () => replyDrafts.quotes(line), () => replyDrafts.quotes(line));
 /** How many quotes wait on another line (for the 带过来 button). */

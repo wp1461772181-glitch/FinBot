@@ -4,4 +4,6 @@ export function markerProgress(index: number, focusIndex: number | null): number
 export function adjacentTurnIndex(tops: number[], viewportTop: number, direction: "next" | "previous", tolerance?: number): number | null;
 export type BookmarkStorage = Pick<Storage, "getItem" | "setItem">;
 export function readBookmarkedTurns(storage: BookmarkStorage, conversationId: string | null): Set<string>;
+export function readAllBookmarkedTurns(storage: BookmarkStorage): { conversationId: string; turnId: string }[];
+export function removeBookmarkedTurn(storage: BookmarkStorage, conversationId: string, turnId: string): void;
 export function writeBookmarkedTurns(storage: BookmarkStorage, conversationId: string | null, turnIds: Set<string>): void;

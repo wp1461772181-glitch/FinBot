@@ -1,7 +1,7 @@
 import { ApiError, agentPath, ownerHeaders } from "./base";
 import type { SystemHealth } from "../app/system-health/health-model.mjs";
 
-export type { HealthArea, SystemHealth } from "../app/system-health/health-model.mjs";
+export type { CapabilityView, HealthArea, HealthCapability, SystemHealth } from "../app/system-health/health-model.mjs";
 
 /** The owner's passive health read (``app.system_health``): nothing is called or sent by reading it. */
 export async function getSystemHealth(signal?: AbortSignal): Promise<SystemHealth> {

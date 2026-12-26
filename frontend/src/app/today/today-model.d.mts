@@ -1,4 +1,5 @@
 import type { Bot } from "../../api/bots";
+import type { HistoryHit } from "../../api/history-search";
 import type { Today, TodayCompany, TodayCounts, TodayHighlight, TodayHighlightKind, TodayRecent } from "../../api/today";
 
 export const MAX_HIGHLIGHTS: number;
@@ -12,7 +13,7 @@ export function normalizeToday(payload: unknown): Today | null;
 export function orderCompanies(companies: TodayCompany[]): TodayCompany[];
 export function visibleCompanies(companies: TodayCompany[], expanded: boolean, preview?: number): TodayCompany[];
 export function companyName(company: Pick<TodayCompany, "symbol" | "name">): string;
-export function companyStatus(company: Pick<TodayCompany, "held" | "watched" | "view">): "持有" | "自选" | "有观点" | "已保存";
+export function companyStatus(company: Pick<TodayCompany, "held" | "watched" | "view"> & { pinned?: boolean }): "持有" | "自选" | "有观点" | "已固定" | "已保存";
 export function shortDay(iso: string | null | undefined, locale?: string): string;
 export function companyQuote(company: Pick<TodayCompany, "close" | "price_date">, locale?: string): { close: string; date: string; label: string } | null;
 export function easternDate(now: number): string;
@@ -27,3 +28,11 @@ export function highlightLink(row: Pick<TodayHighlight, "kind" | "symbol">): { t
 export function countTiles(counts: TodayCounts, unavailable?: string[]): { id: keyof TodayCounts; label: string; to: string; value: number | null }[];
 export function unavailableLabels(unavailable: string[]): string[];
 export function recentLink(row: Pick<TodayRecent, "bot_id" | "conversation_id">, bots: Pick<Bot, "id" | "is_default">[]): string;
+export function recentHit(row: TodayRecent): HistoryHit;
+export function turnTarget(hit: Pick<HistoryHit, "conversationId" | "turnId" | "botId">, bots: Pick<Bot, "id" | "is_default">[]): { path: string; botId: string | null; jump: boolean };
+export function isPlainClick(event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean }): boolean;
+export const STALE_AFTER_MS: number;
+export type BriefingStatus = { kind: "loading" | "failed" | "stale" | "partial" | "ready"; stale: boolean; partial: boolean; refreshing: boolean; asOf: string };
+export function briefingStatus(today: Today | null, state: { failed?: boolean; loading?: boolean; now: number }): BriefingStatus;
+export function isVerifiedQuiet(today: Today | null, status: BriefingStatus): boolean;
+export function leadKey(today: Today, status: BriefingStatus): string;

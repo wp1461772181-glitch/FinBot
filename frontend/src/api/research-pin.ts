@@ -23,3 +23,20 @@ export async function pinResearchNote(symbol: string, body: { conversation_id: s
   if (!data || typeof data.id !== "string" || !data.id) throw new ApiError("保存没有成功，请重试。", response.status);
   return { saved: data.saved === true, id: data.id };
 }
+
+
+/** The result of pinning to one company: saved, or the sentence for why not.  One company failing never hides another's result. */
+export type PinOutcome = { symbol: string; ok: true; note: PinnedNote } | { symbol: string; ok: false; message: string };
+
+/** Pin the same answer to each company, one request per distinct code (the endpoint is idempotent, so retrying only the failed ones is safe). */
+export async function pinResearchNotes(targets: { symbol: string; body: { conversation_id: string; turn_id: string } }[], signal?: AbortSignal): Promise<PinOutcome[]> {
+  const seen = new Set<string>();
+  const distinct = targets.filter(target => !seen.has(target.symbol) && !!seen.add(target.symbol));
+  return Promise.all(distinct.map(async ({ symbol, body }): Promise<PinOutcome> => {
+    try {
+      return { symbol, ok: true, note: await pinResearchNote(symbol, body, signal) };
+    } catch (error) {
+      return { symbol, ok: false, message: error instanceof Error && error.message ? error.message : "保存没有成功，请重试。" };
+    }
+  }));
+}

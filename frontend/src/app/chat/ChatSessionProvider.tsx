@@ -28,7 +28,7 @@ import { recoveryPlan } from "../../chat-recovery.mjs";
 import { KERNEL_TOOLS } from "../../turn-progress.mjs";
 import type { LiveMessage, SentRequest } from "./live-message";
 import type { Attachment } from "../../api/attachments";
-import { fileLine } from "./attachment-drafts";
+import { attachmentDrafts, fileLine } from "./attachment-drafts";
 import { replyDrafts } from "./reply-drafts";
 import { messageQuotes, turnQuotes, withinLimits, type ReplyTicket } from "../../reply-drafts.mjs";
 
@@ -216,7 +216,8 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const alive = () => !handle.dead && (interject || lc.isCurrent(id));
     const edit = (change: (items: AgentChatMessage[]) => AgentChatMessage[]) => apply(line, { messages: change(lines.current.get(line).messages) });
     const leave = () => { streams.current.remove(line, handle); return streams.current.count(line) === 0; };
-    const restoreDraft = () => { replyDrafts.restore(reply?.ticket); if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
+    const restoreFiles = () => { if (files?.length) attachmentDrafts.reuse(fileLine(turnBot), files); };      // a message that did not go out gives its files back (none doubled)
+    const restoreDraft = () => { replyDrafts.restore(reply?.ticket); restoreFiles(); if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
     let madeFiles: Attachment[] = [];
     let detachable = false, sawTerminal = false, answering = !interject, gotReceipt = false; let localQueue = ""; let accumulated = ""; let turnId: string|undefined; let citations: NonNullable<AgentChatMessage["citations"]> = []; let citationProtocol: string|undefined; let citationNodes: NonNullable<AgentChatMessage["citation_nodes"]> = []; let clarification:AgentChatMessage["clarification"]; let cardAt:number|undefined; let terminalStatus="complete"; let reusedSources=false; let unverified: ReturnType<typeof normalizeUnverified> = []; let memorySources: ReturnType<typeof mergeMemorySources> = []; const tools: NonNullable<AgentChatMessage["tool_trace"]> = []; let trace: FlowNode[] = []; let thinkingMs: number|undefined; const narration: string[] = []; let checklist: NonNullable<AgentChatMessage["checklist"]>|undefined; let tier: string|undefined; let paused = false, queuedAhead: number|undefined, stoppedByMessage = false; const startedAt = Date.now(); const liveFields = (): Partial<LiveMessage> => (cardAt ? { card_at: cardAt } : {}); const kernelFields = (): Partial<AgentChatMessage> => ({ ...(narration.length ? { narration: [...narration] } : {}), ...(checklist ? { checklist } : {}), ...(tier ? { tier } : {}) });
     let toolProgress: ToolProgressMap = {}; const progressFields = (): Partial<LiveMessage> => (Object.keys(toolProgress).length ? { tool_progress: toolProgress } : {});
@@ -287,7 +288,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         }
         const priorBackground = lines.current.get(line).background, known = lines.current.get(line).conversationId; leave();
         apply(line,{messages: before, state:"ready", status:""}); replyDrafts.restore(reply?.ticket);
-        if (!pendingRequestId && !label && !base) { apply(line,{draft:content}); saveDraft(line, content); }
+        if (!pendingRequestId && !label && !base) { restoreFiles(); apply(line,{draft:content}); saveDraft(line, content); }
         apply(line,{background:{conversationId: known, turnId: priorBackground?.turnId ?? null, reason:"busy", at: Date.now()}});
         return;
       }

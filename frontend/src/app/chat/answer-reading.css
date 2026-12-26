@@ -1,0 +1,28 @@
+/* Reading aids for an answer's tables and headings (imported by answer-table.tsx, so it loads with the renderer chunk).  Selectors are one
+   step more specific than chat-page.css's table rules, so they win whatever order the two sheets arrive in.  Only tokens. */
+@layer components {
+  .chat-prose .markdown-table-block { margin: 0 0 0.9em; }
+  /* The frame scrolls both ways but is never taller than most of a phone screen; the full-screen viewer lifts that. */
+  .chat-prose .markdown-table-wrap {
+    max-width: 100%; max-height: min(28rem, 70dvh); margin: 0; overflow: auto; overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch; background: var(--surface);
+  }
+  .chat-prose .markdown-table-wrap[data-full] { height: 100%; max-height: none; }
+  .chat-prose .markdown-table-wrap:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+  /* Columns keep a readable width and the table is as wide as it needs, so a wide table scrolls instead of squeezing its words. */
+  .chat-prose .markdown-table-wrap table { width: max-content; min-width: 100%; max-width: none; }
+  .chat-prose .markdown-table-wrap td { min-width: 6rem; max-width: 20rem; }
+  /* Header row and first column stay in view.  Their grounds are opaque (the header's tint is laid over the frame's ground), so
+     scrolled cells never show through. */
+  .chat-prose .markdown-table-wrap th { position: sticky; top: 0; z-index: 2; background: linear-gradient(var(--sunken), var(--sunken)), var(--surface); }
+  .chat-prose .markdown-table-wrap td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line); }
+  .chat-prose .markdown-table-wrap th:first-child { left: 0; z-index: 3; box-shadow: 1px 0 0 var(--line); }
+  @media (max-width: 640px) {
+    .chat-prose .markdown-table-wrap :is(th, td):first-child { max-width: min(9rem, 40vw); white-space: normal; }
+  }
+  .chat-prose .markdown-table-tools { display: flex; justify-content: flex-end; gap: 0.25rem; margin-top: 2px; }
+
+  /* A jump from the outline lands the heading below the top edge; the focus it takes is not drawn. */
+  .chat-prose :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 5rem; }
+  .chat-prose :is(h1, h2, h3, h4, h5, h6)[tabindex="-1"]:focus { outline: none; }
+}

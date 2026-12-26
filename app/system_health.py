@@ -17,6 +17,9 @@ Each area answers with a ``state``:
 Only a status code from ``SAFE_CODES`` is returned for a failure (the ledger already keeps codes, never text); anything else becomes ``error``.
 ``telegram_delivery`` and ``wechat_delivery`` count only the outbound results the app recorded for the owner (``sent`` / ``failed``
 outbox rows of that channel).  They say nothing about whether the Telegram or WeChat service is up, and read no message text or destination.
+
+``capabilities`` (``health_capabilities``) is a separate list of owner capability checks (turn vectors, memory model, view checks, dossier
+pins, summary backlog).  It never changes ``areas`` or ``overall``.
 """
 from __future__ import annotations
 
@@ -190,7 +193,17 @@ def build_health(owner: str, now: datetime | None = None, db_factory=None) -> di
         read(area_id, lambda db, channel=channel: _delivery_rows(db, since, owner, channel))
     states = {area["state"] for area in areas}
     overall = "failing" if "failing" in states else "degraded" if states & {"degraded", "stale"} else "ok" if states & {"ok", "recovered"} else "idle"
-    return {"checked_at": now.isoformat(), "overall": overall, "areas": areas}
+    return {"checked_at": now.isoformat(), "overall": overall, "areas": areas, "capabilities": _capabilities(owner, now, db_factory)}
+
+
+def _capabilities(owner: str, now: datetime, db_factory) -> list[dict]:
+    """The owner's capability items (``health_capabilities``); they do not move ``overall``.  An empty list means they could not be read."""
+    try:
+        from . import health_capabilities
+        return health_capabilities.collect(owner, now, db_factory)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("system health: capabilities not read (%s)", type(exc).__name__)
+        return []
 
 
 def _stale(areas: list[dict], area_id: str, now: datetime, age: timedelta) -> None:

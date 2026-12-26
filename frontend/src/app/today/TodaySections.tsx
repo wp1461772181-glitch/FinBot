@@ -5,7 +5,8 @@ import type { Bot } from "../../api/bots";
 import type { Today, TodayCompany, TodayHighlight, TodayRecent } from "../../api/today";
 import { formatDateTime, useLocale, type Locale } from "../../i18n";
 import { paths } from "../../routes.mjs";
-import { COMPANY_PREVIEW, KIND_LABEL, agoParts, companyName, companyQuote, companyStatus, countTiles, highlightLink, recentLink, shortDay, visibleCompanies } from "./today-model.mjs";
+import { useTurnLink } from "../chat/use-turn-link";
+import { COMPANY_PREVIEW, KIND_LABEL, agoParts, companyName, companyQuote, companyStatus, countTiles, highlightLink, isPlainClick, recentHit, recentLink, shortDay, visibleCompanies, type BriefingStatus } from "./today-model.mjs";
 
 const focus = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const sectionTitle = "text-caption font-medium tracking-wide text-muted-foreground";
@@ -36,6 +37,19 @@ export function Overview({ today }: { today: Today }) {
       </Link>;
     })}
   </section>;
+}
+
+/** When what is shown was read, and, once it may be out of date (an old answer, or a refresh that failed), a way to read it again. */
+export function Freshness({ status, onRetry }: { status: BriefingStatus; onRetry: () => void }) {
+  const { t, locale } = useLocale();
+  if (!status.asOf) return null;
+  return <p aria-live="polite" className="mt-1 flex flex-wrap items-center gap-x-3 text-caption text-muted-foreground">
+    <span>{t("更新于")} <time dateTime={status.asOf}>{formatDateTime(status.asOf, locale)}</time></span>
+    {status.refreshing ? <span>{t("正在刷新…")}</span> : status.stale && <>
+      <span>{t("内容可能已过期")}</span>
+      <button type="button" onClick={onRetry} className={`inline-flex min-h-11 items-center rounded-sm text-brand hover:underline sm:min-h-0 ${focus}`}>{t("刷新")}</button>
+    </>}
+  </p>;
 }
 
 function HighlightRow({ row, ago }: { row: TodayHighlight; ago: (iso: string) => string }) {
@@ -90,7 +104,7 @@ function CompanyRow({ company }: { company: TodayCompany }) {
       </span>
       {quote && <span className="flex flex-col items-end text-right tabular-nums">
         <span className="text-small text-ink-2">{quote.close}</span>
-        <time dateTime={quote.date} className="text-caption text-muted-foreground">{quote.label}</time>
+        <time dateTime={quote.date} className="text-caption text-muted-foreground">{t("收盘")} {quote.label}</time>
       </span>}
     </Link>
   </li>;
@@ -140,16 +154,17 @@ export function QuickStart({ start }: { start: { symbol: string; to: string } })
   </section>;
 }
 
-/** The last questions still going: each one picks the conversation up in its bot. */
+/** The last questions asked: each one opens its exact turn in the conversation (older pages are loaded to reach it).  A modified click or a middle click keeps the link's own address. */
 export function Recent({ rows, bots, now }: { rows: TodayRecent[]; bots: Pick<Bot, "id" | "is_default">[]; now: number }) {
   const { t, locale } = useLocale();
   const ago = useAgo(now);
+  const openTurn = useTurnLink();
   if (!rows.length) return null;
   return <section aria-labelledby="today-recent">
     <h2 id="today-recent" className={sectionTitle}>{t("接着问")}</h2>
     <ul className="mt-2 -mx-2 flex flex-col">
       {rows.map(row => <li key={row.turn_id}>
-        <Link to={recentLink(row, bots)} className={`block min-h-11 rounded-md px-2 py-1.5 hover:bg-accent ${focus}`}>
+        <Link to={recentLink(row, bots)} onClick={event => { if (!isPlainClick(event)) return; event.preventDefault(); openTurn(recentHit(row)); }} className={`block min-h-11 rounded-md px-2 py-1.5 hover:bg-accent ${focus}`}>
           <span className="line-clamp-2 text-body text-ink [overflow-wrap:anywhere]">{row.question}</span>
           <span className="mt-0.5 flex gap-2 text-caption text-muted-foreground">
             {row.bot_name && <span className="min-w-0 truncate">{row.bot_name}</span>}

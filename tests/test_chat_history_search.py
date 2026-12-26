@@ -216,6 +216,14 @@ def read(client, cid, tid, headers=H):
     return client.get(f"/agent-chat/history/turns/{tid}", params={"conversation_id": str(cid)}, headers=headers)
 
 
+def test_answer_is_bounded_at_40001_chars(owner, client):
+    for size in (30_090, 40_000, 41_000):
+        cid = conversation()
+        answer = "研" * (size - 1) + "末"
+        t, _, _ = turn(cid, "问题", answer)
+        assert read(client, cid, t).json()["answer"] == answer[:40_001]
+
+
 def test_a_turn_is_read_with_safe_sources(owner, client):
     cid = conversation()
     sources = {"calls": [], "reasoning_content": "不能出现", "citations": [

@@ -824,3 +824,16 @@ class DossierPin(Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False)
     turn_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class QuestionBookmark(Base):
+    """A question the owner bookmarked, to find it again from any device (``app/question_bookmarks.py``).  A reference only: the question is
+    read from the live turn each time, so a turn that is archived or gone shows nothing.  Removing a bookmark removes this row and nothing else."""
+    __tablename__ = "question_bookmarks"
+    __table_args__ = (UniqueConstraint("owner_hash", "conversation_id", "turn_id", name="uq_question_bookmark_turn"),
+                      Index("ix_question_bookmarks_owner_saved", "owner_hash", sql_text("created_at DESC")))
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False)
+    turn_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -1,5 +1,8 @@
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-export const chatIdentityKeys: Readonly<{mode:string;guest:string;personal:string;legacySession:string;conversation:string;guestConversation:string;personalConversation:string;conversationCreatedAt:string;guestCreatedAt:string;personalCreatedAt:string}>;
+export const chatIdentityKeys: Readonly<{mode:string;guest:string;personal:string;legacySession:string;conversation:string;guestConversation:string;personalConversation:string;conversationCreatedAt:string;guestCreatedAt:string;personalCreatedAt:string;draftOwner:string;draftRoot:string}>;
+export function draftOwnerId(storage:Pick<Storage,"getItem">):string;
+export function ensureDraftOwner(storage:StorageLike,randomId?:()=>string):string;
+export function purgeDrafts(storage:Pick<Storage,"removeItem">&Partial<Pick<Storage,"key"|"length">>):void;
 export function currentChatMode(localStorage:StorageLike):"guest"|"personal";
 export function changeChatMode(localStorage:StorageLike,sessionStorage:StorageLike,mode:"guest"|"personal",credential?:string):void;
 export function conversationForMode(localStorage:StorageLike,mode?:"guest"|"personal"):string|null;

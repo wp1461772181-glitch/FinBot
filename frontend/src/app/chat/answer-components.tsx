@@ -6,6 +6,7 @@ import { PUBLIC_MARK_ARIA, normalizePublicMarks, parsePublicMarkHref, publicMark
 import { useLocale } from "../../i18n";
 import { turnKey } from "../../panel-model.mjs";
 import { AnswerContext } from "./answer-context";
+import { AnswerTable } from "./answer-table";
 import { CitationChip } from "./CitationChip";
 import { NoteMark, PublicMark, cardButton, cardLine } from "./PublicMark";
 import { useChat } from "./ChatSessionProvider";
@@ -54,5 +55,4 @@ function AnswerLink({ node: _node, ...props }: ComponentProps<"a"> & { node?: un
 }
 
 
-const TableWrap = ({ node: _node, ...props }: ComponentProps<"table"> & { node?: unknown }) => <div className="markdown-table-wrap"><table {...props} /></div>;
-export const ANSWER_COMPONENTS: Components = { table: TableWrap, a: AnswerLink };
+export const ANSWER_COMPONENTS: Components = { table: AnswerTable, a: AnswerLink };

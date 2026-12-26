@@ -28,6 +28,7 @@ SELFCHECK_SECONDS = 60     # the missed-alert check looks whether today's is due
 PREP_SECONDS = 60         # the evening preparation looks whether tonight's is due (20:00–23:00 Beijing) and not written yet
 EARNINGS_CALENDAR_SECONDS = 6 * 3600   # the calendar itself refetches once a day (earnings_calendar.STALE_AFTER)
 THESIS_CHECK_SECONDS = 600   # the owner's confirmed assumptions against filings filed after them (app.thesis_scan)
+TURN_VECTORS_SECONDS = 600   # past-turn vectors: stale markers repaired, a small batch of missing turns embedded (app.turn_vectors, opt-in)
 
 
 def enabled() -> bool:
@@ -265,6 +266,18 @@ def run_thesis_check() -> None:
 ATTACHMENT_PURGE_SECONDS = 3600
 
 
+def run_turn_vectors() -> None:
+    """Keep the owner's past-turn vectors current (app.turn_vectors.maintain).  On only with FINBOT_TURN_VECTORS=1, like every other use of the
+    embedding service there; it never raises and sends only the owner's question and final answer of turns that have no current vector."""
+    from . import turn_vectors
+
+    if not turn_vectors.enabled():
+        return
+    done = turn_vectors.maintain()
+    if any(done.values()):
+        log.info("turn vectors: %s", done)
+
+
 def run_attachment_purge() -> None:
     """Files uploaded and never sent (app.attachments.purge_unbound), after a day."""
     from . import attachments
@@ -319,6 +332,7 @@ LOOPS = (
     ("follow-ups", FOLLOW_UP_SECONDS, run_follow_ups),
     ("attachment-purge", ATTACHMENT_PURGE_SECONDS, run_attachment_purge),
     ("thesis-check", THESIS_CHECK_SECONDS, run_thesis_check),
+    ("turn-vectors", TURN_VECTORS_SECONDS, run_turn_vectors),
 )
 
 

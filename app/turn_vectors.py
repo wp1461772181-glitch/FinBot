@@ -12,7 +12,11 @@ Nothing here is evidence; a hit only says which turn to read.
 
 A vector is used only while its source is unchanged: it records the final answer row's id and the Postgres ``xmin`` of the question row
 and of the answer row, and ``rank``, ``status`` and ``backfill`` all compare them with the rows as they are now.  A row edited in place
-gets a new ``xmin``, so its old vector is neither ranked nor counted as current.
+gets a new ``xmin``, so its old vector is neither ranked nor counted as current.  ``xmin`` is only the fast check: a write that leaves the
+embedded text alone (the reconciliation stored under ``tool_calls``) also changes it.  ``repair``, ``backfill`` and ``index_turn`` then compare
+the hash of the text as it is now with the vector's ``text_hash`` and, when equal, only write the new marker: nothing is embedded.  Changed text
+stays stale until it is embedded again.  With the feature on, ``reconcile.store`` calls ``refresh_marker`` right after its write, and
+``index_turn`` re-reads the turn with the answer row locked just before it writes a vector, so a sidecar written meanwhile leaves no gap.
 
     python -m app.turn_vectors                      # counts: turns that could be indexed, are indexed, wait (reads only)
     python -m app.turn_vectors --apply --limit 200  # embed up to 200 missing or stale turns, newest first; safe to repeat
@@ -28,7 +32,7 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import Text, and_, cast, exists, func, literal_column, or_, select
+from sqlalchemy import Text, and_, cast, exists, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -50,6 +54,11 @@ HOOK_BACKLOG = 8                # live indexing waits for at most this many turn
 DOWN_SECONDS = 30.0
 QUERY_CACHE_SECONDS = 300.0
 QUERY_CACHE_SIZE = 64
+MAINTAIN_LIMIT = 32             # the most turns one periodic pass embeds
+MAINTAIN_BATCH = 8
+REPAIR_SCAN = 500               # the most stale markers one ``repair`` reads
+MAINTAIN_BACKOFF = 1200.0       # after a pass whose embedding failed: no embedding for this long, doubled on each failure
+MAINTAIN_BACKOFF_MAX = 3600.0
 SKIPPED_PROTOCOL_KEYS = ("task_post", "clarification")      # an answer row that is a routine post or a card, not an answer to him
 NON_BLANK = r"\S"                                           # Postgres regex: the text has a character that is not whitespace
 
@@ -59,6 +68,8 @@ _lock = threading.Lock()
 _queries: OrderedDict = OrderedDict()
 _backlog = 0
 _pool: ThreadPoolExecutor | None = None
+_retry_after = 0.0
+_retry_failures = 0
 
 
 def enabled() -> bool:
@@ -197,10 +208,110 @@ def _store(db, owner: str, items: list, vectors: list, model: str) -> None:
             | {"updated_at": func.now()}))
 
 
+def _refresh(db, owner: str, model: str, item: tuple, old) -> bool:
+    """Write the current fingerprint of ``item`` into its vector, with no embedding, when the vector is still the one that was read (same
+    answer row, model, version, ``text_hash`` and old marker).  The item's text and fingerprint come from one statement, so the marker is
+    true for the text it hashes; a later change gives the rows a new ``xmin``.  False: the vector changed meanwhile, leave it to the next pass.
+    ``updated_at`` is kept, as ``rank`` keeps the newest vectors."""
+    V = AgentTurnVector
+    done = db.execute(update(V).where(V.conversation_id == item[0], V.turn_id == item[1], V.owner_hash == owner, V.message_id == item[2],
+                                      V.model == model, V.version == VERSION, V.text_hash == item[4], V.source_version.is_not_distinct_from(old))
+                      .values(source_version=item[5], updated_at=V.updated_at))
+    return done.rowcount == 1
+
+
+def _settle(owner: str, model: str, rows: list) -> tuple[list, int, int]:
+    """(items to embed, markers refreshed, rows with nothing to embed) of pages made by ``_page``.  A vector of the same answer row, model and
+    version whose ``text_hash`` equals the current text only gets its marker written; one that lost a race is left alone for the next pass."""
+    fresh, refreshed, empty = [], 0, 0
+    with SessionLocal() as db:
+        for row in rows:
+            item = _prepare(row)
+            if item is None:
+                empty += 1
+            elif tuple(row[7:12]) != (owner, item[2], item[4], model, VERSION):
+                fresh.append(item)
+            elif _refresh(db, owner, model, item, row[12]):
+                refreshed += 1
+        db.commit()
+    return fresh, refreshed, empty
+
+
+def _page(owner: str, model: str, size: int, after=None, *, marked: bool = False):
+    """A page of turns without a current vector, newest first, after the cursor ``after`` (created_at, answer id): the columns of ``_row``, the
+    answer's ``created_at`` and the vector's owner, answer id, text hash, model, version and marker.  ``marked``: only the turns whose vector is of the
+    same answer row, model and version, so it is stale by its marker or by its text."""
+    V = AgentTurnVector
+    page = (_finals(owner, model, *_row(), _F.created_at, V.owner_hash, V.message_id, V.text_hash, V.model, V.version, V.source_version,
+                    state="pending").order_by(_F.created_at.desc(), _F.id.desc()))
+    if marked:
+        page = page.where(V.owner_hash == owner, V.message_id == _F.id, V.model == model, V.version == VERSION)
+    if after is not None:
+        page = page.where(or_(_F.created_at < after[0], and_(_F.created_at == after[0], _F.id < after[1])))
+    return page.limit(size)
+
+
 # --- increment: one turn, after its answer is stored -------------------------------------------------------------
 
+def _sync_marker(db, cid, tid, owner: str, model: str, item: tuple) -> str | None:
+    """For a turn that already has a vector of the same owner, answer row, model, version and ``text_hash`` as ``item``: "current" when its
+    marker is the item's, "repaired" after writing it (no embedding; the text is the one embedded).  None: no such vector, or it changed
+    meanwhile, so the turn needs embedding."""
+    same = (owner, item[2], item[4], model, VERSION)
+    have = db.get(AgentTurnVector, (cid, tid))
+    if not (have and (have.owner_hash, have.message_id, have.text_hash, have.model, have.version) == same):
+        return None
+    if have.source_version == item[5]:
+        return "current"
+    if _refresh(db, owner, model, item, have.source_version):
+        db.commit()
+        return "repaired"
+    db.rollback()
+    db.expire_all()
+    have = db.get(AgentTurnVector, (cid, tid))
+    if have and (have.owner_hash, have.message_id, have.text_hash, have.model, have.version, have.source_version) == (*same, item[5]):
+        return "current"
+    return None
+
+
+def _locked(db, owner: str, model: str, cid, tid, item: tuple) -> tuple:
+    """``item`` as it is now, read with the answer row locked (``reconcile.store`` locks it too), just before the vector is written.  When the
+    answer row and the hash of the text are still ``item``'s, the vector is of the text as it is now and gets the marker read here, so a
+    sidecar written while it was being embedded leaves no stale marker.  Otherwise ``item`` is kept, whose old marker never matches."""
+    row = db.execute(_finals(owner, model, *_row(), conversation_id=cid, turn_id=tid).with_for_update(of=_F)).first()
+    now = _prepare(row) if row is not None else None
+    return now if now is not None and (now[2], now[4]) == (item[2], item[4]) else item
+
+
+def refresh_marker(message_id) -> str:
+    """Right after a write to an answer row that leaves its text alone (``reconcile.store``): write the new marker into the vector of that one
+    turn, in the database only, nothing embedded or sent.  Does nothing unless ``FINBOT_TURN_VECTORS=1``.  A turn without a vector, or one whose
+    text, owner, answer row, model or version differ, is left alone (``index_turn`` and ``repair`` handle it).  Returns
+    off | no_owner | skipped | current | repaired | failed; never raises."""
+    try:
+        if not enabled():
+            return "off"
+        owner = configured_owner()
+        if not owner:
+            return "no_owner"
+        model = _model()
+        with SessionLocal() as db:
+            ids = db.execute(select(AgentMessage.conversation_id, AgentMessage.turn_id).where(AgentMessage.id == uuid.UUID(str(message_id)))).first()
+            if ids is None:
+                return "skipped"
+            row = db.execute(_finals(owner, model, *_row(), conversation_id=ids[0], turn_id=ids[1])).first()
+            item = _prepare(row) if row is not None else None
+            if item is None or item[2] != uuid.UUID(str(message_id)):
+                return "skipped"
+            return _sync_marker(db, ids[0], ids[1], owner, model, item) or "skipped"
+    except Exception as exc:  # noqa: BLE001 - derived data; the periodic ``repair`` still finds the turn
+        log.warning("turn vector marker not refreshed: %s", type(exc).__name__)
+        return "failed"
+
+
 def index_turn(conversation_id, turn_id, *, owner: str | None = None, embedder=None, model: str | None = None) -> str:
-    """Embed one turn if it is indexable and has no current vector.  Returns off | no_owner | skipped | current | indexed | failed; never raises."""
+    """Embed one turn if it is indexable and has no current vector.  A vector whose text is unchanged only gets its marker written.  Returns
+    off | no_owner | skipped | current | repaired | indexed | failed; never raises."""
     global _down_until
     try:
         if embedder is None and not enabled():
@@ -217,9 +328,9 @@ def index_turn(conversation_id, turn_id, *, owner: str | None = None, embedder=N
             item = _prepare(row) if row is not None else None
             if item is None:
                 return "skipped"
-            have = db.get(AgentTurnVector, (cid, tid))
-            if have and (have.message_id, have.text_hash, have.source_version, have.model, have.version) == (item[2], item[4], item[5], model, VERSION):
-                return "current"
+            synced = _sync_marker(db, cid, tid, owner, model, item)
+            if synced:
+                return synced
         try:
             vectors = _embed([item[3]], embedder or _external(HOOK_TIMEOUT))
         except Exception:
@@ -227,6 +338,8 @@ def index_turn(conversation_id, turn_id, *, owner: str | None = None, embedder=N
                 _down_until = time.monotonic() + DOWN_SECONDS
             raise
         with SessionLocal() as db:
+            if enabled():
+                item = _locked(db, owner, model, cid, tid, item)
             _store(db, owner, [item], vectors, model)
             db.commit()
         return "indexed"
@@ -291,16 +404,15 @@ def backfill(owner: str | None = None, *, limit: int, embedder=None, model: str 
     encode = embedder or _external(60.0)
     size, after = max(1, batch), None
     while done + failed < limit and bad_streak < 3:
-        page = _finals(owner, model, *_row(), _F.created_at, state="pending").order_by(_F.created_at.desc(), _F.id.desc())
-        if after is not None:
-            page = page.where(or_(_F.created_at < after[0], and_(_F.created_at == after[0], _F.id < after[1])))
         with SessionLocal() as db:
-            rows = db.execute(page.limit(min(size, limit - done - failed))).all()
+            rows = db.execute(_page(owner, model, min(size, limit - done - failed), after)).all()
         if not rows:
             break
         after = (rows[-1][6], rows[-1][2])
-        part = [item for item in (_prepare(row) for row in rows) if item]
-        skipped += len(rows) - len(part)
+        part, refreshed, empty = _settle(owner, model, rows)      # a turn whose text is already embedded costs no embedding and no limit
+        skipped += empty
+        if refreshed:
+            log.info("turn vectors: %s markers refreshed without embedding", refreshed)
         if not part:
             continue
         try:
@@ -313,6 +425,52 @@ def backfill(owner: str | None = None, *, limit: int, embedder=None, model: str 
             failed, bad_streak = failed + len(part), bad_streak + 1
             log.warning("turn vector batch failed: %s", type(exc).__name__)
     return {"embedded": done, "failed": failed, "skipped": skipped}
+
+
+def repair(owner: str | None = None, *, model: str | None = None, scan: int = REPAIR_SCAN) -> dict:
+    """Write the new marker of every vector whose answer or question row was written again without a change of the embedded text (the
+    reconciliation stored under ``tool_calls``), newest first, reading at most ``scan`` stale vectors.  Database only: nothing is embedded or
+    sent.  Vectors whose text changed are counted as ``stale`` and left for ``backfill``.  Returns ``{"repaired", "stale"}``."""
+    owner, model = owner or configured_owner(), model or _model()
+    repaired = stale = seen = 0
+    after = None
+    while owner and seen < scan:
+        with SessionLocal() as db:
+            rows = db.execute(_page(owner, model, min(50, scan - seen), after, marked=True)).all()
+        if not rows:
+            break
+        seen, after = seen + len(rows), (rows[-1][6], rows[-1][2])
+        _fresh, refreshed, _empty = _settle(owner, model, rows)
+        repaired, stale = repaired + refreshed, stale + len(_fresh)
+    return {"repaired": repaired, "stale": stale}
+
+
+def maintain(owner: str | None = None, *, limit: int = MAINTAIN_LIMIT, embedder=None, model: str | None = None) -> dict:
+    """One periodic pass (``background.run_turn_vectors``): ``repair``, then ``backfill`` of at most ``limit`` turns in small batches.  Nothing
+    happens unless ``FINBOT_TURN_VECTORS=1`` (or an ``embedder`` is given).  After a failed embedding the next passes only repair, for a time
+    that doubles with each failure, and a pass is left to the live hook while the hook has turns waiting.  Never raises; counts only."""
+    global _retry_after, _retry_failures
+    out = {"repaired": 0, "stale": 0, "embedded": 0, "failed": 0, "skipped": 0}
+    if embedder is None and not enabled():
+        return out
+    try:
+        owner, model = owner or configured_owner(), model or _model()
+        if not owner:
+            return out
+        out |= repair(owner, model=model)
+        with _lock:
+            waiting = _backlog > 0 or time.monotonic() < _retry_after
+        if waiting or limit <= 0:
+            return out
+        out |= backfill(owner, limit=limit, embedder=embedder, model=model, batch=MAINTAIN_BATCH)
+        if out["failed"]:
+            _retry_failures += 1
+            _retry_after = time.monotonic() + min(MAINTAIN_BACKOFF_MAX, MAINTAIN_BACKOFF * 2 ** (_retry_failures - 1))
+        else:
+            _retry_failures, _retry_after = 0, 0.0
+    except Exception as exc:  # noqa: BLE001 - derived data, and the tables may not be ready yet when the loops start
+        log.warning("turn vector pass failed: %s", type(exc).__name__)
+    return out
 
 
 # --- rank ---------------------------------------------------------------------------------------------------------
