@@ -1,0 +1,24 @@
+export type HealthState = "failing" | "degraded" | "recovered" | "ok" | "stale" | "idle" | "unknown";
+export type HealthArea = {
+  id: string; state: HealthState; streak: number; since: string | null; last_attempt_at: string | null; last_ok_at: string | null;
+  last_failure_at: string | null; last_code: string | null; ok_count: number; failure_count: number;
+  pending?: number | null; waiting_seconds?: number | null;
+};
+export type SystemHealth = { checked_at: string; overall: "failing" | "degraded" | "ok" | "idle"; areas: HealthArea[] };
+export const AREA_LABELS: Record<string, string>;
+export const STATE_LABELS: Record<string, string>;
+export const CODE_TEXT: Record<string, string>;
+export const MODEL_ACTION: string;
+export const OTHER_ACTION: string;
+export const DELIVERY_ACTION: string;
+export const STALE_ACTION: string;
+export const IDLE_ACTION: string;
+export const WARNING_TITLE: string;
+export const WARNING_VIEW: string;
+export const HEALTH_PHRASES: readonly string[];
+export function usesModelSettings(id: string): boolean;
+export function usesDelivery(id: string): boolean;
+export function failingAreas(health: SystemHealth | null | undefined): HealthArea[];
+export function codeText(code: string | null | undefined): string;
+export function actionFor(area: HealthArea): string;
+export function reconcileNotices(stored: Record<string, number> | null | undefined, health: SystemHealth | null | undefined, nowMs: number): { notify: HealthArea[]; next: Record<string, number> };

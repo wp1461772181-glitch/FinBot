@@ -11,9 +11,10 @@ import asyncio
 import re
 import copy
 import json
+from .. import agent_resume
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ..agent_chat_identity import owner_credential_matches
@@ -76,6 +77,7 @@ class _Call:
     raw: dict | None = None         # a read's outcome before numbering
     started: bool = False           # a read that holds a place under ``MAX_PARALLEL`` (not one still waiting for it)
     done: bool = False              # its ``tool_done`` is on the timeline
+    began: float = field(default_factory=time.monotonic)      # when the call was announced: ``tool_progress`` counts from here
 
 
 def _number_evidence(run, name: str, outcome: dict) -> dict:
@@ -280,7 +282,7 @@ def _parse_arguments(function: dict) -> dict | None:
         return None
 
 
-async def _fetch(run, gate: asyncio.Semaphore, item: _Call) -> None:
+async def _fetch(run, gate: asyncio.Semaphore, item: _Call, *, announce: bool = False) -> None:
     """One read, run apart from its siblings: whatever goes wrong becomes this call's own ``tool_failed``."""
     from ..knowledge.query_understanding import use_expander
     async with gate:
@@ -297,6 +299,19 @@ async def _fetch(run, gate: asyncio.Semaphore, item: _Call) -> None:
             item.result = tools.error("tool_failed")
         mark_progress()
         _done(run, item)       # the read is back (or failed): the time is when it finished, not when it was numbered
+    if announce:
+        await _announce(run, item)
+
+
+async def _announce(run, item: _Call) -> None:
+    """Tell the page this read is back, before its slower siblings are.  Only the id, the name, the time and ready/failed: the rows stay
+    unnumbered and unsaved until the step settles them in call order.  A failure to say so never fails the read."""
+    ready = item.result is None and isinstance(item.raw, dict) and bool(item.raw.get("ok"))
+    try:
+        await run.emit({"event": "tool_progress", "call_id": item.id, "name": item.name,
+                        "elapsed_ms": max(0, round((time.monotonic() - item.began) * 1000)), "status": "ready" if ready else "failed"})
+    except Exception:
+        logger.debug("tool_progress for %s was not sent", item.name, exc_info=True)
 
 
 def _done(run, item: _Call) -> None:
@@ -407,20 +422,54 @@ async def _settle_skill(run, item: _Call) -> None:
         item.result = tools.error("tool_failed")
 
 
-async def _fetch_all(run, reads: list[_Call]) -> None:
-    """Run the reads at the same time; if some are still out after ``SLOW_SECONDS``, say what is awaited (once) and keep waiting."""
-    gate = asyncio.Semaphore(MAX_PARALLEL)
-    tasks = [asyncio.ensure_future(_fetch(run, gate, item)) for item in reads]
+ANSWER_NOW_SKIPPED = "用户要求现在就答，这项查询没有等它返回。回答里只用已有的资料，没查到的部分明说。"
+
+
+def answer_now_signal(run) -> asyncio.Event | None:
+    """The turn's "answer now" signal: set when the owner asks for the answer from what is in hand.  None for a turn without an inbox."""
+    signal = getattr(getattr(run, "inbox", None), "answer_now", None)
+    return signal if isinstance(signal, asyncio.Event) else None
+
+
+async def _wait_for(tasks: list, signal: asyncio.Event | None, timeout: float | None = None) -> list:
+    """Wait until every task is done, ``timeout`` has passed, or ``signal`` is set; return the tasks still out."""
+    waiter = asyncio.ensure_future(signal.wait()) if signal is not None else None
+    end = None if timeout is None else time.monotonic() + timeout
     try:
-        if tasks:
-            _, pending = await asyncio.wait(tasks, timeout=SLOW_SECONDS)
-            if pending:
-                sentence = progress.slow_sentence([item.name for item, task in zip(reads, tasks) if task in pending and item.started])
-                if sentence:
-                    run.narration.append(sentence)
-                    mark_timeline(run, "say", index=len(run.narration) - 1)
-                    await run.emit({"event": "narration", "text": sentence, "system": True})
-                await asyncio.gather(*tasks)
+        while True:
+            out = [task for task in tasks if not task.done()]
+            left = None if end is None else end - time.monotonic()
+            if not out or (signal is not None and signal.is_set()) or (left is not None and left <= 0):
+                return out
+            await asyncio.wait([*out, *([waiter] if waiter else [])], timeout=left, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        if waiter:
+            waiter.cancel()
+
+
+async def _fetch_all(run, reads: list[_Call], helpers: list | None = None) -> None:
+    """Run the reads at the same time; if some are still out after ``SLOW_SECONDS``, say what is awaited (once) and keep waiting.
+    When the owner asks for the answer now, stop waiting: the lookups still out (reads and helpers, never a write) are cancelled and the
+    reads that already came back are kept."""
+    gate = asyncio.Semaphore(MAX_PARALLEL)
+    announce = len(reads) + len(helpers or []) > 1
+    tasks = [asyncio.ensure_future(_fetch(run, gate, item, announce=announce)) for item in reads]
+    waiting = [*tasks, *(helpers or [])]
+    signal = answer_now_signal(run)
+    try:
+        out = await _wait_for(waiting, signal, SLOW_SECONDS)
+        if out and not (signal is not None and signal.is_set()):
+            sentence = progress.slow_sentence([item.name for item, task in zip(reads, tasks) if task in out and item.started])
+            if sentence:
+                run.narration.append(sentence)
+                mark_timeline(run, "say", index=len(run.narration) - 1)
+                await run.emit({"event": "narration", "text": sentence, "system": True})
+            out = await _wait_for(waiting, signal)
+        if out:
+            for task in out:
+                task.cancel()
+            await asyncio.gather(*out, return_exceptions=True)
+            mark_timeline(run, "answer_now", skipped=len(out))
     finally:
         for task in tasks:
             task.cancel()
@@ -480,6 +529,8 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
             item.result = tools.error("invalid_arguments")
         elif getattr(run, "is_helper", False) and item.name not in allowed:
             item.result = tools.error("tool_not_in_bot_scope")      # a helper has only the reads it was given: never ``act``, ``ask``, ``delegate``…
+        elif not agent_resume.allows(item.name):
+            item.result = tools.error("recovery_read_only")      # a recovery of a failed turn (B3) never writes: even a call the model made up is refused
         elif item.name == helper.DELEGATE:
             refused = helper.check(run, item.args) if item.name in run.tool_names else tools.error("tool_not_in_bot_scope")
             if isinstance(refused, dict):
@@ -567,10 +618,15 @@ async def run_step_tools(run, calls: list[dict]) -> list[dict]:
         await run.emit({"event": "checklist", "items": [dict(entry) for entry in run.checklist]})
     helpers = [asyncio.ensure_future(_settle_delegate(run, item)) for item in delegates]
     try:
-        await asyncio.gather(_fetch_all(run, reads), *helpers)
+        await _fetch_all(run, reads, helpers)
     finally:
         for task in helpers:
             task.cancel()
+    for item in (*reads, *delegates):
+        if item.result is None and item.raw is None:
+            # Still out when the owner asked for the answer now: it gets an outcome so the model's request is answered, and nothing else.
+            item.result = {**tools.error("answer_now_skipped"), "hint": ANSWER_NOW_SKIPPED}
+            _done(run, item)
     # A read's result (even a failed one) has come back: tier 1 no longer runs at once, unless it only showed the owner's own state.
     # It counts from the next step on: an ``act`` call of this very step was made before the model had seen it.
     gained = sum(1 for item in reads if item.name not in _OWN_STATE_READS)

@@ -16,6 +16,7 @@ from .agent_chat_store import conversation_context
 from . import agent_context as layers
 from . import model_usage
 from . import work
+from . import agent_resume
 from .agent_workflow.fp_flags import flag as fp_flag
 from .kernel.ask import ASK
 from .kernel import inbox as inboxes
@@ -330,6 +331,17 @@ class StreamRequest(BaseModel):
  via:Literal["web","telegram","wechat","ruler"]|None=None
  # The files sent with this message (``attachments.store`` gave their ids); the owner's only, at most attachments.MAX_PER_MESSAGE.
  attachments:list[str]=Field(default_factory=list,max_length=5)
+ # B3: the owner's one-shot recovery of a failed turn (agent_resume): the failed turn's id and the catalog model to run it on; both or neither.
+ resume_turn_id:str|None=Field(default=None,max_length=36); resume_model:str|None=Field(default=None,min_length=1,max_length=40)
+ @model_validator(mode="after")
+ def resume_pair(self):
+  if self.resume_turn_id is None and self.resume_model is None:return self
+  if self.resume_turn_id is None or self.resume_model is None:raise ValueError("resume needs both fields")
+  try:self.resume_turn_id=str(uuid.UUID(self.resume_turn_id))
+  except ValueError as exc:raise ValueError("invalid resume turn") from exc
+  if not (self.conversation_id or self.bot_id) or self.api_key is not None or self.provider or self.model or self.base_url or self.pending_request_id or self.display_message:
+   raise ValueError("resume is not allowed with these fields")
+  return self
  @field_validator("base_url")
  @classmethod
  def valid_endpoint(cls,value):
@@ -342,7 +354,7 @@ class StreamRequest(BaseModel):
   return _validated_base_url(value)
  @model_validator(mode="after")
  def custom_has_endpoint(self):
-  if self.bot_id is None and self.catalog_model is None and (self.provider is None or self.model is None or self.api_key is None):raise ValueError("model settings required")
+  if self.bot_id is None and self.catalog_model is None and self.resume_model is None and (self.provider is None or self.model is None or self.api_key is None):raise ValueError("model settings required")
   if self.provider=="custom" and not self.base_url:raise ValueError("custom endpoint required")
   return self
  @field_validator("api_key")
@@ -503,6 +515,7 @@ def _bot_turn(payload,credential):
  settings=bots.turn_settings(owner_hash(credential),payload.bot_id)
  if settings is None:raise HTTPException(404,"bot_not_found")
  if payload.conversation_id and payload.conversation_id!=settings["conversation_id"]:raise HTTPException(409,"bot_conversation_mismatch")
+ if payload.resume_model:return settings,_catalog_turn(payload.resume_model,credential)      # B3: this one turn only; the bot keeps its own model
  try:resolved=catalog.resolve(settings["model"])
  except catalog.CatalogError as exc:raise HTTPException(409,str(exc)) from None
  return settings,resolved
@@ -575,8 +588,8 @@ async def stream_chat(payload:StreamRequest,request:Request,x_chat_session:str|N
   bot,resolved=await asyncio.to_thread(_bot_turn,payload,x_chat_session)
   chosen=_Model(resolved["provider"],resolved["model"],resolved["api_key"],resolved["base_url"],resolved.get("context_window"),resolved.get("name"))
   payload.conversation_id=bot["conversation_id"]
- elif payload.catalog_model is not None:
-  resolved=await asyncio.to_thread(_catalog_turn,payload.catalog_model,x_chat_session)
+ elif payload.resume_model or payload.catalog_model is not None:
+  resolved=await asyncio.to_thread(_catalog_turn,payload.resume_model or payload.catalog_model,x_chat_session)
   chosen=_Model(resolved["provider"],resolved["model"],resolved["api_key"],resolved["base_url"],resolved.get("context_window"),resolved.get("name"))
  else:
   if payload.api_key is None or len(payload.api_key.get_secret_value())<8: raise HTTPException(422,"invalid_agent_chat_request")
@@ -586,6 +599,7 @@ async def stream_chat(payload:StreamRequest,request:Request,x_chat_session:str|N
  cid=payload.conversation_id
  if cid:
   if not await verify_conversation(cid,x_chat_session):raise HTTPException(404,"conversation_not_found")
+ if payload.resume_turn_id:await agent_resume.check(payload,x_chat_session,cid,bot)      # B3: refused here, before anything is stored
  if payload.attachments:
   # The files are checked before anything is stored: his, at most five, not in another conversation.  A guest sends none.
   from . import attachments as _attachments
@@ -596,6 +610,7 @@ async def stream_chat(payload:StreamRequest,request:Request,x_chat_session:str|N
  if not payload.pending_request_id:
   # 3c: the owner speaks while a turn of this conversation is working: it is handed to that turn (no 409).  A card press is not a message.
   running=inboxes.target(cid)
+  if running is not None and payload.resume_turn_id:raise HTTPException(409,"conversation_busy")      # a recovery never joins a running turn
   if running is not None:return await _interject(payload,x_chat_session,bot,chosen,model_label,cid,running)
  return await _start_turn(payload,x_chat_session,bot,chosen,model_label,cid)
 def _failed_future_quiet(task):
@@ -651,7 +666,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
  if separate is None:
   lock=LOCKS.setdefault(cid,asyncio.Lock())
   if lock.locked():
-   if payload.pending_request_id:raise HTTPException(409,"conversation_busy")
+   if payload.pending_request_id or payload.resume_turn_id:raise HTTPException(409,"conversation_busy")
    if inboxes.finishing(cid):
     # A kernel turn that no longer takes messages is storing its answer: this one starts when it has.
     try: await asyncio.wait_for(lock.acquire(),timeout=LOCK_WAIT_SECONDS)
@@ -668,6 +683,12 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
   if lock is not None:
    if lock.locked():lock.release()
    if LOCKS.get(cid) is lock:LOCKS.pop(cid,None)
+ resume_note=None
+ if payload.resume_turn_id:
+  # B3: checked again under the conversation's lock (a turn may have started since stream_chat checked); a refusal gives the lock back.
+  try:resume_note=await agent_resume.check(payload,x_chat_session,cid,bot)
+  except BaseException:
+   give_back_lock();raise
  try: await asyncio.wait_for(REQUEST_SLOTS.acquire(),timeout=2)
  except TimeoutError:
   give_back_lock()
@@ -770,6 +791,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    if memory_note:messages.append(memory_note)
    catalogue=None if inline_catalogue else layers.render_citation_catalogue(context.get("catalogue",[]))
    if catalogue:messages.append(catalogue)
+   if resume_note:messages.append(resume_note)      # B3: the failed attempt's reads, a note like the memory one (it goes before the question)
    if _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):raise HTTPException(413,"chat_context_too_large")
    from .agent_workflow.semantic import hydrate_legacy_web_sets, legacy_web_source_choices
    legacy_result_sets=hydrate_legacy_web_sets(history_rows,owner=owner_hash(x_chat_session),conversation=cid)
@@ -777,6 +799,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    profile_block=await _profile_block(x_chat_session,bot)
    queue=asyncio.Queue(maxsize=1)
    async def pump():
+    if payload.resume_turn_id:agent_resume.READ_ONLY.set(True)      # B3: this task's context only; the tool list and the dispatch both read it
     try:
      # The model-call ledger: every call of this turn (both engines, the kernel's backup model, what the turn starts) is a `chat` row.
      with model_usage.purpose("chat",owner_hash=owner_hash(x_chat_session),conversation_id=cid,turn_id=turn,bot_id=(bot or {}).get("bot_id")):
@@ -838,6 +861,8 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
                                     "count":len(event["result"].get("data") or []) if isinstance(event["result"].get("data"),list) else None,
                                     "job_status":event["result"].get("job_status")}})
      yield frame("tool_result",{key:event[key] for key in ("call_id","name","result")})
+    elif kind=="tool_progress":
+     yield frame("tool_progress",{key:event[key] for key in ("call_id","name","elapsed_ms","status")})      # a read is back before its slower siblings; no data
     elif kind=="tool_start":
      yield frame("tool_start",{key:event[key] for key in ("call_id","name","arguments")})
     elif kind in("narration","checklist","tier"):
@@ -910,7 +935,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
      schedule_summary(cid,x_chat_session,provider=chosen.provider,model=chosen.model,
                       api_key=chosen.key(),base_url=chosen.base_url,window=chosen.window,anchored=anchored,**({"catalog_name":chosen.name} if chosen.name else {}))
      # A kernel turn writes its own memory (``remember`` with basis noticed): the side extractor, which sees one sentence, stays out of it.
-     if _is_owner(x_chat_session) and not payload.pending_request_id and ended!="stopped" and not (anchored and fp_flag("FINBOT_KERNEL_MEMORY_WRITES",True)):
+     if _is_owner(x_chat_session) and not payload.pending_request_id and not payload.resume_turn_id and ended!="stopped" and not (anchored and fp_flag("FINBOT_KERNEL_MEMORY_WRITES",True)):
       from .agent_profile_extract import schedule_extraction,remember_handled
       schedule_extraction(owner_hash(x_chat_session),payload.message,conversation_id=cid,turn_id=turn,
                           bot=bot,asked_to_remember=remember_handled(event.get("audit")),
@@ -1247,6 +1272,19 @@ async def cancel_turn_endpoint(conversation_id:str,body:CancelBody,x_chat_sessio
  if body.turn_id and body.turn_id!=entry["turn_id"]:return {"cancelled":False,"reason":"turn_mismatch"}
  entry["task"].cancel()
  return {"cancelled":True,"turn_id":entry["turn_id"]}
+
+
+class AnswerNowBody(BaseModel):
+ model_config=ConfigDict(extra="forbid")
+ turn_id:str=Field(min_length=1,max_length=36)
+@router.post("/conversations/{conversation_id}/answer-now")
+async def answer_now_endpoint(conversation_id:str,body:AnswerNowBody,x_chat_session:str|None=Header(default=None)):
+ """Ask the running turn to answer now (the 「现在就答」 button): it stops waiting for lookups still out and writes its best answer from what it
+ has.  Only the turn named, in the conversation of this credential; nothing is cancelled, and the signal goes with the turn."""
+ if not x_chat_session or len(x_chat_session)<32 or len(x_chat_session)>256:raise HTTPException(401,"chat_session_required")
+ if not await verify_conversation(conversation_id,x_chat_session):raise HTTPException(404,"conversation_not_found")
+ box=inboxes.find_turn(conversation_id,body.turn_id)
+ return {"accepted":bool(box is not None and box.ask_answer_now())}
 
 
 class CompactBody(BaseModel):

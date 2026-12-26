@@ -1043,3 +1043,57 @@ def test_the_read_counts_from_the_next_step_on(env, fake_consent):
                  step(calls=[act_call("c3", "remove_from_research_queue", {"symbol": "AMD"})]), step(text="好")])
     run(context=ctx())
     assert len(fake_consent.executed) == 1 and len(fake_consent.proposed) == 2     # the first pressed at once, the second left on a card
+
+
+def test_answer_now_during_reads_goes_to_the_closing_step_with_the_evidence_in_hand(env):
+    from app.kernel import inbox as inboxes
+    box = inboxes.Inbox("t1")
+
+    async def fake_invoke(name, args, context, *, emit=None, page_chars=None):
+        if args["symbol"] == "SLOW":
+            await asyncio.sleep(0.05)
+            box.ask_answer_now()
+            await asyncio.sleep(30)
+        return copy.deepcopy(OK_ROWS)
+
+    env.monkeypatch.setattr(tools, "invoke", fake_invoke)
+    fake = script(env, [step(calls=[call("c1", "query_financials", {"symbol": "AAPL"}), call("c2", "query_financials", {"symbol": "SLOW"})]),
+                        step(text="先按已有的资料答", calls=[call("c3", "query_financials", {"symbol": "MORE"})])])
+    result, events = run(context=make_context(inbox=box))
+    assert len(fake.calls) == 2                                       # the step after the reads is the closing one: no further lookup step
+    closing = fake.calls[1]["messages"]
+    assert closing[-1] == {"role": "system", "content": loop.ANSWER_NOW_NOTE}
+    results = {m["tool_call_id"]: json.loads(m["content"]) for m in closing if m.get("role") == "tool"}
+    assert results["c1"]["data"][0]["citation"] == "[1]"             # what finished is kept and numbered
+    assert results["c2"]["error_code"] == "answer_now_skipped"      # the protocol is whole: the other call has its outcome
+    assert result["answer"] == "先按已有的资料答" and result["audit"]["stop_reason"] == "answer_now" and result["audit"]["answer_now"] is True
+    assert [c["source_id"] for c in result["citations"]] == ["r1"]
+    assert not [i for i in env.invoked if i[1].get("symbol") == "MORE"]      # the tool call the closing step made anyway is not run
+
+
+def test_answer_now_while_the_model_is_thinking_skips_the_lookups_it_asks_for(env):
+    from app.kernel import inbox as inboxes
+    box = inboxes.Inbox("t1")
+
+    class Thinking(Script):
+        async def __call__(self, *args, **kwargs):
+            if not self.calls:
+                box.ask_answer_now()          # the owner presses while the first model call is out
+            return await super().__call__(*args, **kwargs)
+
+    fake = Thinking([step(calls=[call("c1", "query_financials", {"symbol": "AAPL"})]), step(text="现有资料不足，结论如下")])
+    env.monkeypatch.setattr(provider, "stream_decision", fake)
+    result, _ = run(context=make_context(inbox=box))
+    assert env.invoked == []                                          # the lookup was never started
+    closing = fake.calls[1]["messages"]
+    assert [json.loads(m["content"])["error_code"] for m in closing if m.get("role") == "tool"] == ["answer_now_skipped"]
+    assert closing[-1]["content"] == loop.ANSWER_NOW_NOTE
+    assert result["answer"] == "现有资料不足，结论如下" and result["audit"]["stop_reason"] == "answer_now"
+
+
+def test_a_turn_not_asked_keeps_the_ordinary_cap_wrap_up(env):
+    from app.kernel import inbox as inboxes
+    fake = script(env, [step(calls=[call(f"c{n}", "query_financials", {"symbol": "AAPL"})]) for n in range(loop.MAX_STEPS)] + [step(text="到上限了")])
+    result, _ = run(context=make_context(inbox=inboxes.Inbox("t1")))
+    assert fake.calls[-1]["messages"][-1]["content"] == loop.CAP_NOTE
+    assert result["audit"]["stop_reason"] == "step_cap" and "answer_now" not in result["audit"]

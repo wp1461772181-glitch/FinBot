@@ -133,3 +133,14 @@ async def set_pending_request(owner_hash: str, conversation_id: str, card: dict)
         graph = build_workflow(saver)
         config = {"configurable": {"thread_id": checkpoint_thread_id(owner_hash, conversation_id)}}
         await graph.aupdate_state(config, {"pending_request": card})
+
+
+async def pending_request_of(owner_hash: str, conversation_id: str) -> dict | None:
+    """The card the conversation's saved state is waiting on (``None`` when there is none)."""
+    from .checkpoints import open_postgres_checkpointer
+    from .settings import checkpoint_database_url
+    async with open_postgres_checkpointer(checkpoint_database_url()) as saver:
+        graph = build_workflow(saver)
+        config = {"configurable": {"thread_id": checkpoint_thread_id(owner_hash, conversation_id)}}
+        snapshot = await graph.aget_state(config)
+        return (getattr(snapshot, "values", None) or {}).get("pending_request")

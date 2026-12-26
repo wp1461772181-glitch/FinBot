@@ -9,6 +9,7 @@ import { ChatHeader } from "./ChatHeader";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
+import { HistorySearch } from "./HistorySearch";
 import { PanelProvider } from "./panel-context";
 import { useChat } from "./ChatSessionProvider";
 import { useKeyboardInset } from "./use-keyboard-inset";
@@ -72,5 +73,6 @@ function ChatPageBody({ bot, workspace, onTurnSettled, onBotChanged }: { bot?: B
       </div>
       <ContextPanel bot={bot} workspace={workspace} />
     </div>
+    <HistorySearch draftBox={draftBox} />
   </main>;
 }

@@ -22,6 +22,7 @@ import { NEW_BOT_EVENT } from "./new-bot/events";
 import { WorkspaceContext, type Workspace } from "./workspace";
 import { AppShell } from "./shell/AppShell";
 import { useRoutinesBadge } from "./shell/useRoutinesBadge";
+import { useSystemHealthWatch } from "./system-health/use-health-watch";
 
 // The new-bot dialog is only needed when 新建 is pressed (or the palette's command, or the 全部 bot page's button): its own chunk, fetched on demand.
 const NewBotDialog = lazy(() => import("./new-bot/NewBotDialog"));
@@ -200,6 +201,8 @@ export function WorkspaceLayout({ onModeChange }: { onModeChange: (mode: "guest"
   const newBotDialog = newBotOpen && <OptionalChunk><NewBotDialog onClose={() => setNewBotOpen(false)} onCreated={bot => { setNewBotOpen(false); void botList.reload().then(() => openBot(bot)); }} /></OptionalChunk>;
   // The to-do number is read again whenever the bot list reloads (every action on the 任务 page and every finished answer reloads it).
   const routinesCount = useRoutinesBadge(personal, botList.bots);
+  // The owner's passive health read: one warning per continuing fault, on any page; 查看 opens the data settings, where the details are.
+  useSystemHealthWatch(personal, useCallback(() => navigate(paths.settings("data")), [navigate]));
   // The old top bar showed the company switcher on the research pages, except the forecast group (its company comes from the record).
   const stockPicker = isResearchSection(activeSection) && navGroup(activeSection) !== "forecast";
   // P6.1: the bar itself is for the company page (every tab of it, the forecasts tab included: the company comes from the address there) and the old research pages

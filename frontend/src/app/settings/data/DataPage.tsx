@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useLocale } from "../../../i18n";
 import { useChat } from "../../chat/ChatSessionProvider";
+import { useWorkspace } from "../../workspace";
+import { SystemHealthCard } from "../../system-health/SystemHealthCard";
 import { SettingsCard } from "../SettingsCard";
 
 /**
@@ -13,6 +15,7 @@ import { SettingsCard } from "../SettingsCard";
 export function DataPage() {
   const { t } = useLocale();
   const c = useChat();
+  const { personal } = useWorkspace();
   const input = useRef<HTMLInputElement>(null);
   const view = c.archiveView;
   return <div data-testid="settings-data-body" className="flex flex-col gap-5">
@@ -42,6 +45,7 @@ export function DataPage() {
         </div>
       </div>}
     </SettingsCard>
+    {personal && <SystemHealthCard />}
     <SettingsCard id="data-where" title={t("数据去向")} testid="data-where">
       <p className="text-small text-ink-2">{t("消息和研究工具轨迹会保存到服务端；工具按权限读取资料并执行明确请求的系统任务。")}</p>
     </SettingsCard>

@@ -10,7 +10,7 @@ const icon = (kind: string | undefined) => kind === "xlsx" || kind === "csv" ? F
 const chip = "inline-flex max-w-[16rem] min-w-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-caption text-ink";
 
 /** The files of the message being written, above the input; each can be taken off before sending. */
-export function PendingChips({ files, onRemove }: { files: PendingFile[]; onRemove: (key: string) => void }) {
+export function PendingChips({ files, onRemove }: { files: readonly PendingFile[]; onRemove: (key: string) => void }) {
   const { t } = useLocale();
   if (!files.length) return null;
   return <ul data-testid="pending-files" aria-label={t("要发的文件")} className="m-0 flex list-none flex-wrap gap-1.5 px-3 pt-2.5">

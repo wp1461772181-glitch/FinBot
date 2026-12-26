@@ -20,6 +20,7 @@ from .. import model_usage
 from .. import x_search
 from ..agent_chat_identity import owner_credential_matches
 from ..agent_progress import mark_progress, progress_watchdog
+from .. import agent_resume
 from .. import agent_skills
 from .. import latest_known
 from ..agent_context import is_catalogue_message, is_memory_message
@@ -28,7 +29,7 @@ from ..agent_workflow import consent
 from ..agent_workflow.evidence import strip_invalid_markers
 from . import act, ask, decide, helper, images, lazy, notify, press, progress, prompt, skills, tiers
 from . import inbox as inboxes
-from .toolrun import mark_timeline, number_attached, run_step_tools
+from .toolrun import answer_now_signal, mark_timeline, number_attached, run_step_tools
 
 READ_TOOLS: tuple[str, ...] = ("query_financials", "query_stock_prices", "query_market_quote", "query_sec_filings",
     "search_knowledge", "web_research", "search_configured_news", "search_x", "calculate", "calculate_formula",
@@ -59,6 +60,7 @@ EMPTY_NOTE = "系统事实：上一步没有给出回答。请现在直接回答
 EMPTY_ANSWER = "这次没能生成回答，请再发一次。"
 NEAR_CAP_NOTE = "系统事实：这一轮快到上限了，还能再调用工具 {steps} 步、约 {seconds} 秒。先把最要紧的查完，然后用手头的资料回答；来不及查的部分在回答里明说。"
 CAP_NOTE = "系统事实：已达到本轮的查询上限。请用现有资料直接回答，不要再调用工具；资料不足的部分明说。"
+ANSWER_NOW_NOTE = "系统事实：用户要求现在就答。请用已经查到的资料直接给出最好的回答，不要再调用工具；没来得及查的部分明说。"
 
 
 BACKUP_LINE = "\n\n（这条由备用模型「{name}」回答。）"
@@ -152,7 +154,7 @@ def _tool_schemas(context) -> list[dict]:
     # open_page changes nothing: it opens a page of the web app for him, or hands back its link on a bridge (design 4.2); a scheduled run has no page.
     # make_file (11-29): only where the file reaches him: the web page, Telegram and WeChat (the bridges send it after the answer);
     # an unattended run has nobody to give it to.
-    on_page = getattr(context, "via", None) in (None, "web", "ruler", "telegram", "wechat") and not unattended
+    on_page = getattr(context, "via", None) in (None, "web", "ruler", "telegram", "wechat") and not unattended and not agent_resume.read_only()
     names = [n for n in READ_TOOLS if (n != "search_x" or (x_search.configured() and not unattended)) and (n != "make_file" or on_page)] \
         + (["open_page"] if owner and not unattended else [])
     scope = getattr(context, "tool_scope", None)
@@ -164,7 +166,10 @@ def _tool_schemas(context) -> list[dict]:
                *([notify.schema()] if owner and unattended else []), *([] if unattended else [ask.ASK_SCHEMA]),
                *([skills.USE_SKILL_SCHEMA] if owner and getattr(context, "skill_block", None) else []),
                progress.PLAN_SCHEMA, tiers.ESCALATE_SCHEMA, *([inboxes.HANDLE_SCHEMA] if getattr(context, "inbox", None) is not None else [])]
-    if helper.offered(s["function"]["name"] for s in offered):      # behind the switch, after everything else: the list is unchanged with it off
+    if agent_resume.read_only():      # a recovery of a failed turn (B3) is read-only: no act, make_file, use_skill, notify or delegate is offered
+        allowed = agent_resume.allowed_tools()
+        offered = [s for s in offered if s["function"]["name"] in allowed]
+    elif helper.offered(s["function"]["name"] for s in offered):      # behind the switch, after everything else: the list is unchanged with it off
         offered.append(helper.DELEGATE_SCHEMA)
     return [progress.with_say(s) for s in offered]
 
@@ -564,6 +569,11 @@ def _elapsed(run: _Run) -> float:
     return time.monotonic() - run.started
 
 
+def _answer_now_asked(run: _Run) -> bool:
+    signal = answer_now_signal(run)
+    return signal is not None and signal.is_set()
+
+
 def _budget(run: _Run) -> tuple[int, int]:
     """The model steps and the seconds this turn may spend at its present tier (``tiers``: the numbers the model is told)."""
     if run.tier == tiers.DEEP:
@@ -578,6 +588,8 @@ async def _loop(run: _Run) -> dict:
     steps = 0
     while steps < _budget(run)[0]:      # read again every step: ``escalate`` changes the tier, and with it the budget
         max_steps, seconds = _budget(run)
+        if _answer_now_asked(run):
+            break           # the owner wants the answer from what is in hand: the closing step below writes it
         left = seconds - _elapsed(run)
         if left < 0:
             stop = "time_cap"
@@ -602,7 +614,11 @@ async def _loop(run: _Run) -> dict:
             return await _stopped(run)
         if run.wake is not None and run.wake.decision is not None:     # the first valid ``decide`` ends a wake turn: no more model calls
             return _decided(run)
-    run.messages.append({"role": "system", "content": CAP_NOTE})
+    asked = _answer_now_asked(run)
+    if asked:
+        stop = "answer_now"
+        run.audit["answer_now"] = True
+    run.messages.append({"role": "system", "content": ANSWER_NOW_NOTE if asked else CAP_NOTE})
     run.pausable = False
     final = await _model_step(run, run.schemas)
     return await _finish(run, final, stop, may_ask_again=False)

@@ -82,7 +82,7 @@ def create_agent_chat_access_middleware(public_mode: bool, access_key: str, owne
         # Stopping a turn is the caller's own business the same way: the handler checks the credential against the
         # conversation's owner (a guest's own included), so a guest's stop button reaches it.
         public_chat_cancel = (request.method == "POST" and bool(
-            re.fullmatch(r"/agent-chat/conversations/[0-9a-fA-F-]{36}/cancel", request.url.path)))
+            re.fullmatch(r"/agent-chat/conversations/[0-9a-fA-F-]{36}/(cancel|answer-now)", request.url.path)))
         if request.method == "GET" and request.url.path.startswith("/agent-chat/conversations/") and request.url.path.endswith(("/messages", "/context")):
             chat_session = request.headers.get("X-Chat-Session", "")
             if not 32 <= len(chat_session) <= 256:

@@ -1,5 +1,9 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from "react";
-import { Check, Copy, LoaderCircle, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, LoaderCircle, Pencil, ThumbsDown, ThumbsUp } from "lucide-react";
+import { confirm } from "@/components/state/confirm";
+import { notify } from "@/components/state/notify";
+import { editQuestion } from "../../attachment-drafts.mjs";
+import { attachmentDrafts, fileLine } from "./attachment-drafts";
 import { Skeleton } from "@/components/state/Skeleton";
 import { ErrorBar } from "@/components/state/ErrorBar";
 import { OptionalChunk } from "../../OptionalChunk";
@@ -21,9 +25,11 @@ import { AnswerBody } from "./AnswerBody";
 import { DoneLine } from "./DoneLine";
 import { TaskPostHead } from "./TaskPostHead";
 import { TurnSteps } from "./TurnSteps";
+import { ToolProgress } from "./ToolProgress";
 import { TurnProgress } from "./TurnProgress";
 import { progressModel } from "../../turn-progress.mjs";
 import { useChat } from "./ChatSessionProvider";
+import { RecoveryBar } from "./RecoveryBar";
 import { usePanel } from "./panel-context";
 import type { CopyState } from "./use-copy";
 import type { LiveMessage } from "./live-message";
@@ -63,14 +69,28 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
   }
   if (m.role === "user") {
     const copiedHere = copy.copied === i;
+    const canEdit = c.verified && !c.archiveView && !c.restoring && !m.queue_ahead;
+    // Edit: the question and its files go into the box as a draft for a NEW message; this one and its answer stay as they are.
+    async function edit() {
+      const result = await editQuestion({ drafts: attachmentDrafts, line: fileLine(bot), message: m, draft: c.draft, setDraft: c.setDraft,
+        ask: () => confirm({ title: t("替换输入框里的内容？"), description: t("输入框里有还没发的文字，换成这条问题后它会被替换。"), confirmLabel: t("替换"), cancelLabel: t("保留") }) });
+      if (!result.done) return;
+      if (result.skipped) notify.info(t("一条消息最多带 5 个文件，有些文件没有带上。"), { id: "composer:file" });
+      const box = draftBox.current;
+      if (box) { box.focus(); box.setSelectionRange(m.content.length, m.content.length); }
+    }
     return <article {...common} onClick={() => setTapped(x => !x)} className="group/msg flex min-w-0 flex-col items-end gap-1 rounded-md" data-tapped={tapped || undefined}>
       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-lg bg-brand-soft px-4 py-2.5 text-chat text-ink max-md:max-w-[92%]" data-testid="user-bubble">{m.content}</div>
       <SentChips items={m.attachments} />
       {mark && <p data-testid="delivery-note" data-kind={mark.kind} role="status" className="text-caption text-muted-foreground">{mark.kind === "queued" ? queuedText(mark.ahead ?? 0, locale) : t(DELIVERY_TEXT[mark.kind])}</p>}
+      <div className="flex items-center">
       <button type="button" data-testid="copy-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
         aria-label={copiedHere ? t("已复制") : copy.failed === i ? t("复制失败") : t("复制问题")} title={t("复制问题")} onClick={(event) => { event.stopPropagation(); void copy.copyText(m.content, i); }}>
         {copiedHere ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
       </button>
+      {canEdit && <button type="button" data-testid="edit-question" className={`${footButton} opacity-0 transition-opacity duration-1 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[tapped]/msg:opacity-100 focus-visible:opacity-100`}
+        aria-label={t("编辑问题")} title={t("编辑后作为新消息发送")} onClick={(event) => { event.stopPropagation(); void edit(); }}><Pencil aria-hidden="true" /></button>}
+    </div>
     </article>;
   }
 
@@ -96,6 +116,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
     {!m.queued_ahead && <div onClick={(event) => event.stopPropagation()}>{kernelProgress
       ? <TurnProgress m={m} model={kernelProgress} running={running} status={running ? c.status : ""} />
       : <TurnSteps m={m} i={i} running={running} status={running ? c.status : ""} />}</div>}
+    {running && !m.queued_ahead && <ToolProgress m={m as LiveMessage} />}
     {/* 3. text (4. public marks ride inside it as links) */}
     {m.content && <div data-answer-text="" data-paused={m.paused || undefined} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
     <SentChips items={m.files} made />
@@ -239,6 +260,7 @@ export function BackgroundTurn({ bot }: { bot?: Bot | null }) {
   const bg = c.background;
   if (!bg) return null;
   const text = bg.reason === "dropped" ? t("连接断开了：这一轮仍在服务器上继续，完成后会自动出现在这里。")
+    : bg.reason === "manual" ? t("已转到后台：这一轮仍在服务器上继续，可以先去做别的，完成后会通知你。")
     : bg.reason === "stop_unreachable" ? t("没能通知服务器停止：这一轮可能仍在后台继续，完成后会出现在对话里。")
     : bg.reason === "busy" ? t("上一条消息还在回答中（可能在别的页面、Telegram 或后台），等它答完再发。")
     : t("上次离开时这一轮还没答完，它应该仍在服务器上继续，完成后会自动出现在这里。");
@@ -263,6 +285,6 @@ function FailedNote({ m, last }: { m: LiveMessage; last: boolean }) {
   const canRetry = last && !c.archiveView && c.state !== "sending" && c.verified;
   return <div data-testid="turn-error" data-code={m.failure?.code || undefined} onClick={(event) => event.stopPropagation()}>
     <ErrorBar message={m.failure?.message ?? t("本轮失败；已保留已生成内容。")} settings={failureNeedsSettings(m.failure?.code)}
-      retrying={retrying} onRetry={canRetry ? () => { setRetrying(true); void c.retry().finally(() => setRetrying(false)); } : undefined} />
+      retrying={retrying} onRetry={canRetry ? () => { setRetrying(true); void c.retry().finally(() => setRetrying(false)); } : undefined}><RecoveryBar m={m} last={last} /></ErrorBar>
   </div>;
 }

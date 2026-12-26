@@ -1,0 +1,11 @@
+export type RecoveryFile = { id: string };
+export type RecoveryPlan<F extends RecoveryFile = RecoveryFile> = { turnId: string; content: string; files: F[] };
+export type FailureKind = "quota" | "parameter" | "network" | "model";
+export function failedTurnId(messages: { role: string; status?: string; turn_id?: string }[] | undefined): string | null;
+export function recoveryPlan<M extends { role: string; content: string; status?: string; turn_id?: string; attachments?: { id: string }[] }>(messages: M[] | undefined, turnId: string | null | undefined): RecoveryPlan<NonNullable<M["attachments"]>[number]> | null;
+export function resumeFields(resume: { turn_id: string; model: string } | null | undefined): { resume_turn_id?: string; resume_model?: string };
+export function recoveryModels(catalog: { models?: { name: string; display_name?: string; key_status?: string }[] } | null | undefined): { name: string; label: string }[];
+export function failureKind(code: unknown, network?: boolean): FailureKind | null;
+export function recoveryHint(code: unknown, network?: boolean): { text: string; detail: string | null };
+export const NO_TURN_TEXT: string;
+export function canEditQuestion(draft: unknown): boolean;
