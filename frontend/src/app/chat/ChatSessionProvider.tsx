@@ -12,6 +12,9 @@ import { createLineStore, lineKey, loadDraft, saveDraft } from "../../chat-lines
 import { createSyncCursor, evaluateTail, pollDelay, syncLineOnce } from "../../chat-sync.mjs";
 import { addUser, createStreamSet, moveMerged, patchByKey, removeByKey, upsertAnswer, withdrawAnswer, type StreamHandle } from "../../chat-interject.mjs";
 import { arrivalSplit, backgroundExpired, dropDetached, loadDetached, markDetachedGone, resumePlan, restoredBeforeSend, saveDetached, streamBreak, type Background } from "../../chat-detached.mjs";
+import { backgroundPlan, dropDetachedIfSame, turnControlTarget, type TurnTarget } from "../../chat-turn-actions.mjs";
+import { recordToolProgress, recordToolStart, type ToolProgressMap } from "../../tool-progress.mjs";
+import { useBackgroundWatch } from "./background-watch";
 import { parseCompactCommand, type CompactionNotice } from "../../context-usage.mjs";
 import { restoreConversationAfterPersistence, restoreConversationSafely } from "../../chat-session.mjs";
 import { normalizeClarification, selectedClarification, selectedOptions, manualClarification } from "../../chat-clarification.mjs";
@@ -20,6 +23,7 @@ import { addToWatchlist, queueAddTicker, watchlistSnapshot } from "../../watchli
 import { createArchive, createSerializedWriter, isPickerCancelled, mergeConversation, serializeArchive, validateArchive, writeAtomically, type ArchiveConversation, type ChatArchive } from "../../chat-archive.mjs";
 import { errorReason } from "@/components/state/error-message";
 import { newTurnIds, retryPlan } from "../../chat-states.mjs";
+import { recoveryPlan } from "../../chat-recovery.mjs";
 import { KERNEL_TOOLS } from "../../turn-progress.mjs";
 import type { LiveMessage, SentRequest } from "./live-message";
 import type { Attachment } from "../../api/attachments";
@@ -27,7 +31,9 @@ import type { Attachment } from "../../api/attachments";
 type State = "idle" | "testing" | "ready" | "sending" | "restoring" | "error";
 
 type FileHandle = { name: string; getFile: () => Promise<File>; createWritable: () => Promise<{ write: (value: string) => Promise<void>; close: () => Promise<void> }> };
-type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent, files?: Attachment[], onAccepted?: () => void) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string };
+type ChatSession = { conversationId:string|null; verified: boolean; state: State; status: string; restoring:boolean; messages: AgentChatMessage[]; historyHasMore:boolean; loadingEarlier:boolean; loadEarlier:()=>Promise<void>; draft: string; setDraft: (v: string) => void; send: (e: FormEvent, files?: Attachment[], onAccepted?: () => void) => Promise<void>; choose:(value:string,requestId:string)=>Promise<void>; chooseOptions:(values:string[],requestId:string)=>Promise<void>; replyToCard:(value:string,requestId:string)=>Promise<void>; cancel: () => void; clear: () => void; openConversation:(id:string,created?:string)=>Promise<void>; archive: ChatArchive | null; archiveView: ArchiveConversation | null; fileName: string; archiveStatus: string; connectFile: () => Promise<void>; disconnectFile: () => void; exportArchive: () => void; importArchive: (file: File) => Promise<void>; selectArchive: (id:string) => void; returnLive: () => void; bot: Bot | null; selectBot: (bot: Bot | null) => Promise<void>; lineStatus: { running: string[]; unseen: string[]; waiting: string[] }; freshExternal: boolean; ackExternal: () => void; externalTurns: string[]; retry: () => Promise<void>; recover: (turnId: string, model: string) => Promise<void>; notices: CompactionNotice[]; compactNow: (focus:string)=>Promise<void>; background: Background | null; cancelBackground: () => Promise<void>; awayTurns: string[]; sendNote: string; turnControl: TurnControl };
+/** What the buttons beside a running answer act on (null: no turn they can act on yet), and 转到后台: stop watching, the server goes on. */
+type TurnControl = { target: TurnTarget | null; goBackground: () => void };
 const Context = createContext<ChatSession | null>(null);
 
 export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
@@ -165,13 +171,19 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (!plan || archiveView) return;
     await sendContent(plan.content, plan.pendingRequestId, plan.label, plan.base, lastRequests.current.get(lineRef.current)?.files);
   }
+  // 换模型继续: the failed turn stays in the thread and the draft stays in the box; the turn's own question and files go out once more, naming the turn and the model.
+  async function recover(turnId: string, model: string) {
+    const plan = recoveryPlan(latestMessages.current, turnId);
+    if (!plan || !model || archiveView) return;
+    await sendContent(plan.content, undefined, undefined, latestMessages.current, plan.files, undefined, { turn_id: plan.turnId, model });
+  }
   async function replyToCard(value:string,requestId:string) {
     const card=messages.at(-1)?.clarification;
     if (!card || card.request_id!==requestId || archiveView) return;
     const reply=manualClarification(card,value);
     await sendContent(reply.message,reply.pendingRequestId);
   }
-  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[],onAccepted?:()=>void) {
+  async function sendContent(content:string,pendingRequestId?:string,label?:string,base?:AgentChatMessage[],files?:Attachment[],onAccepted?:()=>void,resume?:{turn_id:string;model:string}) {
     const line = lineRef.current, current = lines.current.get(line);
     // 3c: a plain message sent while a turn of this line is answering is an interjection: it goes out at once as a request of its own, and the server
     // says what became of it (taken into the running answer, its own answer, or it stopped the answer).  A card's answer or a retry is not one.
@@ -184,8 +196,8 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const lc = lines.current.get(line).lifecycle, n = ++keySeq.current, userKey = `u${n}`, answerKey = `a${n}`;
     const next = addUser(history, { key: userKey, content: label||content, interject, answerKey: interject ? undefined : answerKey, attachments: files });
     onAccepted?.();      // the message is going out: the composer lets go of its files (a refusal above keeps them)
-    if (!interject) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
-    saveDraft(line, ""); const before = latestMessages.current; apply(line, { messages: next, draft: "", state: "sending", ...(interject ? {} : { status: "" }) });
+    if (!interject && !resume) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
+    const keptDraft = resume ? lines.current.get(line).draft : ""; saveDraft(line, keptDraft); const before = latestMessages.current; apply(line, { messages: next, draft: keptDraft, state: "sending", ...(interject ? {} : { status: "" }) });
     const turnBot = botRef.current, tested = turnBot ? { bot_id: turnBot.id } : { catalog_model: "" }, controller = new AbortController(), id = interject ? 0 : lc.begin(controller);
     // This request, as the line's stop button and the sync see it.  An interjection writes no answer until the server says `separate` (or `queued`).
     const handle: StreamHandle = { key: answerKey, userKey, main: !interject, answer: !interject, dead: false, controller, conversationId: lines.current.get(line).conversationId, detachable: false };
@@ -196,7 +208,8 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const restoreDraft = () => { if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
     let madeFiles: Attachment[] = [];
     let detachable = false, sawTerminal = false, answering = !interject, gotReceipt = false; let localQueue = ""; let accumulated = ""; let turnId: string|undefined; let citations: NonNullable<AgentChatMessage["citations"]> = []; let citationProtocol: string|undefined; let citationNodes: NonNullable<AgentChatMessage["citation_nodes"]> = []; let clarification:AgentChatMessage["clarification"]; let cardAt:number|undefined; let terminalStatus="complete"; let reusedSources=false; let unverified: ReturnType<typeof normalizeUnverified> = []; const tools: NonNullable<AgentChatMessage["tool_trace"]> = []; let trace: FlowNode[] = []; let thinkingMs: number|undefined; const narration: string[] = []; let checklist: NonNullable<AgentChatMessage["checklist"]>|undefined; let tier: string|undefined; let paused = false, queuedAhead: number|undefined, stoppedByMessage = false; const startedAt = Date.now(); const liveFields = (): Partial<LiveMessage> => (cardAt ? { card_at: cardAt } : {}); const kernelFields = (): Partial<AgentChatMessage> => ({ ...(narration.length ? { narration: [...narration] } : {}), ...(checklist ? { checklist } : {}), ...(tier ? { tier } : {}) });
-    const answer = (open: boolean): AgentChatMessage => ({ role: "assistant", content: accumulated + localQueue, ...(madeFiles.length ? { files: madeFiles } : {}), turn_id:turnId, tool_trace: [...tools], citations, citation_protocol: citationProtocol, citation_nodes: citationNodes, unverified_lines: unverified, clarification, trace, thinking_ms: thinkingMs, started_at: startedAt, ...kernelFields(), status:terminalStatus, reused_sources:reusedSources, ...liveFields(), client_key: answerKey, user_key: userKey, live: open, ...(paused ? { paused: true } : {}), ...(queuedAhead ? { queued_ahead: queuedAhead } : {}), ...(stoppedByMessage ? { stopped_by_message: true } : {}) });
+    let toolProgress: ToolProgressMap = {}; const progressFields = (): Partial<LiveMessage> => (Object.keys(toolProgress).length ? { tool_progress: toolProgress } : {});
+    const answer = (open: boolean): AgentChatMessage => ({ role: "assistant", content: accumulated + localQueue, ...(madeFiles.length ? { files: madeFiles } : {}), turn_id:turnId, tool_trace: [...tools], citations, citation_protocol: citationProtocol, citation_nodes: citationNodes, unverified_lines: unverified, clarification, trace, thinking_ms: thinkingMs, started_at: startedAt, ...kernelFields(), status:terminalStatus, reused_sources:reusedSources, ...liveFields(), ...progressFields(), client_key: answerKey, user_key: userKey, live: open, ...(paused ? { paused: true } : {}), ...(queuedAhead ? { queued_ahead: queuedAhead } : {}), ...(stoppedByMessage ? { stopped_by_message: true } : {}) });
     try {
       await agentChatStream(tested, content, turnBot ? null : conversationId, controller.signal, (event: AgentChatEvent) => {
         if (!alive()) return false;
@@ -229,6 +242,8 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "checklist" && Array.isArray(event.data.items)) checklist = event.data.items as NonNullable<AgentChatMessage["checklist"]>;
         if (event.event === "tier" && typeof event.data.tier === "string") tier = event.data.tier;
         if (event.event === "tool_start" && !KERNEL_TOOLS.includes(String(event.data.name))) { tools.push({ call_id: String(event.data.call_id), name: String(event.data.name), arguments: event.data.arguments, status: "running" }); apply(line,{status:t("正在查询研究数据…")}); }
+        if (event.event === "tool_start" && !KERNEL_TOOLS.includes(String(event.data.name))) toolProgress = recordToolStart(toolProgress, event.data.call_id, Date.now());
+        if (event.event === "tool_progress") toolProgress = recordToolProgress(toolProgress, event.data);
         if (event.event === "tool_result") { const item = tools.find(x => x.call_id === event.data.call_id); if (item) { item.result = event.data.result; const result = event.data.result as { ok?: boolean; data?: unknown };
           item.status = !result?.ok ? "failed" : Array.isArray(result.data) && result.data.length === 0 ? "not_found" : "complete"; } }
         if (event.event === "citations" && Array.isArray(event.data.items)) citations = event.data.items as NonNullable<AgentChatMessage["citations"]>;
@@ -236,13 +251,13 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "clarification") { clarification=normalizeClarification(event.data)??undefined; cardAt=clarification?Date.now():undefined; }
         if (event.event === "trace") trace = upsertNode(trace, event.data);
         if (event.event === "done") {citationProtocol=event.data.citation_protocol==="v2"?"v2":undefined;citationNodes=Array.isArray(event.data.citation_nodes)?event.data.citation_nodes as NonNullable<AgentChatMessage["citation_nodes"]>:citationNodes;terminalStatus=String(event.data.status??"complete");if(terminalStatus==="stopped"){terminalStatus="cancelled";stoppedByMessage=true;}paused=false;reusedSources=(event.data.audit as {reused_sources?:boolean}|undefined)?.reused_sources===true;const thinking=Number(event.data.thinking_ms);if(Number.isFinite(thinking))thinkingMs=thinking;}
-        if (event.event === "done" || event.event === "error") { sawTerminal = true; const cid = handle.conversationId; if (cid && handle.main) dropDetached(localStore(), cid); }
+        if (event.event === "done" || event.event === "error") { sawTerminal = true; const cid = handle.conversationId; if (cid && handle.main) { if (handle.turnId) dropDetachedIfSame(localStore(), cid, handle.turnId, getChatMode()); else dropDetached(localStore(), cid); } }
         if (event.event === "delta" && typeof event.data.text === "string") { accumulated += event.data.text; paused = false; }
         if (event.event === "answer_reset") { accumulated = ""; paused = false; }
         if (event.event === "error") throw new Error(String(event.data.code ?? "chat_failed"));
         if (answering) edit(m => upsertAnswer(m, userKey, answer(true)));
         return true;
-      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id));
+      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id),resume);
       if (!alive()) return;
       const idle = leave();
       edit(m => answering ? upsertAnswer(m, userKey, answer(false)) : m);
@@ -358,7 +373,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
       if (split.clearBackground) apply(line, { background: null, status: "" });
       if (split.ownArrived) dropDetached(localStore(), target);
       if (split.away.length) setAwayByConv(m => ({ ...m, [target]: [...(m[target] ?? []), ...split.away] }));
-      setExternalTurns(known => [...known, ...split.external]); setFreshExternal(true);
+      if (lineRef.current === line) { setExternalTurns(known => [...known, ...split.external]); setFreshExternal(true); }
     } else expireBackground(line, target);
     return plan.kind;
   }
@@ -414,8 +429,25 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (plan.kind === "arrived" && plan.away) { const turnId = plan.turnId; setAwayByConv(m => ({ ...m, [cid]: [...(m[cid] ?? []), turnId] })); }
     if (plan.kind === "expired") apply(line, { status: t("后台那一轮一直没有结果出现，可能已被中断；需要的话可以再发一次。") });
   }
+  // 转到后台: the page lets go of the stream (nothing is cancelled: the server keeps the turn).  The line is marked as waiting for it, so it can be left;
+  // the poll (this line open) or the watcher below (another line open) brings the answer in.
+  function goBackground() {
+    const line = lineRef.current, current = lines.current.get(line), handle = current.state === "sending" ? streams.current.stopTarget(line) : null;
+    const target = turnControlTarget({ state: current.state, archive: Boolean(archiveView), handle, fallbackConversationId: current.conversationId });
+    const plan = backgroundPlan({ target, messages: current.messages, userKey: handle?.userKey ?? "", marker: target ? loadDetached(localStore(), target.conversationId) : null, now: Date.now(), mode: getChatMode() });
+    if (!handle || !plan) return;
+    if (plan.record) saveDetached(localStore(), plan.conversationId, plan.record);
+    handle.dead = true; handle.controller.abort(); if (handle.main) lifecycle.current.invalidate();
+    streams.current.remove(line, handle);
+    const idle = streams.current.count(line) === 0;
+    apply(line, { messages: withdrawAnswer(current.messages, handle.userKey, handle.key), background: plan.background, ...(idle ? { restoring: false, state: verified ? "ready" : "idle", status: "" } : {}) });
+  }
+  const turnHandle = state === "sending" ? streams.current.stopTarget(lineRef.current) : null;
+  const turnControl: TurnControl = { target: turnControlTarget({ state, archive: Boolean(archiveView), handle: turnHandle, fallbackConversationId: conversationId }), goBackground };
+  // A background turn of a line that is not open: its result is read here, and the line is marked unseen when it lands (the layout's 「回答好了」 toast follows that mark).
+  useBackgroundWatch({ entries: lines.current.all(), activeLine: lineRef.current, sync: syncLine, onSettled: line => { if (line === lineRef.current) return; lines.current.get(line).unseen = true; bump(n => n + 1); } });
   const visibleMessages=archiveView?archiveView.messages as AgentChatMessage[]:messages;
-  return <Context.Provider value={{ conversationId,verified:verified||Boolean(bot), state, status, restoring,messages:visibleMessages, historyHasMore, loadingEarlier, loadEarlier, draft, setDraft, send, choose, chooseOptions, replyToCard, cancel, clear,openConversation,lineStatus:{running:lines.current.running(),unseen:lines.current.unseen(),waiting:lines.current.waiting()},archive,archiveView,fileName,archiveStatus,connectFile,disconnectFile,exportArchive,importArchive,selectArchive,returnLive,bot,selectBot , freshExternal, ackExternal: () => setFreshExternal(false), externalTurns, retry, notices, compactNow, background, cancelBackground, awayTurns, sendNote }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ conversationId,verified:verified||Boolean(bot), state, status, restoring,messages:visibleMessages, historyHasMore, loadingEarlier, loadEarlier, draft, setDraft, send, choose, chooseOptions, replyToCard, cancel, clear,openConversation,lineStatus:{running:lines.current.running(),unseen:lines.current.unseen(),waiting:lines.current.waiting()},archive,archiveView,fileName,archiveStatus,connectFile,disconnectFile,exportArchive,importArchive,selectArchive,returnLive,bot,selectBot , freshExternal, ackExternal: () => setFreshExternal(false), externalTurns, retry, recover, notices, compactNow, background, cancelBackground, awayTurns, sendNote, turnControl }}>{children}</Context.Provider>;
 }
 function readLocalConversationId(){try{const key=`market-evidence-agent:local-chat-id:${getChatMode()}:v1`,existing=window.localStorage.getItem(key);if(existing&&/^[\w-]{1,80}$/.test(existing))return existing;const id=newId();window.localStorage.setItem(key,id);return id;}catch{return newId();}}
 function archiveMessages(messages:AgentChatMessage[]){return messages.filter(m=>m.role==="user"||m.role==="assistant").map(m=>({role:m.role as "user"|"assistant",content:m.content,...(m.status?{status:m.status as "failed"|"cancelled"}:{}),...(m.role==="assistant"&&m.citations?{citations:m.citations}:{}),...(m.role==="assistant"&&m.unverified_lines?.length?{unverified_lines:m.unverified_lines}:{}),...(m.role==="assistant"&&m.tool_trace?{tool_trace:m.tool_trace.map(x=>({call_id:x.call_id,name:x.name,arguments:x.arguments,result:x.result,status:x.status as "running"|"complete"|"not_found"|"failed"|"cancelled"}))}:{})}));}

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { ArrowUp, ChevronUp, Hand, Paperclip, Square } from "lucide-react";
-import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_MESSAGE, uploadAttachment, withdrawAttachment } from "../../api/attachments";
-import { PendingChips, type PendingFile } from "./AttachmentChips";
+import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_MESSAGE } from "../../api/attachments";
+import { PendingChips } from "./AttachmentChips";
+import { attachmentDrafts, fileLine, useLineFiles } from "./attachment-drafts";
 import { notify } from "@/components/state/notify";
 import { useDelayedFlag } from "@/components/state/Skeleton";
 import { GuestComposerNotice } from "@/components/GuestComposerNotice";
@@ -18,6 +19,7 @@ import { useLocale, colon } from "../../i18n";
 import { ContextMeter } from "./ContextMeter";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { useChat } from "./ChatSessionProvider";
+import { TurnControls } from "./TurnControls";
 import { focusWaitingCard } from "./approval-focus";
 import { inputBlocked, landHandoff, takeFocus } from "./handoff-intent";
 import { HANDOFF } from "../../handoff.mjs";
@@ -61,15 +63,12 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
   useEffect(() => { setPickIndex(0); setPickClosed(false); }, [c.draft]);
   const current = Math.min(pickIndex, Math.max(0, slashItems.length - 1));
   function pickSkill(skill: Skill) { c.setDraft(`/${skill.name} `); draftBox.current?.focus(); }
-  // The files of the message being written (plan 2026-11-29, step 1): each is uploaded at once and sent with the message by its id.
-  const [files, setFiles] = useState<PendingFile[]>([]);
+  // The files of the message being written, kept per bot line in a store that outlives this composer (attachment-drafts.ts): each is uploaded at once
+  // and sent with the message by its id.  Another bot's line shows its own files; an upload that ends after the switch lands in its own line.
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const fileKey = useRef(0);
-  const dropped = useRef(new Set<string>());      // removed while still uploading: withdrawn when the upload ends
-  // Files belong to the message being written on this line: another bot's line starts without them (those uploaded are taken back).
-  const lineId = bot?.id ?? null;
-  useEffect(() => () => { setFiles(current => { current.forEach(f => { if (f.item) void withdrawAttachment(f.item.id); else dropped.current.add(f.key); }); return []; }); }, [lineId]);
+  const line = fileLine(bot);
+  const files = useLineFiles(line);
   const readyFiles = files.filter(f => f.state === "ready" && f.item).map(f => f.item!);
   const uploading = files.some(f => f.state === "uploading");
   function addFiles(list: FileList | File[] | null) {
@@ -77,28 +76,13 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     if (!chosen.length) return;
     const room = ATTACHMENTS_PER_MESSAGE - files.filter(f => f.state !== "failed").length;
     chosen.forEach((file, index) => {
-      const key = `f${++fileKey.current}`;
       const tooMany = index >= room, tooBig = file.size > ATTACHMENT_MAX_BYTES;
       const refused = tooMany ? t("一条消息最多带 5 个文件。") : tooBig ? t("文件太大了：单个最多 10 MB。") : "";
-      setFiles(current => [...current, { key, name: file.name, size: file.size, state: refused ? "failed" : "uploading", ...(refused ? { error: refused } : {}) }]);
-      if (refused) { notify.error(refused, { id: "composer:file" }); return; }
-      uploadAttachment(file).then(item => {
-          if (dropped.current.delete(key)) { void withdrawAttachment(item.id); return; }
-          setFiles(current => current.map(f => f.key === key ? { ...f, state: "ready", item } : f));
-        })
-        .catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : t("上传失败，请重试。");
-          setFiles(current => current.map(f => f.key === key ? { ...f, state: "failed", error: message } : f));
-          notify.error(`${file.name}${colon()}${message}`, { id: "composer:file" });
-        });
+      if (refused) notify.error(refused, { id: "composer:file" });
+      attachmentDrafts.add(line, file, { refused, fallback: t("上传失败，请重试。"), onFail: message => notify.error(`${file.name}${colon()}${message}`, { id: "composer:file" }) });
     });
   }
-  function removeFile(key: string) {
-    const file = files.find(f => f.key === key);
-    if (file?.item) void withdrawAttachment(file.item.id);
-    else if (file?.state === "uploading") dropped.current.add(key);
-    setFiles(current => current.filter(f => f.key !== key));
-  }
+  function removeFile(key: string) { attachmentDrafts.remove(line, key); }
   function onDrop(event: DragEvent<HTMLFormElement>) {
     if (!event.dataTransfer?.files?.length) return;
     event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files);
@@ -146,11 +130,12 @@ export function Composer({ bot, draftBox, onBotChanged }: { bot?: Bot | null; dr
     {c.sendNote && <p data-testid="send-note" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.sendNote}</p>}
     {c.status && c.state !== "sending" && c.state !== "error" && <p data-testid="chat-status" role="status" className="mb-2 px-1 text-small text-muted-foreground">{c.status}</p>}
     <form ref={form} data-testid="composer" data-dragging={dragging || undefined}
-      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } void c.send(event, readyFiles, () => setFiles([])); }}
+      onSubmit={event => { if (c.restoring || uploading) { event.preventDefault(); return; } const sent = files.map(f => f.key); void c.send(event, readyFiles, () => attachmentDrafts.release(line, sent)); }}
       onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)} onDrop={onDrop}
       className="data-[dragging]:border-action data-[dragging]:bg-accent/40 relative rounded-lg border border-line-strong bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ink-2">
       <label htmlFor="agent-draft" className="sr-only">{t("输入消息")}</label>
       <PendingChips files={files} onRemove={removeFile} />
+      <TurnControls />
       {slashItems.length > 0 && <ul id="skill-picker" data-testid="slash-menu" role="listbox" aria-label={t("技能")} className="absolute inset-x-0 bottom-full z-overlay mb-2 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-pop">
         {slashItems.map((skill, i) => <li key={skill.id} id={`skill-option-${i}`} role="option" aria-selected={i === current} onMouseDown={e => { e.preventDefault(); pickSkill(skill); }}
           className="flex cursor-pointer items-baseline gap-3 rounded-sm px-3 py-2 text-body aria-selected:bg-accent"><strong className="shrink-0 font-mono text-small font-medium text-ink">/{skill.name}</strong><small className="min-w-0 truncate text-small text-muted-foreground">{skill.description}</small></li>)}

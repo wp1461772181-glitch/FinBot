@@ -126,6 +126,8 @@ from .agent_bots_api import router as agent_bots_router
 app.include_router(agent_bots_router)
 from .portfolio_api import router as portfolio_router
 app.include_router(portfolio_router)
+from .system_health import router as system_health_router
+app.include_router(system_health_router)
 from .watch_rules_api import presets_router as watch_presets_router, router as watch_rules_router
 app.include_router(watch_rules_router)
 app.include_router(watch_presets_router)
@@ -137,6 +139,8 @@ from .follow_up_api import router as follow_up_router
 app.include_router(follow_up_router)
 from .attachment_api import router as attachment_router
 app.include_router(attachment_router)
+from .chat_history_search import router as chat_history_search_router
+app.include_router(chat_history_search_router)
 from .agent_skills_api import router as agent_skills_router
 app.include_router(agent_skills_router)
 from .sentinel_api import router as sentinel_router

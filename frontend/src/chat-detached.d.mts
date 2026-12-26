@@ -2,7 +2,7 @@ export const STREAM_IDLE_MS: number;
 export const BACKGROUND_WAIT_MS: number;
 
 /** The background turn this page is showing: why, and the turn it stands for (null when unknown). */
-export type Background = { conversationId: string | null; turnId: string | null; reason: "dropped" | "stop_unreachable" | "busy" | "restored"; at: number };
+export type Background = { conversationId: string | null; turnId: string | null; reason: "dropped" | "stop_unreachable" | "busy" | "restored" | "manual"; at: number };
 /** The local note for a turn running on the server; `gone` means the server has said it is no longer running. */
 export type DetachedRecord = { turnId: string; question: string; at: number; gone?: boolean };
 export type StorageLike = { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };

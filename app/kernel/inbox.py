@@ -77,6 +77,14 @@ class Inbox:
         self.stopping = False                     # a message was decided ``stop``
         self.stop_note = ""
         self.adopt = None                         # async (message): the endpoint's hook that moves a merged or stopped row into this turn
+        self.answer_now = asyncio.Event()         # the owner pressed "answer now": the loop stops waiting for lookups and writes its best answer
+
+    def ask_answer_now(self) -> bool:
+        """The owner wants the answer from what is in hand.  False when the turn no longer takes it (it is already writing its answer)."""
+        if self.closed:
+            return False
+        self.answer_now.set()
+        return True
 
     def put(self, message: Message) -> bool:
         """Take a message; False (nothing taken) when the turn no longer accepts them."""
@@ -156,6 +164,11 @@ def target(conversation_id: str) -> Inbox | None:
         if inbox.started and not inbox.closed:
             return inbox
     return None
+
+
+def find_turn(conversation_id: str, turn_id: str) -> Inbox | None:
+    """The running turn of this conversation with this id (None when it is not running here)."""
+    return next((box for box in ACTIVE.get(str(conversation_id)) or [] if box.turn_id == turn_id), None)
 
 
 def finishing(conversation_id: str) -> bool:

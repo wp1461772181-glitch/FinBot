@@ -140,7 +140,9 @@ def test_tool_start_events_precede_all_results(monkeypatch):
     _, _, events = execute([call("c1", "query_financials", {"symbol": "A"}), call("c2", "calculate", {"expression": "a", "inputs": []}),
                             call("c3", "query_financials", {"symbol": "B"})])
     names = [e["event"] for e in events]
-    assert names == ["tool_start"] * 3 + ["tool_result"] * 3
+    assert names == ["tool_start"] * 3 + ["tool_progress"] * 2 + ["tool_result"] * 3
+    assert {e["call_id"] for e in events if e["event"] == "tool_progress"} == {"c1", "c3"}
+    assert [e["call_id"] for e in events if e["event"] == "tool_result"] == ["c1", "c2", "c3"]
     assert [e["call_id"] for e in events[:3]] == ["c1", "c2", "c3"]
 
 

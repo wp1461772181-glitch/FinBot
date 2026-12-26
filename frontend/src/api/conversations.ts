@@ -3,6 +3,7 @@ import { feedbackRequest } from "../answer-feedback.mjs";
 import { fetchAgentChatModels } from "../agent-chat-models.mjs";
 import { type CompactionNotice, type ContextUsage, normalizeCompactions, normalizeContextUsage } from "../context-usage.mjs";
 import { conversationCreatedAtForMode, conversationForMode, selectConversationForMode } from "../chat-identity.mjs";
+import { resumeFields } from "../chat-recovery.mjs";
 import type { FlowNode } from "../turn-flow.mjs";
 import type { UnverifiedLine } from "../chat-unverified.mjs";
 import { nextChunk, STREAM_IDLE_MS } from "../chat-detached.mjs";
@@ -130,8 +131,8 @@ export async function restoreAgentChat(selectedId?: string | null, signal?: Abor
 }
 export function clearAgentConversation(): void { selectConversationForMode(window.localStorage,window.sessionStorage,null); }
 export function selectAgentConversation(id:string|null,createdAt?:string|null):void { selectConversationForMode(window.localStorage,window.sessionStorage,id,undefined,createdAt); }
-export async function agentChatStream(config: AgentChatConfig | { bot_id: string } | { catalog_model: string }, message: string, conversationId: string | null, signal: AbortSignal, onEvent: (event: AgentChatEvent) => boolean | void, pendingRequestId?:string, displayMessage?:string, onNote?: (note: string) => void, attachments?: string[]): Promise<string> {
-  const response = await fetch(agentChatUrl("stream", configuredApiBaseUrl), { method: "POST", signal, cache: "no-store", headers: { Accept: "text/event-stream", "Content-Type": "application/json", "X-Chat-Session": chatCredential() }, body: JSON.stringify({ ...config, message, conversation_id: conversationId, detach: true, ...(pendingRequestId?{pending_request_id:pendingRequestId,...(displayMessage?{display_message:displayMessage}:{})}:{}), ...(attachments?.length?{attachments}:{}) }) });
+export async function agentChatStream(config: AgentChatConfig | { bot_id: string } | { catalog_model: string }, message: string, conversationId: string | null, signal: AbortSignal, onEvent: (event: AgentChatEvent) => boolean | void, pendingRequestId?:string, displayMessage?:string, onNote?: (note: string) => void, attachments?: string[], resume?: { turn_id: string; model: string }): Promise<string> {
+  const response = await fetch(agentChatUrl("stream", configuredApiBaseUrl), { method: "POST", signal, cache: "no-store", headers: { Accept: "text/event-stream", "Content-Type": "application/json", "X-Chat-Session": chatCredential() }, body: JSON.stringify({ ...config, message, conversation_id: conversationId, detach: true, ...(pendingRequestId?{pending_request_id:pendingRequestId,...(displayMessage?{display_message:displayMessage}:{})}:{}), ...(attachments?.length?{attachments}:{}), ...resumeFields(resume) }) });
   if (!response.ok) { const payload = await response.json().catch(() => null); throw apiErrorFromPayload(payload, response.status); }
   const reader = response.body?.getReader(); if (!reader) throw new ApiError("服务未返回流式响应。");
   const decoder = new TextDecoder(); let buffer = "", answer = "", eventName = "message", receivedDone = false, detachable = false;

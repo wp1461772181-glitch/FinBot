@@ -39,6 +39,7 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     ("POST", "/agent-chat/messages"): _no("游客直连通道，不带工具，不改 owner 的数据"),
     ("POST", "/agent-chat/models"): _no("只列出服务商的可用模型，要调用方自己的密钥，不改数据"),
     ("POST", "/agent-chat/conversations/{conversation_id}/cancel"): _no("停止按钮；回合在跑时助手本身无法响应"),
+    ("POST", "/agent-chat/conversations/{conversation_id}/answer-now"): _no("「现在就答」按钮；回合在跑时助手本身无法响应"),
     ("POST", "/agent-chat/conversations/{conversation_id}/compact"): _no("已有「/压缩」命令，属于对话控制"),
     ("POST", "/agent-chat/bots/{bot_id}/compact"): _no("已有「/压缩」命令，属于对话控制（Telegram 按 bot 找对话线）"),
     ("PATCH", "/agent-chat/conversations/{conversation_id}"): _no("对话改名和归档不开放：无需求证据，价值低，在页面上做"),

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router";
-import { ChevronDown, History, Info, ListTree, PanelRight, Settings } from "lucide-react";
+import { ChevronDown, History, Info, ListTree, PanelRight, Search, Settings } from "lucide-react";
 import { PopPanel } from "@/components/PopPanel";
 import { OptionalChunk } from "../../OptionalChunk";
 import { chatTurnPreviews } from "../../chat-thread.mjs";
@@ -13,6 +13,8 @@ import { useLocale } from "../../i18n";
 import { useChat } from "./ChatSessionProvider";
 import { usePanel } from "./panel-context";
 import { usePhone } from "./use-media";
+import { getChatMode } from "../../api/base";
+import { openHistorySearch } from "./history-search-events";
 
 // The phone's two drawers (the bot switcher and 目录) are only needed once pressed: chunks of their own.
 const BotSwitcherDrawer = lazy(() => import("./BotSwitcherDrawer"));
@@ -70,6 +72,7 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
       <div className="flex shrink-0 items-center gap-1">
         {railShouldShow(turns.length) && <button type="button" data-testid="outline-button" className={`${iconButton} w-auto gap-1.5 px-2.5 text-small max-sm:px-0 lg:hidden`} aria-haspopup="dialog" aria-expanded={outline} onClick={() => { setOutlineUsed(true); setOutline(true); }}><ListTree aria-hidden="true" /><span className="max-sm:sr-only">{t("目录")}</span></button>}
         <AboutThisChat />
+        {getChatMode() === "personal" && <button type="button" data-testid="history-search-button" className={iconButton} aria-haspopup="dialog" aria-label={t("搜索历史对话")} title={t("搜索历史对话")} onClick={openHistorySearch}><Search aria-hidden="true" /></button>}
         {bot && <Link to={paths.chatSettings(bot.id)} data-testid="bot-settings" className={iconButton} aria-label={t("bot 设置")} title={t("bot 设置")}><Settings aria-hidden="true" /></Link>}
         <button type="button" data-testid="side-toggle" className={`${iconButton} w-auto lg:w-auto gap-1.5 px-2.5 text-small aria-expanded:bg-accent aria-expanded:text-ink`} aria-expanded={panel.open} aria-controls="chat-panel" aria-label={panel.open ? t("收起右侧面板") : t("打开右侧面板")} title={panel.open ? t("收起右侧面板") : t("打开右侧面板")} onClick={panel.toggle}><PanelRight aria-hidden="true" /><span className="max-sm:sr-only">{t("面板")}</span></button>
       </div>
