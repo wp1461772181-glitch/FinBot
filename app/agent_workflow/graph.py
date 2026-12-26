@@ -96,6 +96,7 @@ async def stream_workflow(*, question: str, messages: list[dict], provider: str,
     bot = bot or {}
     context = AgentRuntimeContext(provider=provider, model=model, api_key=api_key, base_url=base_url,
         owner_hash=owner_hash, conversation_id=conversation_id, identity_credential=identity_credential,
+        turn_id=turn_id,
         classifier=classifier, history_citation_catalogue=tuple(history_citation_catalogue or ()),
         profile_block=profile_block, unattended=unattended, token_budget=token_budget, action_sink=action_sink,
         bot_id=bot.get("bot_id"), bot_name=bot.get("bot_name"), bot_is_default=bool(bot.get("is_default")),

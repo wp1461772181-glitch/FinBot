@@ -17,6 +17,7 @@ from . import agent_context as layers
 from . import model_usage
 from . import work
 from . import agent_resume
+from . import memory_preload
 from .agent_workflow.fp_flags import flag as fp_flag
 from .kernel.ask import ASK
 from .kernel import inbox as inboxes
@@ -770,10 +771,23 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
     others=[t for t in inboxes.running_turns(cid) if t!=turn]+[m.turn_id for m in box.messages]     # turns beside this one are not its history
     if others:cut={"exclude_turns":others}
    # The history this turn sends is read lean: the rows without the tool bodies and the checking text it never uses (``lean`` in the store).
-   context=await conversation_context(cid,x_chat_session,window=chosen.window,anchored=anchored,lean=True,**cut) or {}
+   # Memory hints for the owner's own question are looked up beside this read, for at most a few hundred ms (memory_preload).
+   memory_owner=_is_owner(x_chat_session)      # a guest never gets, collects or restores memory sources
+   preload=memory_preload.begin(payload,is_owner=memory_owner,owner=owner_hash(x_chat_session),bot=bot,turn_id=turn)
+   try:context=await conversation_context(cid,x_chat_session,window=chosen.window,anchored=anchored,lean=True,**cut) or {}
+   except BaseException:
+    if preload is not None:preload.cancel()
+    raise
    # SW2 §3.1: read once at the turn start, shared by every model call of the turn (K9).
-   self_state=await asyncio.to_thread(_self_state_inputs,cid,x_chat_session,turn,model_label) if fp_flag("FINBOT_SW2_SELF_STATE",True) else None
+   try:self_state=await asyncio.to_thread(_self_state_inputs,cid,x_chat_session,turn,model_label) if fp_flag("FINBOT_SW2_SELF_STATE",True) else None
+   except BaseException:
+    if preload is not None:preload.cancel()
+    raise
    history_rows=context.get("l1_rows",[])
+   hint_note,hint_items=await memory_preload.finish(preload,seen_turns=[row.get("turn_id") for row in history_rows if isinstance(row,dict)],question=payload.message)
+   bot_of={cid:(bot.get("bot_id"),bot.get("bot_name"))} if bot else {}
+   for hint in hint_items:bot_of.setdefault(hint["conversation_id"],(hint["bot_id"],hint["bot_name"]))
+   tool_sources=[];call_args={}
    messages=[{"role":"system","content":SYSTEM}]
    # Older turns come first (layer 2), then the newest raw turns (layer 1).  The layer-3 note goes
    # after the user's own message, so that everything before it stays a byte-identical prefix from
@@ -789,9 +803,12 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    messages.append({"role":"user","content":question})
    memory_note=layers.summary_message(context.get("segments",[]),kernel=anchored)
    if memory_note:messages.append(memory_note)
+   if hint_note:messages.append(hint_note)      # after the question like the summary: the cached prefix does not change
    catalogue=None if inline_catalogue else layers.render_citation_catalogue(context.get("catalogue",[]))
    if catalogue:messages.append(catalogue)
    if resume_note:messages.append(resume_note)      # B3: the failed attempt's reads, a note like the memory one (it goes before the question)
+   if hint_note and _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):
+    del messages[messages.index(hint_note)];hint_items=[]      # the hints are optional: they never make a turn too large
    if _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):raise HTTPException(413,"chat_context_too_large")
    from .agent_workflow.semantic import hydrate_legacy_web_sets, legacy_web_source_choices
    legacy_result_sets=hydrate_legacy_web_sets(history_rows,owner=owner_hash(x_chat_session),conversation=cid)
@@ -860,10 +877,13 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
                           "result":{"ok":event["result"].get("ok"),"error_code":event["result"].get("error_code"),
                                     "count":len(event["result"].get("data") or []) if isinstance(event["result"].get("data"),list) else None,
                                     "job_status":event["result"].get("job_status")}})
+     if memory_owner and event["call_id"] in genuine_calls and event["name"] in memory_preload.TOOLS:      # only a trusted result of a call the model really made, for the owner
+      tool_sources.extend(memory_preload.tool_sources(event["name"],call_args.get(event["call_id"]),event["result"],conversation_id=cid,bots=bot_of))
      yield frame("tool_result",{key:event[key] for key in ("call_id","name","result")})
     elif kind=="tool_progress":
      yield frame("tool_progress",{key:event[key] for key in ("call_id","name","elapsed_ms","status")})      # a read is back before its slower siblings; no data
     elif kind=="tool_start":
+     if event["name"] in memory_preload.TOOLS:call_args[event["call_id"]]=event.get("arguments")
      yield frame("tool_start",{key:event[key] for key in ("call_id","name","arguments")})
     elif kind in("narration","checklist","tier"):
      # What passes through is kept for a turn that ends without a final protocol (cancelled, failed).
@@ -897,6 +917,9 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
      restored=_restore_citations(citation_sidecar,x_chat_session) if citation_sidecar else []
      protocol={**event.get("final_protocol",{}),"audit":event.get("audit",{})}
      if tool_traces: protocol["tool_trace"]=tool_traces
+     # What memory gave this answer (hints sent, turns recalled or read): provided to the model, not necessarily cited by it.
+     used_memory=memory_preload.merge(hint_items,tool_sources,exclude_turn=turn) if memory_owner and event.get("status") not in("failed","stopped") else []
+     if used_memory:protocol["memory_sources"]=used_memory
      thinking_ms=round((time.monotonic()-started)*1000)
      protocol["thinking_ms"]=thinking_ms;protocol["trace"]=event.get("trace") or []
      if event.get("pending_request"):
@@ -942,6 +965,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
                           provider=chosen.provider,model=chosen.model,
                           api_key=chosen.key(),base_url=chosen.base_url,**({"catalog_name":chosen.name} if chosen.name else {}))
      if restored:yield frame("citations",{"turn_id":turn,"items":_client_citations(restored)})
+     if used_memory:yield frame("memory_sources",{"items":used_memory})
      # WP0 step 8: no unverified_lines frame. The check no longer produces them (audit.legacy_review holds its verdicts),
      # and the replay projects the stored ones of older turns (legacy_projection).
      v2_fields={"citation_protocol":"v2","citation_nodes":protocol["citation_nodes"]} if protocol.get("citation_protocol")=="v2" else {}
@@ -1138,6 +1162,7 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
  wanted={i for row in rows if row.get("role")=="assistant" for i in layers.reply_to_of(row)}-set(question_text)
  if wanted:question_text.update(await message_texts(conversation_id,wanted))
  messages=[]
+ memory_viewer=None      # whether the reader is the owner: asked once, and only when a stored answer has memory sources
  from .agent_workflow.legacy_projection import RETIRED_FLAG, project_rows
  projected=await asyncio.to_thread(project_rows,rows)
  for index,row in enumerate(rows):
@@ -1160,6 +1185,10 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
     for key in("narration","checklist","tier"):
      if stored_protocol.get(key):item[key]=stored_protocol[key]
     if stored_protocol.get("citation_protocol")=="v2":item["citation_protocol"]="v2";item["citation_nodes"]=stored_protocol.get("citation_nodes") or []
+    if stored_protocol.get("memory_sources"):
+     if memory_viewer is None:memory_viewer=_is_owner(x_chat_session)
+     stored_memory=memory_preload.clean(stored_protocol["memory_sources"]) if memory_viewer else []
+     if stored_memory:item["memory_sources"]=stored_memory
     # 5d-1: the figure check stored after the answer; shown only in the 出处 tab.
     if isinstance(stored_protocol.get("reconciliation"),dict):item["reconciliation"]=stored_protocol["reconciliation"]
     # Older turns only know the audit's elapsed time; either one is what the reader counted.

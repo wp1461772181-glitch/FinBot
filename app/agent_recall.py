@@ -291,6 +291,8 @@ def search(owner: str, query: str, limit: int = MAX_LIMIT, *, exclude: str | Non
 
 def retrieval_note(info: dict) -> str:
     """What the reading model is told about how the search was done."""
+    if info.get("by_meaning") == "literal_turns":
+        return "按原文查找了指定范围内的历史对话，每条匹配都标明了对应轮次。"
     if info.get("by_meaning") == "not_asked":
         return "这次的问法里没有可以查的词，给的是最近的几段对话。"
     if info.get("by_meaning") == "used":

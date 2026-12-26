@@ -3007,5 +3007,14 @@
   "没取到": "Not retrieved",
   "保留": "Keep",
   "bot": "Bot",
-  "输入框里的内容太多，放不下引用。请先删减一些内容，再试一次。": "There is not enough room for a quote. Shorten your draft and try again."
+  "输入框里的内容太多，放不下引用。请先删减一些内容，再试一次。": "There is not enough room for a quote. Shorten your draft and try again.",
+  "回看了哪些往事": "Past events reviewed",
+  "历史参考": "Historical references",
+  "回答前提供的提示": "Hints provided before answering",
+  "检索到的往事": "Retrieved past events",
+  "已读原文": "Original text read",
+  "这些是回答前提供的提示，不代表回答引用了它们。": "These are hints provided before answering. They don't mean the answer cited them.",
+  "这些是回答时查看的往事，不代表回答逐条引用。": "These are past events viewed while answering. They don't mean the answer cited each one.",
+  "跳到原对话": "Jump to original conversation",
+  "只列出前几条。": "Only the first few are listed."
 }

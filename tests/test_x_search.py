@@ -384,7 +384,14 @@ def test_the_kernel_sees_the_3a_additions_and_widenings():
     assert set(full) - set(old) == set(KERNEL_ONLY) and len(KERNEL_ONLY) == 28      # 11-30: record_thesis, update_assumptions; 5b-2: set_watch_preset, set_alert_settings; 5c-3c: rate_alert; 5d-3a: rate_answer; 11-28: report_missed, follow_up, cancel_follow_up; 11-29: read_attachment, make_file
     widened = {n for n in old if full[n].description != old[n].description or full[n].args_schema is not old[n].args_schema}
     # open_page: 4e added the memory page to the kernel's list only; remember: the kernel's has basis (11-26 memory writes)
-    assert widened == {"analyze", "create_routine", "update_routine", "open_page", "remember"}
+    # Phase 2.5: recall_conversations and read_past_conversation are intentional kernel changes.
+    assert widened == {"analyze", "create_routine", "update_routine", "open_page", "remember", "recall_conversations", "read_past_conversation"}
+    assert (
+        set(full["recall_conversations"].args_schema.model_json_schema()["properties"])
+        - set(old["recall_conversations"].args_schema.model_json_schema()["properties"])
+        == {"after", "before"}
+    )
+    assert full["read_past_conversation"].args_schema is old["read_past_conversation"].args_schema
     assert list(full).index("list_models") == list(full).index("search_x") + 1
 
 

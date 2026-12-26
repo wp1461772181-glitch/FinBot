@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from "react";
 import { Check, Copy, LoaderCircle, Pencil, ThumbsDown, ThumbsUp } from "lucide-react";
+import { MemorySources } from "./MemorySources";
 import { confirm } from "@/components/state/confirm";
 import { notify } from "@/components/state/notify";
 import { editQuestion } from "../../attachment-drafts.mjs";
@@ -145,6 +146,7 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
         {m.turn_id && <AnswerThumbs fb={fb} />}
       </div>
     </div>}
+    {m.memory_sources && !m.queued_ahead && <MemorySources items={m.memory_sources} />}
     {m.content && m.turn_id && <AnswerReason fb={fb} />}
   </article>;
 }

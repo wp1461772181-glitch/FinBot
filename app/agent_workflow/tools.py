@@ -215,6 +215,14 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
         # One earlier turn of THIS conversation, as said; a guest reads its own conversation's only.  Memory, not evidence.
         from .. import agent_recall as recall
         from ..agent_chat_store import read_turn
+        other=args.get('conversation_id')
+        if other and str(other).lower()!=str(context.conversation_id).lower():
+            # Exactly the turn asked for, in another conversation: the owner's only, within this bot's reach (recall_access).
+            from .. import recall_access as access
+            if not is_owner:return error('owner_login_required')
+            value=await asyncio.to_thread(access.read_other_turn,context.owner_hash,other,args['turn_id'],access.bot_scope(context))
+            if value is None:return {**error('turn_not_found'),'hint':'这段对话读不到，或里面没有这个 turn_id；用 recall_conversations 返回的 conversation_id 和 turn_id。'}
+            return {**result([value],'earlier turn'),'label':recall.LABEL,'note':access.CROSS_TURN_NOTE}
         value=await read_turn(context.conversation_id,context.identity_credential,args['turn_id'])
         if value is None:return {**error('turn_not_found'),'hint':'这个 turn_id 不在本会话里；用摘要或引用标记里给出的 turn_id。'}
         return {**result([value],'earlier turn'),'label':recall.LABEL,'note':'这是那一轮当时说过的原话，只用来知道说过什么；它不是证据，不编号，数字和事实仍要在本轮重新读取。'}
@@ -225,22 +233,22 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
         # The owner's own conversations, never another credential's; memory, not evidence (agent_recall).
         from .. import agent_recall as recall
         if not is_owner:return error('owner_login_required')
-        # A bot recalls its own line (its older, summarized part too); the default bot every bot's line.
+        # Summaries plus the original turns that match (turn_memory), with their turn_ids and dates; the default bot reads every
+        # line, a specialist its own, no bot context the owner's as before; this very turn is left out.
+        from .. import recall_access as access
         bot=getattr(context,'bot_id',None);how={}
-        if bot:
-            rows=await asyncio.to_thread(lambda:recall.search(context.owner_hash,args['query'],args.get('limit',3),
-                                         bot_ids=None if context.bot_is_default else [bot],info=how))
-            # Details a summary no longer holds: the original messages of this bot's own lines (with the
-            # turn_id, so a citation there can be fetched with read_history_citation).
-            hits=await asyncio.to_thread(recall.search_messages,context.owner_hash,args['query'],args.get('limit',3),bot_ids=[bot])
-            rows=recall.attach_matches(rows,hits)
-        else:rows=await asyncio.to_thread(lambda:recall.search(context.owner_hash,args['query'],args.get('limit',3),exclude=context.conversation_id,info=how))
+        rows=await asyncio.to_thread(lambda:access.recall_rows(context.owner_hash,args['query'],args.get('limit',3),bot_ids=access.bot_scope(context),
+                                     exclude=None if bot else context.conversation_id,turn_id=getattr(context,'turn_id',None),
+                                     after=args.get('after'),before=args.get('before'),info=how))
         # How it was searched goes with the result: by meaning as well as by words, or by words alone and then another wording may find more.
         return {**result(rows,'past conversations'),'label':recall.LABEL,'note':recall.note(),'retrieval':recall.retrieval_note(how)}
     if name=='read_past_conversation':
         # Any bot's line of this owner (the default bot reads the research bot's analysis); memory, not evidence.
         from .. import agent_recall as recall
+        from .. import recall_access as access
         if not is_owner:return error('owner_login_required')
+        if not await asyncio.to_thread(access.conversation_allowed,context.owner_hash,args['conversation_id'],access.bot_scope(context)):
+            return error('conversation_not_found')
         value=await asyncio.to_thread(recall.read,context.owner_hash,args['conversation_id'],limit=args['limit'],include_user=args['include_user'])
         if value is None:return error('conversation_not_found')
         return {**result([value],'past conversation'),'label':recall.LABEL,'note':recall.note()}

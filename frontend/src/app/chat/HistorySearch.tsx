@@ -13,7 +13,7 @@ import { hitKey } from "../../history-search.mjs";
 import { paths } from "../../routes.mjs";
 import { formatDateTime, useLocale } from "../../i18n";
 import { useChat } from "./ChatSessionProvider";
-import { HISTORY_SEARCH_EVENT } from "./history-search-events";
+import { HISTORY_JUMP_EVENT, HISTORY_SEARCH_EVENT } from "./history-search-events";
 
 const HistorySearchDialog = lazy(() => import("./HistorySearchDialog"));
 
@@ -74,6 +74,18 @@ export function HistorySearch({ draftBox }: { draftBox: RefObject<HTMLTextAreaEl
     show(false);
     if (path !== here) navigate(path);
   }
+
+  // A memory reference under an answer asks for the same jump a search hit makes (never sends or edits anything).
+  const jumpRef = useRef(jumpTo); jumpRef.current = jumpTo;
+  useEffect(() => {
+    if (!owner) return;
+    const onJump = (event: Event) => {
+      const hit = (event as CustomEvent<HistoryHit>).detail;
+      if (hit && typeof hit.conversationId === "string" && typeof hit.turnId === "string") jumpRef.current(hit);
+    };
+    window.addEventListener(HISTORY_JUMP_EVENT, onJump);
+    return () => window.removeEventListener(HISTORY_JUMP_EVENT, onJump);
+  }, [owner]);
 
   /**
    * Write a turn into the draft after what the owner has already typed.  Only when the owner is still where the quote was asked for ("gone" otherwise).

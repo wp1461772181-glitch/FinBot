@@ -80,23 +80,34 @@ def _no_tool_calls():
 def _owned(owner: str, bot_id):
     conditions = [AgentConversation.owner_hash == owner, AgentConversation.archived_at.is_(None),
                   or_(AgentConversation.origin.is_(None), AgentConversation.origin != "ruler")]
-    if bot_id is not None:
+    if isinstance(bot_id, (list, tuple, set, frozenset)):    # a set of bots; an empty one is none
+        conditions.append(AgentConversation.bot_id.in_(list(bot_id)))
+    elif bot_id is not None:
         conditions.append(AgentConversation.bot_id == bot_id)
     return conditions
 
 
-def _search_statement(owner, terms, kind, bot_id, lower, upper):
+def _term_condition(column, terms, need):
+    """Every term is in the column, or at least ``need`` of them (``need`` None: every one)."""
+    likes = [_like(column, t) for t in terms]
+    if need is None or need >= len(likes):
+        return and_(*likes)
+    return sum((case((like, 1), else_=0) for like in likes), literal(0)) >= need
+
+
+def _search_statement(owner, terms, kind, bot_id, lower, upper, need=None):
     """The matching rows without their text, as (conversation, bot, turn, message, role, time, source id).  ``source_id`` is the message
-    or attachment row itself and breaks ties.  An assistant hit is a candidate: whether it called tools is checked later, for the page only."""
+    or attachment row itself and breaks ties.  An assistant hit is a candidate: whether it called tools is checked later, for the page only.
+    ``kind`` "messages" is questions and answers without file names; ``bot_id`` may be a list of bots; ``need``: see ``_term_condition``."""
     parts = []
-    if kind in ("all", "user", "assistant"):
+    if kind in ("all", "user", "assistant", "messages"):
         roles = []
-        if kind in ("all", "user"):
+        if kind in ("all", "user", "messages"):
             roles.append(AgentMessage.role == "user")
-        if kind in ("all", "assistant"):
+        if kind in ("all", "assistant", "messages"):
             roles.append(and_(AgentMessage.role == "assistant", AgentMessage.status == "complete"))
         # CASE evaluates in order: the content of a tool row, a failed answer or another owner's row is never read by ILIKE.
-        matches = case((and_(*_owned(owner, bot_id), or_(*roles)), and_(*[_like(AgentMessage.content, t) for t in terms])), else_=false())
+        matches = case((and_(*_owned(owner, bot_id), or_(*roles)), _term_condition(AgentMessage.content, terms, need)), else_=false())
         conditions = [*_owned(owner, bot_id), matches]
         if lower is not None:
             conditions.append(AgentMessage.created_at >= lower)

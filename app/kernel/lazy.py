@@ -33,8 +33,8 @@ USE_TOOL = "more_tools"
 
 # One line each, written for the model that must decide whether this is the tool it wants.  The keys are the lazy set.
 LAZY_SUMMARIES: dict[str, str] = {
-    "read_past_conversation": "读 recall_conversations 找到的某一段以前对话的原文（是记忆不是证据，不能引用）",
-    "read_turn": "读本对话里较早某一轮的原话和回答（摘要指向某一轮、需要看当时原文时；记忆不是证据）",
+    "read_past_conversation": "读 recall_conversations 找到的某一段以前对话的原文（只限当前机器人读得到的对话；是记忆不是证据，不能引用）",
+    "read_turn": "读较早某一轮的原话和回答：本对话的，或 recall_conversations 找到的其他对话的（要同时给 conversation_id 和 turn_id）；有原话就别只看摘要，需要时核对时间；旧的说法不是现在的事实，记忆不是证据",
     "query_research_faq": "按自然语言提问，从已审核的研究问答库里取答案",
     "query_material_analysis": "读某份已存材料最近一次的 AI 分析（AI 摘要，不是原文；有多个版本时带上一版）",
     "search_material_analysis": "在已存的 AI 分析里搜（派生资料，要核对原始来源）",
