@@ -1,21 +1,19 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
-import { ArrowDown, ArrowUp, ListChecks, LoaderCircle, Pin, Quote as QuoteIcon, Reply, SlidersHorizontal, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ListChecks, LoaderCircle, Pin, Quote as QuoteIcon, Reply, Square, X } from "lucide-react";
 import { BotAvatar } from "@/components/bot/BotAvatar";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { Bot } from "../../api/bots";
 import { composerKeyAction } from "../../composer-keys.mjs";
 import { colon, useLocale } from "../../i18n";
-import type { Mode, Msg, NoteInput, Room, Send } from "./client";
-import { modeLabel } from "./client";
+import type { Msg, NoteInput, Room, Send } from "./client";
 import {
-  EXPLICIT_MODES, QUOTE_LIMIT, TEXT_LIMIT, accentFor, activitySummary, addQuote, buildSend, composedLength, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
-  modeUsesRounds, nearBottom, pickedMode, pinText, preview, removeQuote, replyTo, resolveTargets, runSummary, safeHref, sameSpeaker, sendSettings,
+  QUOTE_LIMIT, TEXT_LIMIT, accentFor, activitySummary, addQuote, buildSend, composedLength, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
+  nearBottom, pinText, preview, removeQuote, replyTo, resolveTargets, runSummary, safeHref, sameSpeaker,
   sendSignature, unseenCount, type Activity, type Draft,
 } from "./team-chat-model.mjs";
 
 // The room's conversation, drawn as a group messenger: members with a coloured avatar, their lines with a quoted context, who is typing,
-// and a composer that is plain chat unless the sender opens "更多" and picks a task mode for that one send.
+// Natural language is the only composer input for discussion and research.
 // Unsent drafts live in a store outside the component (per room), so polling, a closed drawer or another room never loses them.
 // Every message carries id `team-msg-<id>` and data-message-id (TeamProgress jumps to either).
 
@@ -104,6 +102,7 @@ const MessageRow = memo(function MessageRow({ m, prevId, accent, grouped, pinned
     <div className={cn("flex min-w-0 max-w-[88%] flex-col sm:max-w-[80%]", user ? "items-end" : "items-start")}>
       {!grouped && <header className={cn("mb-0.5 flex min-w-0 max-w-full items-baseline gap-x-2 px-1", user && "flex-row-reverse")}>
         <span data-testid="team-author" title={person?.role || undefined} className="truncate text-caption font-medium text-ink-2">{m.author}</span>
+        {m.task_id && <span title={m.task_title} className="shrink-0 text-caption text-brand">{t("研究结果")}</span>}
         {label && <span data-testid="team-kind" className={cn("shrink-0 rounded-sm border px-1.5 text-caption", KIND_STYLE[m.kind] ?? "border-line text-muted-foreground")}>{t(label)}</span>}
         <time dateTime={m.created_at} title={new Date(m.created_at).toLocaleString()} className="shrink-0 text-caption text-faint">{formatClock(m.created_at)}</time>
         {adjacent && !grouped && <button type="button" data-testid="team-quoted" aria-label={`${t("跳到原消息")} ${adjacent.author}`} title={`${t("跳到原消息")} ${adjacent.author}`} onClick={() => actions.current.jump(adjacent.id)}
@@ -182,13 +181,11 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
   useEffect(() => { drafts.write(room.id, draft); }, [room.id, draft]);
   const patch = useCallback((change: Partial<Draft>) => setDraft(d => ({ ...d, ...change })), []);
 
-  const rounds = draft.rounds ?? room.rounds;
   const modelName = groupModelName(room);
   const [problem, setProblem] = useState("");
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [stopping, setStopping] = useState(false);
-  const [more, setMore] = useState(false);
   const [pinning, setPinning] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -290,13 +287,6 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
   const tooLong = length > TEXT_LIMIT;
   const canSend = Boolean(draft.text.trim()) && !tooLong && !sending && !busy;
   const run = runSummary(room.run);
-  // The room's saved mode is not used: a line is chat unless the sender picked a task mode for this one send.  While a run is going, a new
-  // line is an interjection that keeps that run's own mode and rounds.
-  const settings = sendSettings({ mode: draft.mode, rounds, run: room.run, active: run.active });
-  const shownMode = settings.mode;
-  const showRounds = modeUsesRounds(shownMode);
-  const explicit = pickedMode(draft.mode);
-  const modeName = (mode: string) => (mode === "chat" ? t("群聊") : t(modeLabel(mode as Mode)));
   const activity = useMemo(() => activitySummary(room.run, mentionable), [room.run, mentionable]);
   useLayoutEffect(() => {
     const el = box.current;
@@ -305,7 +295,7 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
 
   async function submit() {
     if (sendingRef.current || busy) return;
-    const built = buildSend({ text: draft.text, quotes: draft.quotes, chips: draft.chips, members: mentionable, mode: settings.mode, rounds: settings.rounds, requestId: "pending" });
+    const built = buildSend({ text: draft.text, quotes: draft.quotes, chips: draft.chips, members: mentionable, mode: "chat", rounds: 1, requestId: "pending" });
     if (!built.ok) { if (built.reason === "too_long") setProblem(t("内容太长，请精简后再发送。")); return; }
     const { request_id: _pending, ...rest } = built.payload;
     const payload: Send = { ...rest, request_id: requestIds.idFor(sendSignature(room.id, rest)) };
@@ -316,9 +306,7 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
     sendingRef.current = false; setSending(false);
     if (!ok) { setProblem(t("没有发送成功，内容已保留，可以直接重试。")); return; }
     requestIds.settled();
-    // The task mode (and its rounds) was for this send only: the next one is chat again.
-    if (draftRef.current.text === sentText) { drafts.clear(room.id); setDraft(drafts.read(room.id)); setMore(false); }
-    else patch({ mode: null, rounds: null });
+    if (draftRef.current.text === sentText) { drafts.clear(room.id); setDraft(drafts.read(room.id)); }
     toBottom(true);
   }
   async function stop() {
@@ -338,7 +326,10 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
   const fine = typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: fine) and (min-width: 640px)").matches);
   const placeholder = `${run.active ? t("随时可以插话…") : t("说点什么，或用 @名字 点名成员…")}${fine ? ` · ${t("Enter 发送，Shift+Enter 换行")}` : ""}`;
   const allOn = people.length > 0 && targets.length === people.length;
-  const notable = run.status ? NOTABLE_STATUS[run.status] : undefined;
+  const research = room.run?.tasks.filter(j => j.background && (j.status === "queued" || j.status === "running")) ?? [];
+  const notable = room.run?.pause_reason === "repetition" ? "讨论出现重复，已暂停。可在详情里继续。"
+    : room.run?.pause_reason === "usage" ? "连续调用较多，已暂停。可在详情里继续。"
+    : run.status ? NOTABLE_STATUS[run.status] : undefined;
   const failure = room.run && (room.run.status === "failed" || room.run.status === "partial") ? room.run.error : "";
 
   return <section data-testid="team-chat" aria-label={t("讨论")} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -356,7 +347,7 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
           <p className="text-body text-ink">{t("还没有发言")}</p>
           {room.topic.trim() && <p data-testid="team-chat-topic" className="mx-auto mt-1 line-clamp-3 break-words text-ink-2">{t("议题")}{colon()}{room.topic.trim()}</p>}
           <p className="mt-1">{t("直接发言，每位成员会各自看情况决定是否加入。用 @名字 点名，对方会先回答。")}</p>
-          <p data-testid="team-chat-help" className="mt-1 text-caption text-muted-foreground">{t("没有固定的主持人。需要分工时，直接说出来，例如“请某某牵头整理”，只在这件事上临时协调。")}</p>
+          <p data-testid="team-chat-help" className="mt-1 text-caption text-muted-foreground">{t("大家可以随时接话，也可以分头查资料，查完各自回来回复。")}</p>
         </div>}
         <ol ref={inner} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {room.messages.map((m, index) => <MessageRow key={m.id} m={m} prevId={room.messages[index - 1]?.id ?? null} accent={accentFor(mentionable, m.bot_id)} grouped={sameSpeaker(room.messages[index - 1], m)}
@@ -390,9 +381,9 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
         </li>}
         {activity.groups.length === 0 && activity.listening === 0 && <li className="flex items-center gap-1.5">{activity.paused ? t("已暂停") : t("对话进行中")}{!activity.paused && <Dots />}</li>}
       </ul>
-      <button type="button" data-testid="team-stop" onClick={() => void stop()} disabled={stopping} aria-label={t("停止")}
+      <button type="button" data-testid="team-stop" onClick={() => void stop()} disabled={stopping} aria-label={research.length ? t("停止全部") : t("停止")}
         className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-danger/60 px-3.5 text-small font-medium text-danger outline-none transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 max-md:h-11">
-        {stopping ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Square aria-hidden="true" className="size-3.5 fill-current" />}{t("停止")}
+        {stopping ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Square aria-hidden="true" className="size-3.5 fill-current" />}{research.length ? t("停止全部") : t("停止")}
       </button>
     </div>}
 
@@ -427,12 +418,9 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
             className="block max-h-[40dvh] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent px-3 pb-1 pt-2.5 text-chat text-ink outline-none placeholder:text-faint" />
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <button type="button" data-testid="team-more" aria-expanded={more} aria-controls="team-more-panel" onClick={() => setMore(open => !open)}
-                className={cn(quietButton, "shrink-0", more && "bg-accent text-ink")}><SlidersHorizontal aria-hidden="true" className="size-3.5" />{t("更多")}</button>
-              {explicit && !run.active && <button type="button" data-testid="team-mode-badge" onClick={() => patch({ mode: null, rounds: null })} title={t("改回群聊")}
-                className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full border border-brand/50 bg-brand-soft px-2 text-caption text-brand outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9">
-                <span className="truncate">{t("本次")}{colon()}{modeName(explicit)}</span><X aria-hidden="true" className="size-3 shrink-0" />
-              </button>}
+              {research.length > 0 ? <button className={cn(quietButton, "text-brand")} type="button" onClick={onProgress} data-testid="team-open-research">
+                <ListChecks aria-hidden="true" className="size-4" />{t("后台研究")} · {research.length}
+              </button> : modelName ? <span data-testid="team-model" className="truncate px-1 text-caption text-muted-foreground">{modelName}</span> : null}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {length > TEXT_LIMIT * 0.8 && <span data-testid="team-count" className={cn("text-caption", tooLong ? "text-danger" : "text-muted-foreground")}>{length}/{TEXT_LIMIT}</span>}
@@ -442,24 +430,10 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
               </button>
             </div>
           </div>
-          {more && <div id="team-more-panel" data-testid="team-more-panel" className="flex flex-col gap-2 border-t border-line px-3 py-2">
-            <p className="text-caption text-muted-foreground">{run.active ? t("对话进行中，插话沿用当前方式。") : t("只对下一条消息生效，发送后回到群聊。")}</p>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Select value={shownMode} disabled={run.active} onValueChange={value => patch({ mode: pickedMode(value) })}>
-                <SelectTrigger size="sm" data-testid="team-mode" aria-label={t("本次讨论模式")} title={run.active ? t("讨论进行中，不能更改模式") : undefined} className="max-md:h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>{["chat", ...EXPLICIT_MODES].map(item => <SelectItem key={item} value={item} data-testid={`team-mode-${item}`}>{modeName(item)}</SelectItem>)}</SelectContent>
-              </Select>
-              {showRounds && <Select value={String(settings.rounds)} disabled={run.active} onValueChange={value => patch({ rounds: Number(value) })}>
-                <SelectTrigger size="sm" data-testid="team-rounds" aria-label={t("本次讨论轮数")} title={run.active ? t("讨论进行中，不能更改轮数") : t("含独立开场")} className="max-md:h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>{[1, 2, 3].map(n => <SelectItem key={n} value={String(n)} data-testid={`team-rounds-${n}`}>{n} {t("轮")}</SelectItem>)}</SelectContent>
-              </Select>}
-            </div>
-            {modelName && <span data-testid="team-model" title={`${t("仅本群使用此模型")}${colon()}${modelName}`} className="min-w-0 truncate text-caption text-muted-foreground">{t("本群专用模型")}{colon()}{modelName}</span>}
-          </div>}
         </div>
         <p data-testid="team-hint" className="mt-1 min-h-4 truncate text-caption text-muted-foreground">
           {targets.length > 0 ? `${t("本次点名")}${colon()}${targets.map(id => `@${personById.get(id)?.name ?? ""}`).join(" ")}`
-            : shownMode === "chat" ? t("未点名：成员自行决定是否回应") : t("未点名：按所选模式安排成员发言")}
+            : research.length ? t("可以继续聊天。研究完成后，成员会回复原消息。") : t("未点名：成员自行决定是否回应")}
         </p>
         {(problem || tooLong) && <p role="alert" data-testid="team-problem" className="text-caption text-danger">{problem || t("内容太长，请精简后再发送。")}</p>}
       </div>

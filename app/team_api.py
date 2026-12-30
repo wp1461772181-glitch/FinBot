@@ -162,7 +162,7 @@ class MessageIn(_Body):
 
 
 class ControlIn(_Body):
-    action: Literal["pause", "resume", "stop", "retry", "summarize"]
+    action: Literal["pause", "resume", "stop", "retry", "summarize", "cancel_task"]
     run_id: uuid.UUID
     task_id: uuid.UUID | None = None
     bot_id: uuid.UUID | None = None
@@ -275,7 +275,7 @@ def _message(owner: str, team_id: str, body: MessageIn) -> dict:
         known = {message["id"] for message in room.get("messages", [])}
         if any(message_id not in known for message_id in quote_ids):
             raise store.TeamError("quote_not_found", 404)
-        engine.enqueue(room, body.text, mentions, quote_ids, body.mode, body.rounds, str(body.request_id))
+        engine.enqueue(room, body.text, mentions, quote_ids, "chat", 1, str(body.request_id))
 
     room = store.edit(owner, team_id, change)
     _kick(owner, team_id)

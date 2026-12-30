@@ -115,7 +115,7 @@ export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, can
         <Button type="button" variant="secondary" data-testid="team-suggest" className="w-full sm:w-auto" disabled={asking || missing.length > 0} aria-busy={asking} onClick={() => void suggest()}>
           {asking ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Sparkles aria-hidden="true" />}{asking ? t("正在推荐阵容…") : t("让 AI 推荐阵容")}
         </Button>
-        <span className="text-caption text-muted-foreground">{t("会用掉 1 次模型请求，由已选的第一位成员（或高级设置里的首选成员）提出；只填入表单供你检查，不会直接创建群组。")}</span>
+        <span className="text-caption text-muted-foreground">{t("推荐会调用一次模型，只填写表单供你检查。")}</span>
       </div>
       {hint && <p data-testid="team-suggest-hint" className="m-0 text-caption text-muted-foreground">{hint}</p>}
       {notice && <p role={notice.kind === "error" ? "alert" : "status"} data-testid="team-suggest-notice" data-kind={notice.kind} className={notice.kind === "error" ? "m-0 text-caption text-danger" : "m-0 text-caption text-muted-foreground"}>{notice.text}</p>}

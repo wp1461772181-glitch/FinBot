@@ -7,7 +7,7 @@ export const MODE_PHRASE = { chat: "群聊", host: "主持讨论", parallel: "�
 export const DEFAULT_MODE = "chat";
 export const JOB_ACTIVITIES = ["listening", "typing", "researching"];
 export const SCHEDULE_KINDS = ["off", "daily", "weekly", "filing", "price_above", "price_below"];
-export const CONTROL_ACTIONS = ["pause", "resume", "stop", "retry", "summarize"];
+export const CONTROL_ACTIONS = ["pause", "resume", "stop", "retry", "summarize", "cancel_task"];
 export const MEMBER_MIN = 2;
 export const MEMBER_MAX = 6;
 export const ROUNDS_MIN = 1;
@@ -68,7 +68,7 @@ function readMsg(raw) {
   return {
     id: raw.id, run_id: typeof raw.run_id === "string" ? raw.run_id : null, kind: pick(MSG_KINDS, raw.kind, "system"),
     bot_id: typeof raw.bot_id === "string" ? raw.bot_id : null, author: text(raw.author), text: text(raw.text), created_at: text(raw.created_at),
-    mentions: strings(raw.mentions), quote_ids: strings(raw.quote_ids), sources: rows(raw.sources, readSource),
+    ...(isUuid(raw.task_id) ? { task_id: raw.task_id, task_title: text(raw.task_title) } : {}), mentions: strings(raw.mentions), quote_ids: strings(raw.quote_ids), sources: rows(raw.sources, readSource),
   };
 }
 
@@ -81,6 +81,12 @@ function readJob(raw) {
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id) return null;
   const job = { id: raw.id, bot_id: text(raw.bot_id), round: whole(raw.round, 1), assignment: text(raw.assignment), status: pick(JOB_STATUSES, raw.status, "failed"), error: text(raw.error) };
   if (JOB_ACTIVITIES.includes(raw.activity)) job.activity = raw.activity; // optional: absent for old jobs and for any unknown value
+  if (raw.background === true) {
+    job.background = true;
+    job.slot = whole(raw.slot, 0);
+    if (isUuid(raw.origin_id)) job.origin_id = raw.origin_id;
+    if (isUuid(raw.result_id)) job.result_id = raw.result_id;
+  }
   return job;
 }
 
@@ -90,6 +96,8 @@ function readRun(raw) {
     id: raw.id, status: pick(RUN_STATUSES, raw.status, "failed"), mode: pick(MODES, raw.mode, "host"), rounds: whole(raw.rounds, ROUNDS_DEFAULT), round: whole(raw.round, 1),
     question: text(raw.question), targets: strings(raw.targets), tasks: rows(raw.tasks, readJob), created_at: text(raw.created_at), updated_at: text(raw.updated_at),
     error: text(raw.error), calls: whole(raw.calls, 0),
+    ...(typeof raw.pause_reason === "string" ? { pause_reason: raw.pause_reason } : {}),
+    ...(Number.isInteger(raw.window_calls) ? { window_calls: raw.window_calls } : {}),
     ...(isUuid(raw.coordinator_id) ? { coordinator_id: raw.coordinator_id } : {}),
   };
 }
@@ -172,6 +180,7 @@ export function sendProblem(body) {
 
 export function controlProblem(body) {
   const optional = (value) => value === undefined || isUuid(value);
+  if (body.action === "cancel_task" && !isUuid(body.task_id)) return "这个操作无效，请刷新页面后重试。";
   if (!CONTROL_ACTIONS.includes(body.action) || !isUuid(body.run_id) || !optional(body.task_id) || !optional(body.bot_id)) return "这个操作无效，请刷新页面后重试。";
   return null;
 }

@@ -54,6 +54,9 @@ function botNameOf(bots: Bot[], botId: string | null | undefined): string {
 function activityText(room: Room | null, bots: Bot[], t: (text: string) => string): string {
   const live: LiveActivity | null = liveActivity(room);
   if (!live) return "";
+  if (live.others > 0 && room?.run?.tasks.some(j => j.background && j.status === "running")) {
+    return t("群里有研究正在进行");
+  }
   const name = botNameOf(bots, live.botId);
   return t(activityPhrase(live, name !== "")).replace("{name}", name).replace("{n}", String(live.others + 1));
 }
@@ -361,7 +364,7 @@ export function TeamPage() {
         <DrawerHeader className="flex-row items-center justify-between gap-2 border-b border-line py-2 pr-2">
           <div className="min-w-0">
             <DrawerTitle className="text-title-s">{t("群详情")}</DrawerTitle>
-            <DrawerDescription id="team-progress-description" className="sr-only">{t("这一轮研究的分工与进展，以及群里的笔记。")}</DrawerDescription>
+            <DrawerDescription id="team-progress-description" className="sr-only">{t("群聊动态、后台研究和共享笔记。")}</DrawerDescription>
           </div>
           <DrawerClose asChild><Button type="button" variant="ghost" size="icon" data-testid="team-progress-close" aria-label={t("关闭")} className="size-11"><X aria-hidden="true" /></Button></DrawerClose>
         </DrawerHeader>

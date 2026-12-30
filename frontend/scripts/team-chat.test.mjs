@@ -210,10 +210,10 @@ test("the group-only model name is read when set and ignored otherwise", async (
   assert.equal(groupModelName(null), "");
 });
 
-test("TeamChat hides the rounds selector outside free/review/debate, locks mode and rounds during a run, and shows topic and model", () => {
+test("the composer keeps topic, model and pinning without a rounds selector", () => {
   const source = readFileSync(new URL("../src/app/teams/TeamChat.tsx", import.meta.url), "utf8");
-  assert.match(source, /showRounds && <Select[^>]*disabled=\{run\.active\}/);
-  assert.match(source, /<Select value=\{shownMode\} disabled=\{run\.active\}/);
+  assert.doesNotMatch(source, /showRounds|shownMode|team-rounds/);
+  assert.match(source, /data-testid="team-open-research"/);
   assert.match(source, /data-testid="team-chat-topic"/);
   assert.match(source, /data-testid="team-model"/);
   assert.match(source, /pinText\(m\.text/);
@@ -350,15 +350,11 @@ test("TeamChat: no default report, host or progress clutter; the status bar only
   assert.match(source, /NOTABLE_STATUS[^\n]*paused[^\n]*partial[^\n]*failed/);
 });
 
-test("TeamChat: the composer is chat by default, never from the room's saved mode, and the task modes sit behind 更多", () => {
+test("the composer has no discussion modes or round selectors", () => {
   const source = chatSource();
-  assert.doesNotMatch(source, /room\.mode/);
-  assert.match(source, /sendSettings\(\{ mode: draft\.mode,/);
-  assert.match(source, /data-testid="team-more"[^>]*aria-expanded=\{more\}/);
-  assert.match(source, /\{more && <div id="team-more-panel"[\s\S]*?data-testid="team-mode"/);
-  assert.match(source, /\["chat", \.\.\.EXPLICIT_MODES\]/);
-  // after a successful send the draft (and its one-shot mode) is cleared and the panel closed
-  assert.match(source, /drafts\.clear\(room\.id\);[^\n]*setMore\(false\)/);
+  assert.doesNotMatch(source, /team-mode"|team-rounds|EXPLICIT_MODES|team-more-panel/);
+  assert.match(source, /team-open-research/);
+  assert.match(source, /drafts.clear/);
 });
 
 test("TeamChat: a prominent stop through the required onStop prop, shown while the run is live, with interjection left open", () => {
@@ -389,7 +385,7 @@ test("TeamChat: one status row, no leader copy, the empty help says every member
   assert.equal((source.match(/data-testid="team-activity"/g) ?? []).length, 1, "one status row, not two indicators");
   assert.match(source, /\{run\.active && <div data-testid="team-activity"/);
   assert.match(source, /t\("直接发言，每位成员会各自看情况决定是否加入。用 @名字 点名，对方会先回答。"\)/);
-  assert.match(source, /data-testid="team-chat-help"[^\n]*t\("没有固定的主持人。需要分工时，直接说出来，例如“请某某牵头整理”，只在这件事上临时协调。"\)/);
+  assert.match(source, /data-testid="team-chat-help".*分头查资料/);
   assert.doesNotMatch(source, /大家会像群聊一样接话|下一位|轮到|nextSpeaker|next_speaker/);
   assert.doesNotMatch(source, /\.memo\b|\bmemo:/, "the owner-only member memo never shows in the chat");
   assert.match(source, /data-testid="team-stop"/, "stop stays");

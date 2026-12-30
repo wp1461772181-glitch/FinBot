@@ -71,8 +71,8 @@ export async function updateTeam(id: string, config: Config, version: number): P
 export async function sendTeam(id: string, body: Send): Promise<Room> {
   const path = teamPath(id, "/messages");
   refuse(sendProblem(body));
-  const { text, mentions, quote_ids, mode, rounds, request_id } = body;
-  return room(await call("send", path, { method: "POST", body: { text, mentions, quote_ids, mode, rounds, request_id } }));
+  const { text, mentions, quote_ids, request_id } = body;
+  return room(await call("send", path, { method: "POST", body: { text, mentions, quote_ids, request_id } }));
 }
 
 export async function controlTeam(id: string, body: Control): Promise<Room> {
