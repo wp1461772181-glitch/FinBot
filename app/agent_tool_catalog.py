@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal,Annotated
-from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
+from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator,model_serializer
 from .agent_tools import SymbolArgs
 from .agent_workflow.fp_flags import flag
 from . import thesis_metrics
@@ -97,8 +97,20 @@ PAGE_PATHS={'overview':'/research','predictions':'/research/forecasts','material
             'settings_models':'/settings/models','settings_notifications':'/settings/notifications','settings_appearance':'/settings/appearance',
             'settings_data':'/settings/data','settings_account':'/settings/account','routines':'/routines','work':'/routines?tab=work',
             'portfolio':'/portfolio','bots':'/assistant/bots','skills':'/assistant/skills','news':'/assistant/news','backstage':'/backstage'}
+VIEW_PAGES=('routines','portfolio','memory')      # phase 5.0: the only pages that can also be shown as a live view, inline in the chat or in the side panel
 class PageArgs(Args):
     page:Literal[tuple(PAGE_PATHS)]=Field(description="settings_models: models and their keys; settings_notifications: where messages go (Telegram, WeChat); settings_account: login; routines / work: tasks, 手上的事; portfolio: holdings; bots, skills, news, knowledge, memory: the assistant's pages; backstage: the records.")
+    display:Literal['inline','panel','page']|None=Field(default=None,description="Only for routines, portfolio, memory, and only when he asks to see them here: inline = a live view in the chat, panel = the side panel (he said 右边 / 侧边). Leave out, or 'page', to navigate to the page as before.")
+    @model_validator(mode='after')
+    def view_pages_only(self):
+        if self.display in {'inline','panel'} and self.page not in VIEW_PAGES:raise ValueError('display inline/panel is only for routines, portfolio and memory')
+        if self.display=='page':self.display=None      # 'page' is the old navigation: it validates to the old shape
+        return self
+    @model_serializer(mode='wrap')
+    def old_shape(self,handler):
+        data=handler(self)
+        if data.get('display') is None:data.pop('display',None)      # a call without display dumps exactly {'page': ...}, as before
+        return data
 class StockArgs(SymbolArgs):pass
 class CardArgs(Args):
     question:str=Field(min_length=1,max_length=400)
@@ -549,7 +561,7 @@ EXTRA=(
  ('add_to_research_queue',QueueArgs,'reversible','Add a requested symbol: owner database requires server confirmation; guest browser-local queue needs no server write.'),
  ('remove_from_research_queue',QueueArgs,'reversible','Remove a requested symbol, keeping materials and history. Owner database requires server confirmation; guest browser-local only.'),
  ('select_stock',StockArgs,'client','Select the current stock in the browser without fetching new data.'),
- ('open_page',PageArgs,'client',"Open a page of the web app for the owner without changing anything: on the web it opens; on Telegram or WeChat give him the link the result carries. Use it for what only he may do himself: a model key, a login, a Telegram or WeChat binding — you never fill those, and he should not paste them into the chat; open the page and tell him what to put where."),
+ ('open_page',PageArgs,'client',"Open a page of the web app for the owner without changing anything: on the web it opens; on Telegram or WeChat give him the link the result carries. Use it for what only he may do himself: a model key, a login, a Telegram or WeChat binding — you never fill those, and he should not paste them into the chat; open the page and tell him what to put where. For routines, portfolio or memory only, when he asks to see them here (display=inline, a live view in the chat) or beside the chat (display=panel), pass display; the result says whether a live view was shown. It carries no rows: read data with the query tools. Without display it navigates, as before."),
  ('ask_user',CardArgs,'card','Ask for a missing entity or let the user choose between options. Use when the reference is ambiguous.'),
  ('use_result_set',ExistingArgs,'card','Select exact one-based positions from a returned result set, then summarize them (for a set from an earlier turn: results returned in this turn are already numbered evidence, so cite their [n]) or propose a confirmed import/analyze/index.'),
  ('fetch_sec',FilingWriteArgs,'costly','Propose fetching a saved SEC filing original. Server confirmation required; optional accession or latest form.'),

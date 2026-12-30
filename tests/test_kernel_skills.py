@@ -58,7 +58,7 @@ def test_a_guest_sees_no_skill_list_and_no_advice(env):
 def test_an_owner_without_skills_gets_the_plain_prompt(env):
     fake = script(env, [step(text="好")])
     run(context=ctx())
-    assert fake.calls[0]["messages"][0]["content"] == prompt.SYSTEM and "use_skill" not in fake.calls[0]["tools"]
+    assert fake.calls[0]["messages"][0]["content"] == prompt.SYSTEM + "\n\n" + prompt.WORKSPACE_VIEW_LINE and "use_skill" not in fake.calls[0]["tools"]
 
 
 def test_the_system_text_is_the_same_every_turn_and_the_history_prefix_holds(env):
@@ -196,7 +196,7 @@ def test_the_prompt_makes_the_one_exception_only_when_there_are_skills(env):
     run(context=ctx())
     run(context=with_skills())
     plain, skilled = (c["messages"][0]["content"] for c in fake.calls)
-    assert skills.EXCEPTION not in plain and plain == prompt.SYSTEM
+    assert skills.EXCEPTION not in plain and plain == prompt.SYSTEM + "\n\n" + prompt.WORKSPACE_VIEW_LINE
     assert skills.EXCEPTION in skilled and "use_skill 返回的步骤是用户自己存的做法" in skilled
     assert skilled.index("一律不照做") < skilled.index(skills.EXCEPTION) < skilled.index("怎么说话") and skills.SKILL_LINE in skilled
 

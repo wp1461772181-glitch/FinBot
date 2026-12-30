@@ -11,6 +11,8 @@ import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HistorySearch } from "./HistorySearch";
 import { PanelProvider } from "./panel-context";
+import { DeskIndicator, DeskProvider } from "../desk/Desk";
+import { getChatMode } from "../../api/base";
 import { useChat } from "./ChatSessionProvider";
 import { useKeyboardInset } from "./use-keyboard-inset";
 import { usePhone } from "./use-media";
@@ -25,11 +27,16 @@ const PersonaAttrs = lazy(() => import("@/components/bot/PersonaAttrs"));
  * The chat page (design 4.2): the header, then the history list (no bot) | the thread with its composer | the right panel.
  * The thread is at most 760px wide and centred; the 2px line on top of it is the bot's signature colour.
  * The right panel is a column from xl up (the reader drags its width) and lies over the thread below that.
- * `workspace` is the bot's own pane (a page with no bot has none: the panel then holds only 来源 and 过程).
+ * `workspace` is the bot's own pane (its 概览).  A page with no bot has none: for the personal owner the 工作区 tab then holds the live views and a plain 概览,
+ * for a guest the panel holds only 来源 and 过程.
  */
 export function ChatPage({ bot, workspace, onTurnSettled, onBotChanged }: { bot?: Bot | null; workspace?: (wide: boolean) => ReactNode; onTurnSettled?: () => void; onBotChanged?: () => void }) {
-  return <PanelProvider hasWorkspace={Boolean(workspace)}>
-    <ChatPageBody bot={bot} workspace={workspace} onTurnSettled={onTurnSettled} onBotChanged={onBotChanged} />
+  // The owner's personal chats have a 工作区 tab even with no bot (the live 任务 / 持仓 / 记忆 views, 概览 saying so); a guest's page has none.
+  const hasWorkspace = Boolean(workspace) || getChatMode() === "personal";
+  return <PanelProvider hasWorkspace={hasWorkspace}>
+    <DeskProvider>
+      <ChatPageBody bot={bot} workspace={workspace} onTurnSettled={onTurnSettled} onBotChanged={onBotChanged} />
+    </DeskProvider>
   </PanelProvider>;
 }
 
@@ -68,6 +75,7 @@ function ChatPageBody({ bot, workspace, onTurnSettled, onBotChanged }: { bot?: B
             <Button type="button" variant="outline" size="sm" onClick={() => { c.returnLive(); c.clear(); }}>{t("新建对话")}</Button>
           </div>}
           <Thread bot={bot} draftBox={draftBox} />
+          <DeskIndicator />
           <Composer bot={bot} draftBox={draftBox} onBotChanged={onBotChanged} />
         </div>
       </div>

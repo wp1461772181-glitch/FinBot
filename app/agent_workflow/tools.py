@@ -108,6 +108,18 @@ async def search_knowledge(args,context):
     return out
 
 
+VIEW_DISPLAYS=('inline','panel')
+def _open_page_note(args,*,emitted):
+    """What the model is told about a live view (display inline/panel, phase 5.0): it is the owner's 实时视图, this tool call carries none of
+    its rows, and where nothing can be shown (no emit sink, a bridge) the link is what he gets.  A plain navigation has no note: its row is the old one."""
+    display=args.get('display')
+    place='对话里' if display=='inline' else '右侧面板'
+    if not emitted:
+        return {'kind':'navigation','note':'这里不能显示实时视图：把 link 给他，让他在网页上打开，不要说已经在对话里展示了。'}
+    return {'kind':'live_view','display':display,'note':f'已在{place}给他展示了「{args["page"]}」的实时视图（他的数据由页面实时读取，不是快照）。'
+            '这次调用没有返回任何行：在下一轮的上下文里系统告诉你他看到了什么，或你用查询工具读到之前，不要假设你知道视图里有哪些行，也不要凭空描述内容。'
+            '如果还要分析，用查询类工具读取真实数据。'}
+
 async def invoke(name,args,context,*,emit=None,page_chars=None):
     scope=getattr(context,'tool_scope',None)
     if scope is not None and name not in scope:return error('tool_not_in_bot_scope')
@@ -350,15 +362,20 @@ async def _dispatch(name,args,context,is_owner,emit,page_chars=None):
             action={'event':'client_action','id':str(uuid.uuid4()),'action':'queue_sync','symbols':symbols}
             if emit:await emit(action)
             return result([{'symbols':symbols}],'owner queue')
+    if name=='open_page' and args.get('display') in VIEW_DISPLAYS and not is_owner:return error('owner_login_required')
     if name in {'select_stock','open_page'}:
         action={'event':'client_action','id':str(uuid.uuid4()),'action':name,**args}
-        if emit:await emit(action)
+        # A bridge (Telegram, WeChat) has no page to show a live view in, even where an emit sink exists: it gets the link, never the view.
+        bridge=name=='open_page' and args.get('display') in VIEW_DISPLAYS and getattr(context,'via',None) in ('telegram','wechat')
+        if emit and not bridge:await emit(action)
         if name=='open_page':
             # The web opens it from the event; a bridge has no page to open, so the link goes back to the model to hand on.
             from ..agent_tool_catalog import PAGE_PATHS
             base=os.getenv('FINBOT_WEB_URL','').strip()
             if not base.startswith('https://'):base=WEB_URL_DEFAULT
-            return result([{'client_action':action,'page':args['page'],'link':f"{base.rstrip('/')}/#{PAGE_PATHS[args['page']]}"}],'browser')
+            row={'client_action':action,'page':args['page'],'link':f"{base.rstrip('/')}/#{PAGE_PATHS[args['page']]}"}
+            if args.get('display') in VIEW_DISPLAYS:row.update(_open_page_note(args,emitted=bool(emit) and not bridge))   # a plain navigation keeps its old row
+            return result([row],'browser')
         return result([{'client_action':action}],'browser')
     if name=='review_filing':
         from ..models import SecFilingInventory

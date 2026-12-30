@@ -1,6 +1,10 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from "react";
 import { Check, Copy, LoaderCircle, Pencil, Quote, ThumbsDown, ThumbsUp } from "lucide-react";
 import { MemorySources } from "./MemorySources";
+import { DeskInline } from "../desk/Desk";
+import { DeskReopen } from "../desk/DeskMessage";
+import { getChatMode } from "../../api/base";
+import { parseWorkspaceView } from "../../workspace-view.mjs";
 import { confirm } from "@/components/state/confirm";
 import { notify } from "@/components/state/notify";
 import { editQuestion } from "../../attachment-drafts.mjs";
@@ -112,6 +116,8 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
   const time = m.started_at ? new Date(m.started_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   const copiedHere = copy.copied === i;
   const sourceCount = roundSources(m).length;
+  // Phase 5.0: a live view under the answer (routines, portfolio, memory), for the owner's own thread only.
+  const parsedView = parseWorkspaceView(m.workspace_view), liveView = parsedView && getChatMode() === "personal" && c.verified && !c.archiveView && !m.queued_ahead ? parsedView : null;
   // Two answers can be running at once (a message sent meanwhile that gets its own): each knows it is running, the line's state does not say which.
   const running = Boolean(m.live);
   const lineState = doneLineState(m, { streaming: streaming || running, ended });
@@ -135,6 +141,9 @@ export function Message({ m, i, last, bot, streaming, copy, draftBox, turnIndex,
     {/* 3. text (4. public marks ride inside it as links) */}
     {m.content && <div data-answer-text="" data-paused={m.paused || undefined} {...(quotable ? quoteSource : {})} className={m.paused ? "opacity-60" : undefined}><AnswerBody m={m} i={i} streaming={streaming} draftBox={draftBox} /></div>}
     <SentChips items={m.files} made />
+    {liveView && <div data-testid="workspace-view" data-kind={liveView.kind} data-display={liveView.display} onClick={(event) => event.stopPropagation()}>{liveView.display === "panel"
+      ? <DeskReopen kind={liveView.kind} />
+      : <DeskInline kind={liveView.kind} viewId={m.turn_id ?? m.id ?? m.client_key ?? `message-${i}`} />}</div>}
     {m.paused && <p data-testid="paused-note" role="status" className="text-small text-muted-foreground">{t("写到这里先停下了：你刚发的消息在处理，处理完会接着答。")}</p>}
     {/* 5. confirmation card: folds to a line once answered or past its time */}
     {m.clarification && <div onClick={(event) => event.stopPropagation()}><OptionalChunk><Suspense fallback={<Skeleton className="h-24 w-full" />}>

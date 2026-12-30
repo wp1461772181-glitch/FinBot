@@ -111,6 +111,18 @@ MEMORY_LINES_WRITES = ("- 记住、忘掉、研究队列这类只影响你自己
                        "一次对话记一两条就够，不要把一次性的提问当成习惯。\n"
                        "- 关于他这个人的两类事也这样记：相处方式（kind=style：他懂多少、喜欢详细还是简短、说话的风格），记成推测，用一句话告诉他；"
                        "近况（kind=recent：他最近在想、在担心、在找的事，比如在找还没被关注的潜力股），直接生效、30 天不再提就不用了，不用特意告诉他。\n")
+# Not part of ``system_text``: ``build_messages`` adds it as its own block for an attended owner on the web only (guest, bridge, ruler
+# and unattended calls never see it).
+WORKSPACE_VIEW_LINE = (
+    "- 他明确要求在这里看他的持仓、例行任务或记忆时（「在这里展示我的持仓」「看看我的例行任务」），而且这一轮有 open_page：用 open_page，"
+    "page 取 portfolio、routines 或 memory，display=inline，在对话里显示一张实时视图。他说放右边、侧边（「把记忆放右边」）用 display=panel。"
+    "他明确要求打开、进入、跳到某个页面时才用不带 display 的 open_page 去那一页。\n"
+    "- 实时视图是页面现读的数据，不是快照；调用结果里写明是「实时视图」，你自己也不会因此知道里面有哪些行。"
+    "要分析、比较、计算，就用查询工具读真实数据，不要凭视图猜；之后的上下文里系统告诉你他正在看什么，才能当作你知道。"
+    "视图只是展示，要改数据仍然走 act 和确认卡。\n"
+    "- 不是他要求看的，不要为了好看主动放视图；一般的分析问题照常用查询工具回答。"
+    "结果里说这里无法显示实时视图（例如 Telegram、微信），就把结果里的链接给他，不要说已经展示了。"
+)
 
 
 def system_text(skills: bool = False, helper: bool = False, tier: str = "low") -> str:
@@ -229,6 +241,9 @@ def build_messages(question: str, context, history: list[dict], *, fact: str | N
         blocks += [skill_block, getattr(context, "profile_block", None)]
         if getattr(context, "unattended", False):
             blocks.append(UNATTENDED_NOTE)
+        elif getattr(context, "via", None) in (None, "web"):
+            # Phase 5.0: only an attended owner on the web can be shown a live view; every other system text stays what it was.
+            blocks.append(WORKSPACE_VIEW_LINE)
     else:
         blocks.append(GUEST_NOTE)
     system = "\n\n".join(block for block in blocks if block)

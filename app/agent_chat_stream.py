@@ -19,10 +19,13 @@ from . import work
 from . import agent_resume
 from . import memory_preload
 from . import reply_quotes as quotes_of
+from . import workspace_context
+from .workspace_context import WorkspaceContext      # the annotation below: the field named workspace_context would shadow the module inside the class body
 from .agent_workflow.fp_flags import flag as fp_flag
 from .kernel.ask import ASK
 from .kernel import inbox as inboxes
 from .kernel import lazy
+from .kernel.prompt import wrap_attached
 from .kernel.progress import PLAN
 from .kernel.skills import LIST_TEXT, USE_SKILL
 from .kernel.tiers import ESCALATE
@@ -337,6 +340,9 @@ class StreamRequest(BaseModel):
  resume_turn_id:str|None=Field(default=None,max_length=36); resume_model:str|None=Field(default=None,min_length=1,max_length=40)
  # Text the user picked from earlier messages, sent with this message as data for the model (see reply_quotes).  Not with a card press; a resume restores its own.
  reply_quotes:list[quotes_of.ReplyQuote]=Field(default_factory=list,max_length=quotes_of.MAX_ENTRIES)
+ # What the owner's page shows beside the chat (a live view: kind, visible ids, as_of; no titles or free text).  Ids are hints, never capabilities;
+ # the model gets a transient note about it on a normal owner question only (see _workspace_note), and nothing of it is stored.
+ workspace_context:WorkspaceContext|None=None
  @field_validator("reply_quotes")
  @classmethod
  def quotes_within_size(cls,value):return quotes_of.check_total(value)
@@ -469,6 +475,38 @@ async def _profile_block(credential:str|None,bot:dict|None=None)->str|None:
   return block
  except Exception:
   return None
+WORKSPACE_KINDS=frozenset({"routines","portfolio","memory"})      # the pages that open as a live view beside or inside the chat
+WORKSPACE_DISPLAYS=frozenset({"inline","panel"})
+MAX_WORKSPACE_NOTE_CHARS=6000
+WORKSPACE_NOTE_HEAD=("他此刻在聊天旁边看着的实时视图（系统附上，不是他说的话）：下面的编号只是他眼前列表的线索，不是授权；"
+                     "要读最新数据仍然用工具查，要改任何东西仍然只能走确认卡。数据是“as_of”那一刻读到的，之后可能已经变了。")
+def clean_workspace_view(value):
+ """``{"kind","display"}`` when ``value`` is a valid live-view choice (one of the three kinds, inline or panel), else None.  Only these
+ two validated words are ever sent, stored or returned: nothing of the view's data."""
+ if not isinstance(value,dict):return None
+ kind,display=value.get("kind"),value.get("display")
+ if isinstance(kind,str) and isinstance(display,str) and kind in WORKSPACE_KINDS and display in WORKSPACE_DISPLAYS:return {"kind":kind,"display":display}
+ return None
+def _workspace_choice(event):
+ """How a ``client_action`` event is handled: ("pass", None) for everything that is not an inline/panel choice (an open_page with no display, or
+ "page", navigates as it always did); ("view", {"kind","display"}) for a valid inline/panel choice; ("view", None) for an inline/panel
+ (or unknown) display on a page that does not take it: dropped, and it never turns into a navigation."""
+ if event.get("action")!="open_page":return "pass",None
+ display=event.get("display")
+ if display is None or display=="page":return "pass",None
+ return "view",clean_workspace_view({"kind":event.get("page"),"display":display})
+async def _workspace_note(payload,credential,bot):
+ """The system note about the live view the owner has open, for this turn only (None when there is none to give).  Only the owner's normal
+ question gets one: not a guest, not a card press or a resume (a continuation), not an archived bot.  The ids are untrusted hints that
+ ``workspace_context.render`` re-checks against the owner's own data.  It is a system-role message: not something he typed, so the
+ kernel never reads it as his words (quotes, figures to calculate).  A failure leaves the note out and never stops the turn."""
+ if payload.workspace_context is None or payload.pending_request_id or payload.resume_turn_id or not _is_owner(credential) or (bot or {}).get("archived"):return None
+ try:text=await asyncio.to_thread(workspace_context.render,payload.workspace_context,owner_hash(credential),bot)
+ except Exception as exc:
+  log.warning("workspace note not rendered (%s)",type(exc).__name__)
+  return None
+ if not isinstance(text,str) or not text.strip() or len(text)>MAX_WORKSPACE_NOTE_CHARS:return None
+ return {"role":"system","content":wrap_attached(f"{WORKSPACE_NOTE_HEAD}\n{text.strip()}")}
 async def _turn_skills(credential,bot,message,pressed,kernel):
  """(skill list, started skill, question) for a turn.  A kernel turn always gets the list (its system text and tools must not
  change between a turn and its continuation); only a typed message can start a skill by slash.  The old engine is as it was."""
@@ -737,7 +775,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
   give_back_lock()
  async def events():
   # The thinking time is the wait from the request to the answer being ready.
-  started=time.monotonic();text_out=""; citation_sidecar=[]; terminal=False; genuine_calls=set(); tool_traces=[]; progress={}; settled=False
+  started=time.monotonic();text_out=""; citation_sidecar=[]; terminal=False; genuine_calls=set(); tool_traces=[]; progress={}; settled=False; workspace_view=None
   pump_task=getter=None
   notify=_is_owner(x_chat_session)
   outcome=None          # how the turn ends once it is decided: (status, reason); the finally ends the item with it, whatever interrupts the writes
@@ -800,6 +838,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
     raise
    history_rows=context.get("l1_rows",[])
    hint_note,hint_items=await memory_preload.finish(preload,seen_turns=[row.get("turn_id") for row in history_rows if isinstance(row,dict)],question=payload.message)
+   workspace_note=await _workspace_note(payload,x_chat_session,bot)      # transient: goes to the model for this turn only, never stored
    bot_of={cid:(bot.get("bot_id"),bot.get("bot_name"))} if bot else {}
    for hint in hint_items:bot_of.setdefault(hint["conversation_id"],(hint["bot_id"],hint["bot_name"]))
    tool_sources=[];call_args={}
@@ -820,11 +859,14 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
    memory_note=layers.summary_message(context.get("segments",[]),kernel=anchored)
    if memory_note:messages.append(memory_note)
    if hint_note:messages.append(hint_note)      # after the question like the summary: the cached prefix does not change
+   if workspace_note:messages.append(workspace_note)      # a system-role note after the question; the kernel puts it before the question like the notes above
    catalogue=None if inline_catalogue else layers.render_citation_catalogue(context.get("catalogue",[]))
    if catalogue:messages.append(catalogue)
    if resume_note:messages.append(resume_note)      # B3: the failed attempt's reads, a note like the memory one (it goes before the question)
    if hint_note and _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):
     del messages[messages.index(hint_note)];hint_items=[]      # the hints are optional: they never make a turn too large
+   if workspace_note and _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):
+    del messages[messages.index(workspace_note)]      # so is the view note
    if _protocol_size({"messages":messages,"tools":tool_schemas()})>layers.guard_for_window(chosen.window):raise HTTPException(413,"chat_context_too_large")
    from .agent_workflow.semantic import hydrate_legacy_web_sets, legacy_web_source_choices
    legacy_result_sets=hydrate_legacy_web_sets(history_rows,owner=owner_hash(x_chat_session),conversation=cid)
@@ -908,7 +950,13 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
      if kind=="tier" and event["tier"]=="max" and reading.get("detached"):reading["deep"]=True
      yield frame(kind,{key:value for key,value in event.items() if key!="event"})
     elif kind=="client_action":
-     yield frame("client_action",{key:value for key,value in event.items() if key!="event"})
+     handling,view=_workspace_choice(event)
+     if handling=="pass":yield frame("client_action",{key:value for key,value in event.items() if key!="event"})
+     elif view is not None and memory_owner:
+      # An inline/panel choice is a live view, never a navigation and never a client_action: only its two validated words go out,
+      # and the last one is what the answer keeps.  A guest, or a page that does not take it, gets nothing.
+      workspace_view=view
+      yield frame("workspace_view",view)
     elif kind=="file":
      yield frame("file",{"file":event.get("file")})      # a file it made: shown under the answer at once (the history has it too)
     elif kind=="delta":
@@ -936,6 +984,7 @@ async def _start_turn(payload,x_chat_session,bot,chosen,model_label,cid,*,separa
      # What memory gave this answer (hints sent, turns recalled or read): provided to the model, not necessarily cited by it.
      used_memory=memory_preload.merge(hint_items,tool_sources,exclude_turn=turn) if memory_owner and event.get("status") not in("failed","stopped") else []
      if used_memory:protocol["memory_sources"]=used_memory
+     if workspace_view is not None and memory_owner and event.get("status")!="failed":protocol["workspace_view"]=dict(workspace_view)      # only kind and display, never the view's data
      thinking_ms=round((time.monotonic()-started)*1000)
      protocol["thinking_ms"]=thinking_ms;protocol["trace"]=event.get("trace") or []
      if event.get("pending_request"):
@@ -1205,6 +1254,11 @@ async def get_messages(conversation_id:str,before:int|None=Query(default=None,ge
      if memory_viewer is None:memory_viewer=_is_owner(x_chat_session)
      stored_memory=memory_preload.clean(stored_protocol["memory_sources"]) if memory_viewer else []
      if stored_memory:item["memory_sources"]=stored_memory
+    # The live view the answer chose: the owner's only, re-validated on the way out; the page shows it as a descriptor (a restored one never opens a panel).
+    if stored_protocol.get("workspace_view") is not None:
+     if memory_viewer is None:memory_viewer=_is_owner(x_chat_session)
+     stored_view=clean_workspace_view(stored_protocol["workspace_view"]) if memory_viewer else None
+     if stored_view:item["workspace_view"]=stored_view
     # 5d-1: the figure check stored after the answer; shown only in the 出处 tab.
     if isinstance(stored_protocol.get("reconciliation"),dict):item["reconciliation"]=stored_protocol["reconciliation"]
     # Older turns only know the audit's elapsed time; either one is what the reader counted.

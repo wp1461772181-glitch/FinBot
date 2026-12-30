@@ -43,13 +43,15 @@ test("text drafts of a personal login live under an opaque id and leave with the
 
 test("the draft id is kept for the same login and rotated for another", () => {
   const local = memory();
-  login(local, "c1");
+  // Use distinctive non-hex logins: the random hex UUID owner id can naturally
+  // contain short strings like "c1", which made the includes() check flaky.
+  login(local, "qa-owner-one");
   const first = ensureDraftOwner(local);
-  assert.ok(first && !first.includes("c1"));
-  login(local, "c1");
+  assert.ok(first && !first.includes("qa-owner-one"));
+  login(local, "qa-owner-one");
   assert.equal(draftOwnerId(local), first);
   saveDraft("local", "x", local);
-  login(local, "c2");
+  login(local, "qa-owner-two");
   assert.deepEqual(draftKeys(local), [], "the earlier login's drafts are deleted");
   assert.notEqual(ensureDraftOwner(local), first);
   assert.equal(ensureDraftOwner(memory()), "", "a guest has no draft id");
