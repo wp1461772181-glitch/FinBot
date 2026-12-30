@@ -7,6 +7,8 @@ import pytest
 from app import team_store as store
 from app.database import SessionLocal
 
+_MISSING = object()
+
 
 @pytest.fixture(autouse=True)
 def table(disposable_database, monkeypatch):
@@ -71,6 +73,57 @@ def test_rounds_default_to_two_and_defaults_are_safe(owner):
     room = store.create(owner, cfg)
     assert room["rounds"] == 2 and room["temporary"] is False and room["schedule"]["kind"] == "off"
     assert (owner, room["id"]) not in store.owners_due()
+
+
+def test_chat_mode_is_valid_and_the_default_when_mode_is_omitted(owner):
+    assert store.MODES[0] == "chat" and set(store.MODES) >= {"host", "parallel", "debate", "review", "free"}
+    explicit = store.create(owner, config(mode="chat"))
+    assert explicit["mode"] == "chat"
+    cfg = config()
+    del cfg["mode"], cfg["rounds"]
+    room = store.create(owner, cfg)
+    assert room["mode"] == "chat" and room["rounds"] == store.DEFAULT_ROUNDS
+    assert store.clean_config({k: v for k, v in config().items() if k != "mode"})["mode"] == "chat"
+
+
+@pytest.mark.parametrize("mode", ["host", "parallel", "debate", "review", "free"])
+def test_explicit_old_modes_are_kept_and_stored_rooms_are_not_rewritten(owner, mode):
+    room = store.create(owner, config(mode=mode))
+    assert room["mode"] == mode and store.get(owner, room["id"])["mode"] == mode
+    saved = store.edit(owner, room["id"], lambda r: r.update(topic="换个话题"))
+    assert saved["mode"] == mode and saved["topic"] == "换个话题"
+    switched = store.edit(owner, room["id"], lambda r: r.update(mode="chat"))
+    assert switched["mode"] == "chat"
+
+
+def test_public_keeps_job_activity_only_for_the_three_known_names(owner):
+    room = store.create(owner, config())
+    ids = [m["bot_id"] for m in room["members"]]
+
+    def work(r):
+        jobs = [{"id": f"j{n}", "bot_id": ids[0], "round": 1, "assignment": "", "status": "running", "error": "", "_lease": "z",
+                 **({"activity": a} if a is not _MISSING else {})}
+                for n, a in enumerate(("listening", "typing", "researching", "dancing", None, _MISSING))]
+        jobs[1].update(reply_to="m1", direct=True)
+        r["run"] = {"id": "run-1", "status": "running", "mode": "chat", "rounds": 2, "round": 1, "question": "q", "targets": [],
+                    "tasks": jobs, "created_at": store.now(), "updated_at": store.now(), "error": "", "calls": 0}
+
+    saved = store.edit(owner, room["id"], work)
+    assert [j.get("activity", _MISSING) for j in saved["run"]["tasks"]] == ["listening", "typing", "researching", "dancing", None, _MISSING]
+    shown = store.public(store.get(owner, room["id"]))["run"]["tasks"]
+    assert [j.get("activity", _MISSING) for j in shown] == ["listening", "typing", "researching", _MISSING, _MISSING, _MISSING]
+    assert shown[1]["reply_to"] == "m1" and shown[1]["direct"] is True and "_lease" not in shown[1]
+    assert store.public(store.get(owner, room["id"]), summary=True)["run"]["tasks"][0]["activity"] == "listening"
+
+
+def test_chat_style_reply_message_keeps_report_kind_and_quote_ids(owner):
+    room = store.create(owner, config(mode="chat"))
+    ids = [m["bot_id"] for m in room["members"]]
+    first = store.blank_message("user", "大家怎么看？")
+    reply = store.blank_message("report", "我不同意。", run_id="r1", bot_id=ids[1], author="乙", quote_ids=[first["id"]])
+    store.edit(owner, room["id"], lambda r: r["messages"].extend([first, reply]))
+    shown = store.public(store.get(owner, room["id"]))["messages"][1]
+    assert shown["kind"] == "report" and shown["quote_ids"] == [first["id"]]
 
 
 @pytest.mark.parametrize("mutate,code", [

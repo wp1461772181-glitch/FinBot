@@ -1,8 +1,11 @@
 // Pure wire helpers of the research-group client (no React, no fetch): what the server may send is cleaned here,
 // and what the browser sends is checked here first, so a bad request never leaves the page.  Types: team-wire.d.mts.
 
-export const MODES = ["host", "parallel", "debate", "review", "free"];
-export const MODE_PHRASE = { host: "主持讨论", parallel: "并行研究", debate: "辩论", review: "独立评审", free: "自由讨论" };
+// "chat" is the everyday conversation (and the default of a new room); the other five are explicit tasks, kept as they were.
+export const MODES = ["chat", "host", "parallel", "debate", "review", "free"];
+export const MODE_PHRASE = { chat: "群聊", host: "主持讨论", parallel: "并行研究", debate: "辩论", review: "独立评审", free: "自由讨论" };
+export const DEFAULT_MODE = "chat";
+export const JOB_ACTIVITIES = ["listening", "typing", "researching"];
 export const SCHEDULE_KINDS = ["off", "daily", "weekly", "filing", "price_above", "price_below"];
 export const CONTROL_ACTIONS = ["pause", "resume", "stop", "retry", "summarize"];
 export const MEMBER_MIN = 2;
@@ -41,7 +44,7 @@ export function defaultSchedule() {
 }
 
 export function defaultConfig() {
-  return { name: "", topic: "", host_id: "", members: [], mode: "host", rounds: ROUNDS_DEFAULT, temporary: false, schedule: defaultSchedule() };
+  return { name: "", topic: "", host_id: "", members: [], mode: DEFAULT_MODE, rounds: ROUNDS_DEFAULT, temporary: false, schedule: defaultSchedule() };
 }
 
 function readSchedule(raw, temporary) {
@@ -74,7 +77,9 @@ function readNote(raw) {
 
 function readJob(raw) {
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id) return null;
-  return { id: raw.id, bot_id: text(raw.bot_id), round: whole(raw.round, 1), assignment: text(raw.assignment), status: pick(JOB_STATUSES, raw.status, "failed"), error: text(raw.error) };
+  const job = { id: raw.id, bot_id: text(raw.bot_id), round: whole(raw.round, 1), assignment: text(raw.assignment), status: pick(JOB_STATUSES, raw.status, "failed"), error: text(raw.error) };
+  if (JOB_ACTIVITIES.includes(raw.activity)) job.activity = raw.activity; // optional: absent for old jobs and for any unknown value
+  return job;
 }
 
 function readRun(raw) {

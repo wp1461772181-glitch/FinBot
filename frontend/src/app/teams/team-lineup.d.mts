@@ -11,6 +11,8 @@ export function modelOptions(models: ReadonlyArray<{ name: string; display_name?
 export function distinctModels(bots: ReadonlyArray<{ model?: string | null }> | null | undefined): number;
 export function modelNote(bots: ReadonlyArray<{ model?: string | null }> | null | undefined, model: string | null | undefined): "override" | "many" | "none";
 export function suggestMissing(hostId: string, topic: string): Array<"host" | "topic">;
+export function suggestHint(missing: ReadonlyArray<string> | null | undefined): string;
+export const MODEL_NOTES: Readonly<{ override: string; many: string; none: string }>;
 export function suggestBody(hostId: string, topic: string, model: string | null | undefined): { host_id: string; topic: string; model: string | null };
 export function suggestKey(hostId: string, topic: string, model: string | null | undefined): string;
 export function readSuggestion(raw: unknown, bots: ReadonlyArray<{ id: string }> | null | undefined, hostId: string): { name: string; members: LineupMember[] } | null;

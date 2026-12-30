@@ -93,6 +93,31 @@ def test_suggestion_one_call_host_first_and_no_cache(world):
     assert "英伟达财报后还能买吗？" in sent
 
 
+def test_prompt_asks_for_peer_viewpoints_not_leadership(world):
+    host = world["host"]["id"]
+    _answer(world, (world["a"]["id"], "宏观视角"))
+    assert _post(world, host_id=host, topic="英伟达").status_code == 200
+    system, user = world["calls"][0]["messages"]
+    text = system["content"]
+    assert "没有组长" in text and "互补" in text and "首位成员" in text and "不要指定任何人统筹" in text
+    body = json.loads(user["content"])
+    assert body["first_member"]["id"] == host and "host" not in body
+    assert [c["id"] for c in body["candidates"]] == [world["a"]["id"], world["b"]["id"]]
+
+
+def test_default_first_member_role_is_neutral_and_not_a_leader():
+    for leader_word in ("统筹", "分配任务", "汇总", "主持", "汇报"):
+        assert leader_word not in lineup.HOST_ROLE
+    assert "中立" in lineup.HOST_ROLE and len(lineup.HOST_ROLE) <= lineup.MAX_ROLE
+
+
+def test_model_given_first_member_role_is_kept_and_host_id_stays_first(world):
+    host, a = world["host"]["id"], world["a"]["id"]
+    _answer(world, (a, "宏观视角"), (host, "从估值角度质疑乐观预期"))
+    got = _post(world, host_id=host, topic="x").json()
+    assert got["members"] == [{"bot_id": host, "role": "从估值角度质疑乐观预期"}, {"bot_id": a, "role": "宏观视角"}]
+
+
 def test_model_override_used_for_the_call_only(world):
     host = world["host"]["id"]
     _answer(world, (world["a"]["id"], "宏观"))

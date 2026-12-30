@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_MODEL_VALUE, distinctModels, modelFromValue, modelNote, modelOptions, modelValue, readSuggestion, suggestBody, suggestKey, suggestMissing } from "../src/app/teams/team-lineup.mjs";
+import { DEFAULT_MODEL_VALUE, MODEL_NOTES, distinctModels, modelFromValue, modelNote, modelOptions, modelValue, readSuggestion, suggestBody, suggestHint, suggestKey, suggestMissing } from "../src/app/teams/team-lineup.mjs";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -38,11 +38,23 @@ test("the cost note: an override says so, many different defaults warn, a few st
   assert.equal(distinctModels(undefined), 0);
 });
 
-test("the host can be asked only with a host and a topic", () => {
+test("the lineup can be asked for only with a chosen member and a topic, and the hint never speaks of a host or leader", () => {
   assert.deepEqual(suggestMissing("", ""), ["host", "topic"]);
   assert.deepEqual(suggestMissing(A, "  "), ["topic"]);
   assert.deepEqual(suggestMissing("nope", "x"), ["host"]);
   assert.deepEqual(suggestMissing(A, "半导体周期"), []);
+  assert.equal(suggestHint([]), "");
+  assert.equal(suggestHint(undefined), "");
+  const hints = [suggestHint(["host", "topic"]), suggestHint(["host"]), suggestHint(["topic"])];
+  assert.equal(new Set(hints).size, 3);
+  for (const hint of hints) assert.ok(hint && !/主持|领队|主席/.test(hint), hint);
+});
+
+test("every cost note exists, says the choice is for this group only, and has no round talk", () => {
+  assert.deepEqual(Object.keys(MODEL_NOTES).sort(), ["many", "none", "override"]);
+  for (const note of Object.values(MODEL_NOTES)) assert.ok(note.includes("本群组"), note);
+  for (const kind of ["override", "many", "none"]) assert.ok(!MODEL_NOTES[kind].includes("每轮"), kind);
+  assert.equal(MODEL_NOTES[modelNote(bots, "m")], MODEL_NOTES.override);
 });
 
 test("the request carries only host_id, topic and model", () => {

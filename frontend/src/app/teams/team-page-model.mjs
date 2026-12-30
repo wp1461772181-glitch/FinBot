@@ -1,13 +1,20 @@
-// 投研群组 page model (5.1-5.4): pure helpers for the /teams page (no markup, no fetching).  Which room response wins, when to poll,
-// how a copied or templated group is seeded.  Nothing here reads a clock, a window or a network: the page passes everything in.
+// 投研群组 page model (5.1-5.5): pure helpers for the /teams page (no markup, no fetching).  Which room response wins, when to poll,
+// how a copied or templated group is seeded, what a group's row and live indicator say.  Nothing here reads a clock, a window or a
+// network: the page passes everything in.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** A room is polled this often while a run is queued or running, and this often while it is only waiting (paused, or scheduled). */
-export const ACTIVE_POLL_MS = 2000;
-export const IDLE_POLL_MS = 20000;
-/** A list of groups is re-read this often while one of them is running (only while the list itself is on screen). */
-export const LIST_POLL_MS = 5000;
+/**
+ * A room is polled this often while a run is queued or running, and this often while it is only waiting (a conversation that is quiet,
+ * paused, or scheduled).  A hidden page is not polled at all.
+ */
+export const ACTIVE_POLL_MS = 1000;
+export const IDLE_POLL_MS = 10000;
+/** After the reader's own save the room is read at the active pace this many times even if no run shows yet (the run may start a moment later). */
+export const GRACE_READS = 3;
+/** The list of groups is re-read this often while one of them is running, and this often otherwise (only while the list itself is on screen). */
+export const LIST_POLL_MS = 3000;
+export const LIST_IDLE_POLL_MS = 30000;
 
 /** The canonical (lower-case) id from an address segment, or "" when it is not a UUID. */
 export function teamParam(raw) {
@@ -31,30 +38,59 @@ export function isScheduled(room) {
   return Boolean(room) && !room.temporary && room.schedule?.kind !== undefined && room.schedule.kind !== "off";
 }
 
-/** Seconds-ish back-off after failed reads: 5, 10, 20, then 30 s. */
+/** Whether the room is a conversation (the chat mode, or a run that is one): it stays open to new messages, so it is read even when quiet. */
+export function isChat(room) {
+  return room?.mode === "chat" || room?.run?.mode === "chat";
+}
+
+/** Whether the room's run can still be stopped by the reader (it works, or it is paused). */
+export function isStoppable(room) {
+  const status = room?.run?.status;
+  return status === "queued" || status === "running" || status === "paused";
+}
+
+/** The control that stops the room's run (through the page's one control action), or null when there is nothing to stop. */
+export function stopBody(room) {
+  return isStoppable(room) && room.run?.id ? { action: "stop", run_id: room.run.id } : null;
+}
+
+/** Back-off after failed reads: 2, 4, 8, 16, then 30 s. */
 export function retryDelay(failures) {
   const n = Math.max(1, Math.floor(Number(failures) || 1));
-  return Math.min(30000, 5000 * 2 ** (n - 1));
+  return Math.min(30000, 2000 * 2 ** (n - 1));
 }
 
 /**
  * How long to wait before the next read of a room, or null for "do not poll".  A hidden page does not poll (it reads again when it
- * shows).  After failures the wait grows, but only for a room that is on screen (a group that never loaded is retried by hand).
+ * shows).  After failures the wait grows, but only for a room that is on screen (a group that never loads is retried by hand).
+ * `grace`: reads left at the active pace after the reader's own save, whatever the room shows.
  */
-export function pollDelay(room, { hidden = false, failures = 0 } = {}) {
+export function pollDelay(room, { hidden = false, failures = 0, grace = 0 } = {}) {
   if (!room || hidden) return null;
   if (failures > 0) return retryDelay(failures);
-  if (isLive(room)) return ACTIVE_POLL_MS;
-  if (room.run?.status === "paused" || isScheduled(room)) return IDLE_POLL_MS;
+  if (isLive(room) || grace > 0) return ACTIVE_POLL_MS;
+  if (isChat(room) || room.run?.status === "paused" || isScheduled(room)) return IDLE_POLL_MS;
   return null;
 }
 
-/** How long to wait before re-reading the list of groups, or null. */
+/** How long to wait before re-reading the list of groups, or null.  Quiet lists are read slowly so new activity (a dot) still shows. */
 export function listDelay(rooms, { hidden = false, failures = 0 } = {}) {
   if (hidden || !Array.isArray(rooms)) return null;
   if (failures > 0) return retryDelay(failures);
-  return rooms.some(isLive) ? LIST_POLL_MS : null;
+  return rooms.some(isLive) ? LIST_POLL_MS : LIST_IDLE_POLL_MS;
 }
+
+/**
+ * The small live indicator of the open room: "stale" when the last read failed, "live" while a run works, "idle" otherwise, "none" without a
+ * room.  The page draws a dot and a short text from it.
+ */
+export function syncStatus(room, { stale = false } = {}) {
+  if (!room) return "none";
+  if (stale) return "stale";
+  return isLive(room) ? "live" : "idle";
+}
+
+export const SYNC_PHRASE = { live: "实时同步中", idle: "已同步", stale: "同步中断，稍后自动重试", none: "" };
 
 function stamp(value) {
   const time = typeof value === "string" ? Date.parse(value) : NaN;
@@ -66,10 +102,10 @@ export function roomSignature(room) {
   const run = room?.run;
   const messages = Array.isArray(room?.messages) ? room.messages : [];
   const notes = Array.isArray(room?.notes) ? room.notes : [];
-  const tasks = Array.isArray(run?.tasks) ? run.tasks.map((job) => `${job.id}:${job.status}:${job.round}`).join(",") : "";
+  const tasks = Array.isArray(run?.tasks) ? run.tasks.map((job) => `${job.id}:${job.status}:${job.round}:${job.activity ?? ""}`).join(",") : "";
   return [
-    room?.version, room?.updated_at, room?.last_trigger_at ?? "",
-    run ? `${run.id}|${run.status}|${run.round}|${run.updated_at}|${run.calls}|${tasks}` : "-",
+    room?.version, room?.updated_at, room?.last_trigger_at ?? "", room?.mode ?? "",
+    run ? `${run.id}|${run.status}|${run.mode ?? ""}|${run.round}|${run.updated_at}|${run.calls}|${tasks}` : "-",
     `${messages.length}:${messages.at(-1)?.id ?? ""}`, `${notes.length}:${notes.at(-1)?.id ?? ""}`,
   ].join("#");
 }
@@ -164,11 +200,14 @@ export function cloneSeed(room, botIds, suffix) {
   };
 }
 
-/** Starting points offered by 新建群.  The words are Chinese UI phrases: callers run them through t(). */
+/**
+ * Starting points offered by 新建群.  All of them are conversations (mode "chat"): no seat leads, so the roles are only what each person
+ * brings.  The words are Chinese UI phrases: callers run them through t().
+ */
 export const TEMPLATES = [
-  { id: "earnings", name: "财报前瞻", topic: "财报发布前的看点：业绩预期、关键指标和主要风险。", mode: "parallel", rounds: 2, roles: ["主持汇总", "基本面", "风险"] },
-  { id: "debate", name: "多空辩论", topic: "围绕一个标的的多空观点，各自举证、互相质疑。", mode: "debate", rounds: 3, roles: ["主持", "多方", "空方"] },
-  { id: "review", name: "研究评审", topic: "一人起草研究结论，另一人挑错，主持人收口。", mode: "review", rounds: 2, roles: ["主持", "研究员", "评审"] },
+  { id: "earnings", name: "财报前瞻", topic: "财报发布前的看点：业绩预期、关键指标和主要风险。", mode: "chat", rounds: 2, roles: ["基本面", "风险", "估值"] },
+  { id: "debate", name: "多空辩论", topic: "围绕一个标的的多空观点，各自举证、互相质疑。", mode: "chat", rounds: 2, roles: ["多方", "空方", "观察员"] },
+  { id: "review", name: "研究评审", topic: "把一份研究结论摆出来，大家一起挑错、补证据。", mode: "chat", rounds: 2, roles: ["研究员", "评审", "风险"] },
 ];
 
 /** The bots a template may fill its seats with: visible ones, pinned first.  The reader reviews and changes them in the settings before saving. */
@@ -214,4 +253,121 @@ const TRIGGERS = { daily: "每日触发", weekly: "每周触发", filing: "新�
 /** The phrase for a room's schedule ("" when it has none that can fire). */
 export function triggerLabel(room) {
   return isScheduled(room) ? (TRIGGERS[room.schedule.kind] ?? "") : "";
+}
+
+// ---- a group as a conversation: live activity, row preview, unread --------------------------------------------------------------------
+
+/** What a bot is doing in a live run, as the page says it (Chinese phrases to translate; `{name}` is the bot's name). */
+export const ACTIVITY_PHRASE = {
+  typing: "{name} 正在输入",
+  researching: "{name} 正在查资料",
+  listening: "{name} 正在看消息",
+  working: "{name} 正在研究",
+};
+const NAMELESS_PHRASE = "群里正在讨论";
+
+/**
+ * Who is doing what in a room whose run works now: {botId, activity} (activity is the job's own "listening" | "typing" | "researching", or
+ * "working" for a job of an explicit mode that reports none), or null when nothing runs.  A bot that is writing or researching is shown
+ * before one that only listens.
+ */
+export function liveActivity(room) {
+  if (!isLive(room)) return null;
+  const jobs = Array.isArray(room.run?.tasks) ? room.run.tasks.filter((job) => job?.status === "running" || job?.status === "queued") : [];
+  const rank = (job) => (job.activity === "typing" ? 0 : job.activity === "researching" ? 1 : job.activity === "listening" ? 2 : 3);
+  const job = [...jobs].sort((a, b) => rank(a) - rank(b))[0];
+  if (!job) return { botId: null, activity: room.run?.mode === "chat" ? "listening" : "working" };
+  return { botId: job.bot_id ?? null, activity: ACTIVITY_PHRASE[job.activity] ? job.activity : "working" };
+}
+
+/** The phrase (to translate; `{name}` to fill) for an activity; a plain one when no bot is named. */
+export function activityPhrase(activity, named = true) {
+  if (!named) return NAMELESS_PHRASE;
+  return ACTIVITY_PHRASE[activity?.activity ?? activity] ?? ACTIVITY_PHRASE.working;
+}
+
+const PREVIEW_MAX = 80;
+
+/** One line of text: markdown marks and line breaks gone, runs of spaces folded, cut to `max` characters with an ellipsis. */
+export function oneLine(value, max = PREVIEW_MAX) {
+  const flat = String(value ?? "").replace(/[`*_>#~|]+/g, " ").replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  return chars.length > max ? `${chars.slice(0, max).join("").trimEnd()}…` : flat;
+}
+
+/** The newest message a reader would call part of the talk (not a system notice), or null.  A list read carries none; the open room does. */
+export function lastMessage(room) {
+  const messages = Array.isArray(room?.messages) ? room.messages : [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message && message.kind !== "system" && oneLine(message.text)) return message;
+  }
+  return null;
+}
+
+/**
+ * The second line of a group's row: the newest message ("who: text") when the room carries one, else the topic.
+ * Returns {kind: "message" | "topic" | "none", who, text}.
+ */
+export function rowPreview(room) {
+  const message = lastMessage(room);
+  if (message) return { kind: "message", who: message.kind === "user" ? "" : String(message.author ?? ""), text: oneLine(message.text), from: message.kind === "user" ? "user" : "bot" };
+  const topic = oneLine(room?.topic);
+  return topic ? { kind: "topic", who: "", text: topic, from: "none" } : { kind: "none", who: "", text: "", from: "none" };
+}
+
+const SEEN_MAX = 200;
+
+function time(value) {
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** The stored "last seen" stamps ({groupId: ISO time}) from the text kept in the browser; anything unreadable is an empty record. */
+export function parseSeen(raw) {
+  try {
+    const value = JSON.parse(String(raw ?? ""));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const out = {};
+    for (const [id, stamp] of Object.entries(value)) if (UUID.test(id) && time(stamp)) out[id] = stamp;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** The record as text to keep: the newest 200 groups only. */
+export function serializeSeen(seen) {
+  const entries = Object.entries(seen).sort((a, b) => time(b[1]) - time(a[1])).slice(0, SEEN_MAX);
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
+/** The record with a group seen up to `stamp`; the same object when that is not newer than what it holds (and for a bad id or stamp). */
+export function markSeen(seen, id, stamp) {
+  if (!UUID.test(String(id)) || !time(stamp) || time(seen[id]) >= time(stamp)) return seen;
+  return { ...seen, [id]: stamp };
+}
+
+/** Groups never seen before count as seen as of now (a first visit is not "new activity").  The same object when there is nothing to add. */
+export function baselineSeen(seen, rooms) {
+  let next = seen;
+  for (const room of Array.isArray(rooms) ? rooms : []) if (!(room.id in next)) next = markSeen(next, room.id, room.updated_at);
+  return next;
+}
+
+/** Whether a group has activity newer than what the reader last saw there. */
+export function isUnread(room, seen) {
+  const at = seen?.[room?.id];
+  return Boolean(at) && time(room.updated_at) > time(at);
+}
+
+/** The members of a room, in order, whose bot is known: `[{member, bot}]`.  Members whose bot is gone are left out. */
+export function knownMembers(room, bots) {
+  const list = Array.isArray(bots) ? bots : [];
+  const out = [];
+  for (const member of Array.isArray(room?.members) ? room.members : []) {
+    const bot = list.find((item) => item?.id === member.bot_id);
+    if (bot) out.push({ member, bot });
+  }
+  return out;
 }

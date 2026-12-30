@@ -1,6 +1,7 @@
-// The pure rules of the team progress panel (投研群组 5.1-5.4): what a run's status allows, how its jobs group into rounds and members, how a failure reads,
-// how the schedule is described and how the shared pin archive is filtered and validated.  No React, no clock, no network: the panel passes data in and
-// shows what comes out.  Phrases are Chinese keys; the panel wraps each with t().
+// The pure rules of the team side panel (投研群组 5.1-5.5, 群详情): what a run's status allows, how its jobs group into rounds and members, how a failure
+// reads, how the schedule is described, how the shared materials (notes) are filtered, linked and validated, how the local chat history is searched, and
+// what the panel shows for a normal conversation (mode "chat": who is typing or researching, never a task dashboard or a leader).  No React, no clock,
+// no network: the panel passes data in and shows what comes out.  Phrases are Chinese keys; the panel wraps each with t().
 
 export const NOTE_MAX = 3000;
 /** A note's symbol is empty or a US ticker like the note API accepts: AAPL, BRK.B, BF-B. */
@@ -28,6 +29,13 @@ export const JOB_STATES = {
 };
 
 const IDLE_STATE = { kind: "neutral", phrase: "待命" };
+
+/** What a member is doing in a conversation (Job.activity).  A job without one that is running counts as typing. */
+export const ACTIVITY_STATES = {
+  typing: { kind: "progress", phrase: "正在输入" },
+  researching: { kind: "progress", phrase: "正在查资料" },
+};
+const QUEUED_CHAT_STATE = { kind: "neutral", phrase: "待发言" };
 const JOB_STATUSES = Object.keys(JOB_STATES);
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
@@ -93,10 +101,35 @@ export function memberRole(botId, room) {
   return text(list(room?.members).find((member) => member?.bot_id === botId)?.role);
 }
 
-/** The members of the room with name, role, whether they host, and what they do in the run's current round. */
+/** A normal conversation: the run is in mode "chat", or, with no run yet, the room's default mode is.  A run switched to an explicit mode is not. */
+export function isChatRoom(room) {
+  const run = room?.run;
+  return (run ? run.mode : room?.mode) === "chat";
+}
+
+/** "listening" | "typing" | "researching" for a job.  Anything else, or nothing, reads as typing. */
+export function jobActivity(job) {
+  const value = job?.activity;
+  return value === "listening" || value === "researching" ? value : "typing";
+}
+
+/** In a conversation a member is shown as typing or researching while a job of theirs runs; listening jobs are internal and never show. */
+function chatMember(run, botId) {
+  const jobs = list(run?.tasks).filter((job) => job?.bot_id === botId && jobActivity(job) !== "listening");
+  const running = jobs.filter((job) => job.status === "running");
+  const top = running.find((job) => jobActivity(job) === "researching") ?? running[0] ?? null;
+  if (top) return { status: "running", activity: jobActivity(top), ...ACTIVITY_STATES[jobActivity(top)] };
+  if (jobs.some((job) => job.status === "queued")) return { status: "queued", activity: "", ...QUEUED_CHAT_STATE };
+  return { status: "idle", activity: "", ...IDLE_STATE };
+}
+
+/** The members of the room with name, role, whether they host, and what they do in the run's current round.  In a conversation nobody hosts. */
 export function memberRows(room, bots) {
   const run = room?.run ?? null;
   const rank = { running: 5, failed: 4, queued: 3, complete: 2, stopped: 1 };
+  if (isChatRoom(room)) {
+    return list(room?.members).map((member) => ({ bot_id: member.bot_id, name: botName(member.bot_id, bots, room), role: text(member.role), host: false, ...chatMember(run, member.bot_id) }));
+  }
   return list(room?.members).map((member) => {
     const jobs = list(run?.tasks).filter((job) => job?.bot_id === member.bot_id && job.round === run.round);
     const top = jobs.reduce((best, job) => (!best || (rank[job.status] ?? 0) > (rank[best.status] ?? 0) ? job : best), null);
@@ -110,17 +143,38 @@ export function roundLabel(round) {
   return { number, opening: number === 1 };
 }
 
+function jobRow(job, room, bots) {
+  return { id: job.id, bot_id: job.bot_id, name: botName(job.bot_id, bots, room), role: memberRole(job.bot_id, room), assignment: text(job.assignment), status: job.status, ...jobState(job.status), error: job.status === "failed" || text(job.error) ? errorSummary(job.error) : null };
+}
+
 /** The jobs of a run grouped by round (ascending), each job with its bot's name and role, and a readable error. */
 export function stageRows(room, bots) {
   const run = room?.run;
   const groups = new Map();
   for (const job of list(run?.tasks)) {
     const round = roundLabel(job.round).number;
-    const row = { id: job.id, bot_id: job.bot_id, name: botName(job.bot_id, bots, room), role: memberRole(job.bot_id, room), assignment: text(job.assignment), status: job.status, ...jobState(job.status), error: job.status === "failed" || text(job.error) ? errorSummary(job.error) : null };
+    const row = jobRow(job, room, bots);
     if (!groups.has(round)) groups.set(round, []);
     groups.get(round).push(row);
   }
   return [...groups.keys()].sort((a, b) => a - b).map((round) => ({ round, opening: round === 1, current: round === roundLabel(run?.round).number, jobs: groups.get(round) }));
+}
+
+/**
+ * What the panel shows of a conversation: who is typing or researching right now (each member once, researching first), and every failed job, so a failure is
+ * never hidden.  Listening jobs are internal and never show unless they failed.  Empty outside a conversation.
+ */
+export function chatView(room, bots) {
+  if (!isChatRoom(room)) return { chat: false, activity: [], failures: [] };
+  const jobs = list(room?.run?.tasks);
+  const seen = new Map();
+  for (const job of jobs) {
+    if (job?.status !== "running" || jobActivity(job) === "listening") continue;
+    const activity = jobActivity(job);
+    if (!seen.has(job.bot_id) || activity === "researching") seen.set(job.bot_id, { bot_id: job.bot_id, name: botName(job.bot_id, bots, room), activity, phrase: ACTIVITY_STATES[activity].phrase });
+  }
+  const activity = [...seen.values()].sort((a, b) => (a.activity === b.activity ? 0 : a.activity === "researching" ? -1 : 1));
+  return { chat: true, activity, failures: jobs.filter((job) => job?.status === "failed").map((job) => jobRow(job, room, bots)) };
 }
 
 /** The names of the bots working right now (running jobs), or, when none runs, those next in line. */
@@ -166,18 +220,146 @@ export function scheduleView(room) {
   return { kind, active: kind !== "off" && kind !== "temporary", time: `${pad(hour)}:00`, weekday: WEEKDAYS[weekday], symbol: text(schedule?.symbol).trim(), threshold, instruction: text(schedule?.instruction).trim(), last: room?.last_trigger_at ?? null };
 }
 
-/** The notes that match the query in their text or company symbol (case-insensitive, every word must match), newest first. */
-export function filterNotes(notes, query) {
+const URL_PATTERN = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
+
+function cleanLink(raw) {
+  let link = raw.replace(/[.,;:!?'*]+$/, "");
+  while (link.endsWith(")") && link.split(")").length > link.split("(").length) link = link.slice(0, -1).replace(/[.,;:!?'*]+$/, "");
+  try {
+    const url = new URL(link);
+    return url.protocol === "http:" || url.protocol === "https:" ? { link, href: url.href } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A material's text as parts: plain text and http(s) links ({type:"link", value, href}).  Only the shape of a URL is read; the text is never interpreted. */
+export function splitLinks(value) {
+  const source = text(value);
+  const parts = [];
+  let last = 0;
+  for (const match of source.matchAll(URL_PATTERN)) {
+    const found = cleanLink(match[0]);
+    if (!found) continue;
+    if (match.index > last) parts.push({ type: "text", value: source.slice(last, match.index) });
+    parts.push({ type: "link", value: found.link, href: found.href });
+    last = match.index + found.link.length;
+  }
+  if (last < source.length) parts.push({ type: "text", value: source.slice(last) });
+  return parts;
+}
+
+/** "link" when the material holds a web link, else "text". */
+export function noteKind(note) {
+  return splitLinks(note?.text).some((part) => part.type === "link") ? "link" : "text";
+}
+
+/** The filters of the materials list: everything, text only, links only, or what was pinned from a message. */
+export const NOTE_KINDS = [
+  { value: "all", phrase: "全部资料" },
+  { value: "text", phrase: "文字" },
+  { value: "link", phrase: "链接" },
+  { value: "pinned", phrase: "置顶消息" },
+];
+
+/** The notes that match the query in their text or company symbol (case-insensitive, every word must match) and the kind filter (default all), newest first. */
+export function filterNotes(notes, query, kind = "all") {
   const words = text(query).toLowerCase().split(/\s+/).filter(Boolean);
   const stamp = (note) => Date.parse(note?.created_at) || 0;
+  const wanted = (note) => kind === "pinned" ? Boolean(note?.message_id) : kind === "text" || kind === "link" ? noteKind(note) === kind : true;
   return list(notes)
     .filter((note) => {
       const haystack = `${text(note?.text)} ${text(note?.symbol)}`.toLowerCase();
-      return words.every((word) => haystack.includes(word));
+      return wanted(note) && words.every((word) => haystack.includes(word));
     })
     .map((note, index) => ({ note, index }))
     .sort((a, b) => stamp(b.note) - stamp(a.note) || a.index - b.index)
     .map((item) => item.note);
+}
+
+export const HISTORY_LIMIT = 50;
+const USER_KEY = "__user";
+const SYSTEM_KEY = "__system";
+
+function authorKey(message) {
+  if (message?.bot_id) return message.bot_id;
+  return message?.kind === "system" ? SYSTEM_KEY : USER_KEY;
+}
+
+function authorName(message, bots, room) {
+  if (message?.bot_id) return { name: botName(message.bot_id, bots, room), phrase: false };
+  if (message?.kind === "system") return { name: "系统", phrase: true };
+  return text(message?.author) ? { name: message.author, phrase: false } : { name: "我", phrase: true };
+}
+
+/** Everyone who has a message in this room, once each in order of first message: {key, name, phrase}.  phrase is true when name is a fixed Chinese phrase. */
+export function historyAuthors(room, bots) {
+  const seen = new Map();
+  for (const message of list(room?.messages)) {
+    const key = authorKey(message);
+    if (!seen.has(key)) seen.set(key, { key, ...authorName(message, bots, room) });
+  }
+  return [...seen.values()];
+}
+
+/** The words of a search box, lower-cased. */
+export function queryWords(query) {
+  return text(query).toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/** A one-line piece of the message around the first hit, at most about 120 characters, cut with "…". */
+export function excerptAround(value, words, size = 120) {
+  const flat = text(value).replace(/\s+/g, " ").trim();
+  if (flat.length <= size) return flat;
+  const lower = flat.toLowerCase();
+  const hits = words.map((word) => lower.indexOf(word)).filter((index) => index >= 0);
+  const first = hits.length ? Math.min(...hits) : 0;
+  let start = Math.max(0, Math.min(first - 30, flat.length - size));
+  let end = Math.min(flat.length, start + size);
+  const low = (index) => { const code = flat.charCodeAt(index); return code >= 0xdc00 && code <= 0xdfff; };
+  if (start > 0 && low(start)) start += 1;
+  if (end < flat.length && low(end)) end -= 1;
+  return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
+}
+
+/** A line cut into [{text, hit}] so the panel can mark the words that matched. */
+export function highlightParts(value, words) {
+  const source = text(value);
+  const usable = [...new Set(words.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!usable.length) return source ? [{ text: source, hit: false }] : [];
+  const escape = (word) => word.replace(/[.*+?^$|(){}[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(${usable.map(escape).join("|")})`, "gi");
+  return source.split(pattern).map((piece, index) => ({ text: piece, hit: index % 2 === 1 })).filter((part) => part.text !== "");
+}
+
+/**
+ * A local search of the messages already in the room, newest first.  Every word must be in the message or its author's name; `author` (a key from
+ * historyAuthors, or empty for everyone) narrows it.  Nothing is searched until there is a word or an author.
+ */
+export function searchHistory(room, bots, { query = "", author = "" } = {}, limit = HISTORY_LIMIT) {
+  const words = queryWords(query);
+  const active = words.length > 0 || Boolean(author);
+  if (!active) return { active, words, total: 0, rows: [] };
+  const hits = [];
+  list(room?.messages).forEach((message, index) => {
+    const body = text(message?.text);
+    if (!message?.id || !body.trim()) return;
+    const key = authorKey(message);
+    if (author && key !== author) return;
+    const who = authorName(message, bots, room);
+    const haystack = `${body} ${who.name}`.toLowerCase();
+    if (!words.every((word) => haystack.includes(word))) return;
+    hits.push({ index, row: { id: message.id, key, author: who.name, phrase: who.phrase, created_at: text(message.created_at), excerpt: excerptAround(body, words) } });
+  });
+  const stamp = (row) => Date.parse(row.created_at) || 0;
+  hits.sort((a, b) => stamp(b.row) - stamp(a.row) || b.index - a.index);
+  return { active, words, total: hits.length, rows: hits.slice(0, Math.max(0, limit)).map((hit) => hit.row) };
+}
+
+/** Jumps back to a message once more after the side drawer has closed and the page has settled: `attempt` runs at each delay (ms) through `schedule`. */
+export const JUMP_DELAYS = [60, 380];
+export function settleJump({ attempt, schedule, delays = JUMP_DELAYS }) {
+  delays.forEach((delay, index) => schedule(() => { attempt(index); }, delay));
 }
 
 /** What a note points back to: the message it was pinned from, with its author and a short excerpt, or that it is not in the record any more. */

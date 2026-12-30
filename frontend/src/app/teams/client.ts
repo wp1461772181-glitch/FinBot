@@ -7,7 +7,7 @@ import {
 } from "./team-wire.mjs";
 
 export type {
-  Config, Control, Job, JobStatus, Member, Mode, Msg, MsgKind, Note, NoteInput, Room, Run, RunStatus, Schedule, ScheduleKind, Send, Source,
+  Config, Control, Job, JobActivity, JobStatus, Member, Mode, Msg, MsgKind, Note, NoteInput, Room, Run, RunStatus, Schedule, ScheduleKind, Send, Source,
 } from "./team-wire.mjs";
 
 // 投研群组 (owner only): /agent-chat/teams.  Every reply is cleaned by team-wire.mjs (private "_" keys stripped); a request that

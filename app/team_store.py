@@ -25,7 +25,9 @@ from sqlalchemy.orm import Mapped, defer, mapped_column
 
 from .database import Base, SessionLocal, engine
 
-MODES = ("host", "parallel", "debate", "review", "free")
+MODES = ("chat", "host", "parallel", "debate", "review", "free")
+DEFAULT_MODE = "chat"
+JOB_ACTIVITIES = ("listening", "typing", "researching")
 MESSAGE_KINDS = ("user", "plan", "report", "challenge", "summary", "system")
 SCHEDULE_KINDS = ("off", "daily", "weekly", "filing", "price_above", "price_below")
 ACTIVE_RUN_STATUSES = ("queued", "running")
@@ -250,7 +252,7 @@ def clean_config(source) -> dict:
     host_id = _canonical(source.get("host_id"))
     if host_id is None or host_id not in seen:
         raise TeamError("invalid_host")
-    mode = source.get("mode", "host")
+    mode = source.get("mode", DEFAULT_MODE)
     if mode not in MODES:
         raise TeamError("invalid_mode")
     rounds = _integer(source.get("rounds", DEFAULT_ROUNDS), 1, 3, "invalid_rounds")
@@ -457,6 +459,9 @@ def public(room: dict, summary: bool = False) -> dict:
     if out["run"] is not None:
         out["run"] = _fill(out["run"], _RUN_DEFAULTS)
         out["run"]["tasks"] = [_fill(j, _JOB_DEFAULTS) for j in out["run"]["tasks"]]
+        for job in out["run"]["tasks"]:                      # Job.activity is optional and only ever one of the three names
+            if "activity" in job and job["activity"] not in JOB_ACTIVITIES:
+                del job["activity"]
     return out
 
 

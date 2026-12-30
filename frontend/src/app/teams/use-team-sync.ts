@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getTeam, listTeams, type Room } from "./client";
-import { acceptRoom, listDelay, mergeList, patchList, pollDelay, singleFlight } from "./team-page-model.mjs";
+import { acceptRoom, GRACE_READS, baselineSeen, isLive, listDelay, markSeen, mergeList, parseSeen, patchList, pollDelay, serializeSeen, singleFlight, type Seen } from "./team-page-model.mjs";
 
 // How the /teams page reads the server: one read of the list and one of the open room at a time (never overlapping), the room polled
-// every 2 s while a run works and every 20 s while it waits for a schedule, read again when the page shows or the network returns.
-// A response is used only if the route it was asked for is still open, no save happened since it began, and it is not older than what is shown.
+// about every second while a run works and every 10 s while the conversation is quiet, read again when the page shows or the network
+// returns, and not at all while the page is hidden.  A response is used only if the route it was asked for is still open, no save happened
+// since it began, and it is not older than what is shown.  A background read draws nothing unless something changed (the page re-renders
+// only on a new copy of the room), so a draft in the composer is never touched by a poll.
 
 export type RoomStatus = "loading" | "ready" | "missing" | "error";
 /** `error`: the first read failed (nothing to show).  `stale`: a later read failed while the last good copy stays on screen. */
@@ -134,13 +136,18 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
   const roomRef = useRef<Room | null>(null);
   const epoch = useRef(0);
   const mutating = useRef(0);
+  const grace = useRef(0);
+  const manual = useRef(false);
   const session = useRef<Session | null>(null);
   const onRoomRef = useRef(onRoom);
   onRoomRef.current = onRoom;
 
   useEffect(() => {
     roomRef.current = null;
+    grace.current = 0;
+    manual.current = false;
     setActionError(null);
+    setReading(false);
     if (!teamId) { session.current = null; return; }
     setState({ id: teamId, room: null, status: "loading", error: null, stale: null });
     let failures = 0, timer = 0;
@@ -159,7 +166,7 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
     function plan() {
       window.clearTimeout(timer);
       if (!me.alive) return;
-      const delay = pollDelay(roomRef.current, { hidden: document.hidden, failures });
+      const delay = pollDelay(roomRef.current, { hidden: document.hidden, failures, grace: grace.current });
       if (delay !== null) timer = window.setTimeout(() => load(), delay);
     }
     function load() {
@@ -169,7 +176,9 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
         const seen = epoch.current;
         const request = new AbortController();
         controller = request;
-        setReading(true);
+        // Only a read the reader asked for (or the first one) shows as "reading": a background poll must not re-render the page twice a second.
+        const visible = manual.current || roomRef.current === null;
+        if (visible) setReading(true);
         try {
           const incoming = await getTeam(teamId, request.signal);
           if (!me.alive) return;
@@ -177,6 +186,7 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
           if (seen !== epoch.current || mutating.current > 0) return;
           failures = 0;
           apply(incoming);
+          if (grace.current > 0 && !isLive(incoming)) grace.current -= 1;
         } catch (cause) {
           if (!me.alive) return;
           if (errorStatus(cause) === 404) {
@@ -187,7 +197,7 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
           failures += 1;
           setState((s) => s.id !== teamId ? s : s.room ? { ...s, stale: cause } : { ...s, status: "error", error: cause });
         } finally {
-          if (me.alive) { setReading(false); plan(); }
+          if (me.alive) { if (visible || manual.current) setReading(false); manual.current = false; plan(); }
         }
       });
     }
@@ -214,7 +224,7 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
     try {
       const result = await call();
       // A detached save (a new group made while another is open) is not the open room: only the list hears of it.
-      if (me?.alive && !options.detached) me.apply(result); else onRoomRef.current(result);
+      if (me?.alive && !options.detached) { grace.current = GRACE_READS; me.apply(result); } else onRoomRef.current(result);
       return result;
     } catch (cause) {
       if (me === session.current) { setActionError(cause); conflict = !options.detached && errorStatus(cause) === 409; }
@@ -226,9 +236,45 @@ export function useTeamRoom(teamId: string, onRoom: (room: Room) => void): TeamS
     }
   }, []);
 
-  const refresh = useCallback(() => { session.current?.load(); }, []);
+  const refresh = useCallback(() => { manual.current = true; session.current?.load(); }, []);
   const clearActionError = useCallback(() => setActionError(null), []);
   const latest = useCallback(() => roomRef.current, []);
   const view: RoomView = teamId && state.id === teamId ? state : { id: teamId, room: null, status: "loading", error: null, stale: null };
   return { view, busy, reading, actionError, clearActionError, refresh, act, latest };
+}
+
+
+const SEEN_KEY = "finbot.teams.seen";
+
+function readSeen(): Seen {
+  try { return parseSeen(window.localStorage.getItem(SEEN_KEY)); } catch { return {}; }
+}
+
+export type TeamSeen = {
+  seen: Seen;
+  /**
+   * The reader has seen this group up to this time (ISO).  Never goes back.  It is kept without a re-render (the open group is marked at every
+   * poll while a run works); `flush` brings the state up to date when the list or the group menu needs it.
+   */
+  mark: (id: string, stamp: string) => void;
+  /** Groups met for the first time count as seen: a first visit is not "new activity". */
+  baseline: (rooms: readonly { id: string; updated_at: string }[]) => void;
+  flush: () => void;
+};
+
+/** When the reader last looked at each group, kept in this browser only (ids and times, nothing of the talk), for the unread dots. */
+export function useTeamSeen(): TeamSeen {
+  const [seen, setSeen] = useState<Seen>(readSeen);
+  const ref = useRef(seen);
+  const commit = useCallback((next: Seen, render: boolean) => {
+    if (next !== ref.current) {
+      ref.current = next;
+      try { window.localStorage.setItem(SEEN_KEY, serializeSeen(next)); } catch { /* storage full or blocked: the dots just reset next time */ }
+    }
+    if (render) setSeen(ref.current);
+  }, []);
+  const mark = useCallback((id: string, stamp: string) => commit(markSeen(ref.current, id, stamp), false), [commit]);
+  const baseline = useCallback((rooms: readonly { id: string; updated_at: string }[]) => commit(baselineSeen(ref.current, rooms), true), [commit]);
+  const flush = useCallback(() => setSeen(ref.current), []);
+  return { seen, mark, baseline, flush };
 }

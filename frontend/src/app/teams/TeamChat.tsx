@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
-import { ArrowDown, ArrowUp, AtSign, ListChecks, LoaderCircle, Pin, Quote as QuoteIcon, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ListChecks, LoaderCircle, Pin, Quote as QuoteIcon, Reply, SlidersHorizontal, Square, X } from "lucide-react";
 import { BotAvatar } from "@/components/bot/BotAvatar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
@@ -7,23 +7,26 @@ import type { Bot } from "../../api/bots";
 import { composerKeyAction } from "../../composer-keys.mjs";
 import { colon, useLocale } from "../../i18n";
 import type { Mode, Msg, NoteInput, Room, Send } from "./client";
-import { modeLabel, modes } from "./client";
+import { modeLabel } from "./client";
 import {
-  QUOTE_LIMIT, TEXT_LIMIT, addQuote, buildSend, composedLength, accentFor, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
-  modeUsesRounds, nearBottom, pinText, removeQuote, resolveTargets, runSummary, safeHref, sendSettings, sendSignature, unseenCount, type Draft,
+  EXPLICIT_MODES, QUOTE_LIMIT, TEXT_LIMIT, accentFor, addQuote, buildSend, composedLength, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
+  memberActivity, modeUsesRounds, nearBottom, pickedMode, pinText, preview, removeQuote, replyTo, resolveTargets, runSummary, safeHref, sameSpeaker, sendSettings,
+  sendSignature, unseenCount, type Activity, type Draft,
 } from "./team-chat-model.mjs";
 
-// The room's conversation: who said what (with role and time), @-targets, quotes, pinned notes, cited sources, and the composer.
+// The room's conversation, drawn as a group messenger: members with a coloured avatar, their lines with a quoted context, who is typing,
+// and a composer that is plain chat unless the sender opens "更多" and picks a task mode for that one send.
 // Unsent drafts live in a store outside the component (per room), so polling, a closed drawer or another room never loses them.
+// Every message carries id `team-msg-<id>` and data-message-id (TeamProgress jumps to either).
 
 const drafts = createDraftStore();
 const uuid = () => globalThis.crypto?.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (Number(c) ^ (globalThis.crypto.getRandomValues(new Uint8Array(1))[0]! & (15 >> (Number(c) / 4)))).toString(16));
 const requestIds = createRequestIds(uuid);
 
-type Person = { id: string; name: string; role: string; host: boolean; bot: Bot | null };
+type Person = { id: string; name: string; role: string; bot: Bot | null };
 type Actions = {
-  quote: (m: Msg, excerpt?: string) => void; pin: (m: Msg) => void; target: (id: string) => void; jump: (id: string) => void;
-  people: Map<string, Person>; byId: Map<string, Msg>;
+  quote: (m: Msg, excerpt?: string) => void; reply: (m: Msg) => void; pin: (m: Msg) => void; target: (id: string) => void; jump: (id: string) => void;
+  accent: (botId: string | null) => string; people: Map<string, Person>; byId: Map<string, Msg>;
 };
 
 // ---- Markdown: loaded on first use; the plain text shows until it is in (and stays if the chunk cannot be fetched).
@@ -47,34 +50,42 @@ function Body({ text }: { text: string }) {
   return Markdown ? <Markdown text={text} /> : <div data-testid="team-message-plain" className="min-w-0 whitespace-pre-wrap break-words text-small text-ink">{text}</div>;
 }
 
+// Only the task modes' own lines carry a label; a conversational reply (kind "report", with or without quotes) and the owner's lines carry none.
 const KIND_LABEL: Record<Msg["kind"], string> = { user: "", plan: "计划", report: "", challenge: "质疑", summary: "总结", system: "系统" };
 const KIND_STYLE: Partial<Record<Msg["kind"], string>> = {
   plan: "border-line-strong text-ink-2", challenge: "border-danger/50 text-danger", summary: "border-brand/50 bg-brand-soft text-brand",
 };
-const STATUS_LABEL: Record<string, string> = {
-  queued: "排队中", running: "讨论进行中", paused: "已暂停", stopped: "已停止", complete: "讨论已完成", partial: "部分完成", failed: "讨论失败",
-};
+const NOTABLE_STATUS: Record<string, string> = { paused: "已暂停", partial: "部分完成", failed: "讨论失败" };
+const ACTIVITY_LABEL: Record<Activity, string> = { listening: "在听", typing: "正在输入", researching: "正在查资料" };
 
 const chipBase = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring max-md:h-9";
 const quietButton = "inline-flex h-7 items-center gap-1 rounded-sm px-1.5 text-caption text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 max-md:h-9 max-md:px-2";
 
-function Face({ m, person, onTarget }: { m: Msg; person: Person | undefined; onTarget: () => void }) {
+function Face({ person, accent, onTarget }: { person: Person | undefined; accent: string; onTarget: () => void }) {
   const { t } = useLocale();
   if (person?.bot) return <button type="button" data-testid="team-target-avatar" aria-label={`${t("点名")} ${person.name}`} title={`${t("点名")} ${person.name}`} onClick={onTarget}
+    style={{ boxShadow: `inset 0 0 0 2px ${accent}` }}
     className="flex size-8 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:size-9">
-    <BotAvatar avatar={person.bot.avatar} look={person.bot.look} name={person.bot.name} seed={person.bot.id} size={28} />
+    <BotAvatar avatar={person.bot.avatar} look={person.bot.look} name={person.bot.name} seed={person.bot.id} size={26} />
   </button>;
-  return <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-full bg-sunken text-caption font-medium text-ink-2 max-md:size-9">{(m.author || "?").slice(0, 1)}</span>;
+  return <span aria-hidden="true" style={{ boxShadow: `inset 0 0 0 2px ${accent}` }} className="flex size-8 items-center justify-center rounded-full bg-sunken text-caption font-medium text-ink-2 max-md:size-9">{(person?.name ?? "?").slice(0, 1)}</span>;
+}
+
+function Dots() {
+  return <span aria-hidden="true" className="inline-flex items-end gap-0.5 pb-0.5">
+    {[0, 1, 2].map(i => <span key={i} style={{ animationDelay: `${i * 150}ms` }} className="size-1 rounded-full bg-current motion-safe:animate-bounce" />)}
+  </span>;
 }
 
 // `people` and `byId` are new objects on every poll, so a row compares the key of the people (names, roles) and its own line instead.
-type RowProps = { m: Msg; accent: string; pinned: boolean; pinning: boolean; peopleKey: string; people: Map<string, Person>; byId: Map<string, Msg>; actions: MutableRefObject<Actions> };
+type RowProps = { m: Msg; prevId: string | null; accent: string; grouped: boolean; pinned: boolean; pinning: boolean; peopleKey: string; people: Map<string, Person>; byId: Map<string, Msg>; actions: MutableRefObject<Actions> };
 
 function sameRow(a: RowProps, b: RowProps) {
-  return a.m.id === b.m.id && a.m.text === b.m.text && a.m.sources.length === b.m.sources.length && a.pinned === b.pinned && a.pinning === b.pinning && a.accent === b.accent && a.peopleKey === b.peopleKey;
+  return a.m.id === b.m.id && a.prevId === b.prevId && a.m.text === b.m.text && a.m.sources.length === b.m.sources.length && a.m.quote_ids.join() === b.m.quote_ids.join()
+    && a.grouped === b.grouped && a.pinned === b.pinned && a.pinning === b.pinning && a.accent === b.accent && a.peopleKey === b.peopleKey;
 }
 
-const MessageRow = memo(function MessageRow({ m, accent, pinned, pinning, people, byId, actions }: RowProps) {
+const MessageRow = memo(function MessageRow({ m, prevId, accent, grouped, pinned, pinning, people, byId, actions }: RowProps) {
   const { t } = useLocale();
   if (m.kind === "system") return <li data-testid="team-message" data-kind="system" data-message-id={m.id} id={`team-msg-${m.id}`} className="flex justify-center px-2">
     <p className="max-w-full break-words rounded-full bg-sunken px-3 py-1 text-center text-caption text-muted-foreground">{m.text}</p>
@@ -82,69 +93,88 @@ const MessageRow = memo(function MessageRow({ m, accent, pinned, pinning, people
   const person = m.bot_id ? people.get(m.bot_id) : undefined;
   const user = m.kind === "user";
   const targets = m.mentions.map(id => people.get(id)).filter((p): p is Person => Boolean(p));
-  const quoted = m.quote_ids.map(id => byId.get(id)).filter((q): q is Msg => Boolean(q));
+  const quotedAll = m.quote_ids.map(id => byId.get(id)).filter((q): q is Msg => Boolean(q));
+  // A bot line that answers only the message right above it needs no copy of that message: a small "↩ author" in the header jumps to it.
+  // (Under a grouped line the answered message is the same speaker's, directly above, so nothing is drawn.)
+  const adjacent = !user && m.quote_ids.length === 1 && quotedAll.length === 1 && quotedAll[0]!.id === prevId ? quotedAll[0]! : null;
+  const quoted = adjacent ? [] : quotedAll;
   const label = KIND_LABEL[m.kind];
-  return <li data-testid="team-message" data-kind={m.kind} data-message-id={m.id} id={`team-msg-${m.id}`} className="flex min-w-0 gap-2">
-    <div className="shrink-0 pt-1"><Face m={m} person={person} onTarget={() => actions.current.target(m.bot_id ?? "")} /></div>
-    <article aria-label={`${m.author}${label ? ` · ${t(label)}` : ""}`} style={{ borderLeftColor: user ? "var(--ink-2)" : accent }}
-      className={cn("min-w-0 flex-1 rounded-md border border-l-[3px] border-line px-3 py-2", user ? "bg-sunken" : "bg-surface", m.kind === "summary" && "ring-1 ring-brand/20")}>
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span data-testid="team-author" className="text-small font-medium text-ink">{m.author}</span>
-        {person?.role && <span data-testid="team-role" className="max-w-[10rem] truncate rounded-sm bg-sunken px-1.5 text-caption text-ink-2">{person.role}</span>}
-        {person?.host && <span className="rounded-sm border border-line-strong px-1.5 text-caption text-ink-2">{t("主持")}</span>}
-        {label && <span data-testid="team-kind" className={cn("rounded-sm border px-1.5 text-caption", KIND_STYLE[m.kind] ?? "border-line text-muted-foreground")}>{t(label)}</span>}
-        <time dateTime={m.created_at} title={new Date(m.created_at).toLocaleString()} className="ml-auto text-caption text-faint">{formatClock(m.created_at)}</time>
-      </header>
-      {targets.length > 0 && <p data-testid="team-mentions" className="mt-1 flex flex-wrap items-center gap-1 text-caption text-muted-foreground">
-        <AtSign aria-hidden="true" className="size-3" />{t("点名")}
-        {targets.map(p => <button key={p.id} type="button" data-testid="team-mention-chip" onClick={() => actions.current.target(p.id)}
-          className="rounded-sm bg-sunken px-1.5 text-ink-2 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ring">@{p.name}</button>)}
-      </p>}
-      {quoted.length > 0 && <ul className="mt-1 flex flex-col gap-1" aria-label={t("引用")}>
-        {quoted.map(q => <li key={q.id} className="min-w-0"><button type="button" data-testid="team-quoted" onClick={() => actions.current.jump(q.id)}
-          className="flex w-full min-w-0 items-center gap-1 rounded-sm border-l-2 border-line-strong bg-sunken px-2 py-0.5 text-left text-caption text-muted-foreground outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ring">
-          <QuoteIcon aria-hidden="true" className="size-3 shrink-0" /><span className="truncate">{q.author}{colon()}{q.text.replace(/\s+/g, " ").slice(0, 80)}</span></button></li>)}
-      </ul>}
-      <div className="mt-1 min-w-0"><Body text={m.text} /></div>
-      {m.sources.length > 0 && <section data-testid="team-sources" aria-label={t("来源")} className="mt-2 border-t border-line pt-1.5">
-        <h4 className="text-caption text-muted-foreground">{t("来源")} · {m.sources.length}</h4>
-        <ol className="mt-1 flex flex-col gap-1">
-          {m.sources.map((source, index) => {
-            const href = safeHref(source.url), host = hostOf(source.url);
-            return <li key={`${index}-${source.url}`} className="min-w-0 break-words text-caption">
-              <span className="text-faint">[{index + 1}] </span>
-              {href ? <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-brand underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring">{source.title || host}</a> : <span className="text-ink-2">{source.title || t("无标题来源")}</span>}
-              {host ? <span className="text-faint"> · {host}</span> : <span className="text-faint"> · {t("链接不可用")}</span>}
-              {source.excerpt && <p className="line-clamp-2 text-muted-foreground">{source.excerpt}</p>}
-            </li>;
-          })}
-        </ol>
-      </section>}
-      <footer className="mt-1 flex flex-wrap items-center gap-0.5 -ml-1.5">
+  return <li data-testid="team-message" data-kind={m.kind} data-message-id={m.id} id={`team-msg-${m.id}`} className={cn("group flex min-w-0 gap-2", user && "flex-row-reverse", grouped && "-mt-1.5")}>
+    {!user && <div className="w-8 shrink-0 pt-0.5 max-md:w-9">{!grouped && <Face person={person} accent={accent} onTarget={() => actions.current.target(m.bot_id ?? "")} />}</div>}
+    <div className={cn("flex min-w-0 max-w-[88%] flex-col sm:max-w-[80%]", user ? "items-end" : "items-start")}>
+      {!grouped && <header className={cn("mb-0.5 flex min-w-0 max-w-full items-baseline gap-x-2 px-1", user && "flex-row-reverse")}>
+        <span data-testid="team-author" title={person?.role || undefined} className="truncate text-caption font-medium text-ink-2">{m.author}</span>
+        {label && <span data-testid="team-kind" className={cn("shrink-0 rounded-sm border px-1.5 text-caption", KIND_STYLE[m.kind] ?? "border-line text-muted-foreground")}>{t(label)}</span>}
+        <time dateTime={m.created_at} title={new Date(m.created_at).toLocaleString()} className="shrink-0 text-caption text-faint">{formatClock(m.created_at)}</time>
+        {adjacent && !grouped && <button type="button" data-testid="team-quoted" aria-label={`${t("跳到原消息")} ${adjacent.author}`} title={`${t("跳到原消息")} ${adjacent.author}`} onClick={() => actions.current.jump(adjacent.id)}
+          className="inline-flex min-w-0 items-baseline gap-0.5 rounded-sm text-caption text-muted-foreground outline-none hover:text-brand hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-9 max-md:items-center">
+          <span aria-hidden="true">↩</span><span className="truncate">{adjacent.author}</span>
+        </button>}
+      </header>}
+      <article aria-label={`${m.author}${label ? ` · ${t(label)}` : ""}`} title={grouped ? new Date(m.created_at).toLocaleString() : undefined}
+        style={user ? undefined : { borderLeftColor: accent }}
+        className={cn("min-w-0 max-w-full rounded-2xl border px-3 py-2",
+          user ? "rounded-tr-md border-line bg-sunken" : "rounded-tl-md border-l-[3px] border-line bg-surface", m.kind === "summary" && "ring-1 ring-brand/20")}>
+        {quoted.length > 0 && <ul className="mb-1.5 flex flex-col gap-1" aria-label={t("引用")}>
+          {quoted.map(q => <li key={q.id} className="min-w-0"><button type="button" data-testid="team-quoted" aria-label={`${t("跳到原消息")} ${q.author}`} onClick={() => actions.current.jump(q.id)}
+            style={{ borderLeftColor: actions.current.accent(q.bot_id) }}
+            className="flex w-full min-w-0 flex-col rounded-md border-l-[3px] bg-background/60 px-2 py-1 text-left text-caption outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+            <span className="truncate font-medium text-ink-2">{q.author}</span>
+            <span className="line-clamp-2 break-words text-muted-foreground">{preview(q.text, 140)}</span>
+          </button></li>)}
+        </ul>}
+        {targets.length > 0 && <p data-testid="team-mentions" className="mb-0.5 flex flex-wrap items-center gap-x-1.5 text-caption">
+          {targets.map(p => <button key={p.id} type="button" data-testid="team-mention-chip" onClick={() => actions.current.target(p.id)}
+            className="rounded-sm text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">@{p.name}</button>)}
+        </p>}
+        <div className="min-w-0 max-w-full overflow-x-auto"><Body text={m.text} /></div>
+        {m.sources.length > 0 && <section data-testid="team-sources" aria-label={t("来源")} className="mt-2 border-t border-line pt-1.5">
+          <h4 className="text-caption text-muted-foreground">{t("来源")} · {m.sources.length}</h4>
+          <ol className="mt-1 flex flex-col gap-1">
+            {m.sources.map((source, index) => {
+              const href = safeHref(source.url), host = hostOf(source.url);
+              return <li key={`${index}-${source.url}`} className="min-w-0 break-words text-caption">
+                <span className="text-faint">[{index + 1}] </span>
+                {href ? <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-brand underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring">{source.title || host}</a> : <span className="text-ink-2">{source.title || t("无标题来源")}</span>}
+                {host ? <span className="text-faint"> · {host}</span> : String(source.url ?? "").trim() ? <span className="text-faint"> · {t("链接不可用")}</span> : null}
+                {source.excerpt && <p className="line-clamp-2 text-muted-foreground">{source.excerpt}</p>}
+              </li>;
+            })}
+          </ol>
+        </section>}
+      </article>
+      <footer data-testid="team-actions" className={cn("mt-0.5 flex flex-wrap items-center gap-0.5 transition-opacity", user ? "justify-end" : "-ml-0.5",
+        // Desktop with a real hover: shown on hover, on keyboard focus inside the row, or while pinned. Touch and narrow screens always show them.
+        !pinned && "[@media(hover:hover)_and_(min-width:768px)]:opacity-0 [@media(hover:hover)_and_(min-width:768px)]:group-focus-within:opacity-100 [@media(hover:hover)_and_(min-width:768px)]:group-hover:opacity-100")}>
+        <button type="button" data-testid="team-reply" aria-label={`${t("回复")} ${m.author}`} className={quietButton} onClick={() => actions.current.reply(m)}><Reply aria-hidden="true" className="size-3.5" />{t("回复")}</button>
         <button type="button" data-testid="team-quote" className={quietButton} onClick={() => actions.current.quote(m)}><QuoteIcon aria-hidden="true" className="size-3.5" />{t("引用")}</button>
         <button type="button" data-testid="team-pin" aria-pressed={pinned} disabled={pinned || pinning} className={cn(quietButton, pinned && "text-brand")} onClick={() => actions.current.pin(m)}>
           {pinning ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" /> : <Pin aria-hidden="true" className="size-3.5" />}{pinned ? t("已记为笔记") : t("记为笔记")}
         </button>
       </footer>
-    </article>
+    </div>
   </li>;
 }, sameRow);
 
 export function TeamChat(props: {
-  room: Room; bots: Bot[]; busy: boolean; onSend: (payload: Send) => Promise<boolean>; onNote: (payload: NoteInput) => Promise<boolean>; onProgress: () => void;
+  room: Room; bots: Bot[]; busy: boolean; onSend: (payload: Send) => Promise<boolean>; onNote: (payload: NoteInput) => Promise<boolean>;
+  /** Stop the running conversation; resolves true when it stopped. */
+  onStop: () => Promise<boolean>;
+  /** Open the details (plan, progress, errors, controls). */
+  onProgress: () => void;
 }) {
   // One body per room: switching rooms starts the new room's own draft and scroll.
   return <RoomChat key={props.room.id} {...props} />;
 }
 
-function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<typeof TeamChat>[0]) {
+function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Parameters<typeof TeamChat>[0]) {
   const { t } = useLocale();
   const people = useMemo<Person[]>(() => room.members.map(member => {
     const bot = bots.find(b => b.id === member.bot_id) ?? null;
-    return { id: member.bot_id, name: bot?.name ?? t("已移除的成员"), role: member.role, host: member.bot_id === room.host_id, bot };
-  }), [room.members, room.host_id, bots, t]);
+    return { id: member.bot_id, name: bot?.name ?? t("已移除的成员"), role: member.role, bot };
+  }), [room.members, bots, t]);
   const mentionable = useMemo(() => people.map(p => ({ id: p.id, name: p.name })), [people]);
-  const peopleKey = people.map(p => `${p.id}:${p.name}:${p.role}:${p.host ? 1 : 0}`).join("|");
+  const peopleKey = people.map(p => `${p.id}:${p.name}:${p.role}`).join("|");
 
   const [draft, setDraft] = useState<Draft>(() => drafts.read(room.id));
   const draftRef = useRef(draft);
@@ -152,12 +182,13 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
   useEffect(() => { drafts.write(room.id, draft); }, [room.id, draft]);
   const patch = useCallback((change: Partial<Draft>) => setDraft(d => ({ ...d, ...change })), []);
 
-  const mode: Mode = (draft.mode ?? room.mode) as Mode;
   const rounds = draft.rounds ?? room.rounds;
   const modelName = groupModelName(room);
   const [problem, setProblem] = useState("");
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const [more, setMore] = useState(false);
   const [pinning, setPinning] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -220,13 +251,21 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
   const byId = useMemo(() => new Map(room.messages.map(m => [m.id, m])), [room.messages]);
   const personById = useMemo(() => new Map(people.map(p => [p.id, p])), [people]);
   const pinnedIds = useMemo(() => new Set(room.notes.map(n => n.message_id).filter((id): id is string => Boolean(id))), [room.notes]);
-  const actions = useRef<Actions>({ quote: () => undefined, pin: () => undefined, target: () => undefined, jump: () => undefined, people: personById, byId });
+  const actions = useRef<Actions>({ quote: () => undefined, reply: () => undefined, pin: () => undefined, target: () => undefined, jump: () => undefined, accent: () => "", people: personById, byId });
   actions.current = {
     people: personById, byId,
+    accent: botId => accentFor(mentionable, botId),
     quote(m, excerpt = "") {
       const next = addQuote(draftRef.current.quotes, { message_id: m.id, author: m.author, excerpt });
       if (next.full) { setProblem(`${t("最多同时引用")} ${QUOTE_LIMIT} ${t("条消息")}`); return; }
       if (next.added) { setProblem(""); patch({ quotes: next.quotes }); }
+      box.current?.focus();
+    },
+    // 回复: quote the whole line and aim at its author, so the next send is a direct answer to them.
+    reply(m) {
+      const next = replyTo({ quotes: draftRef.current.quotes, chips: draftRef.current.chips }, m, mentionable);
+      setProblem(next.full ? `${t("最多同时引用")} ${QUOTE_LIMIT} ${t("条消息")}` : "");
+      patch({ quotes: next.quotes, chips: next.chips });
       box.current?.focus();
     },
     async pin(m) {
@@ -251,10 +290,14 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
   const tooLong = length > TEXT_LIMIT;
   const canSend = Boolean(draft.text.trim()) && !tooLong && !sending && !busy;
   const run = runSummary(room.run);
-  // While a run is going, a new line is an interjection: it keeps the run's mode and rounds, and only its text and @-targets are the sender's.
-  const settings = sendSettings({ mode, rounds, run: room.run, active: run.active });
-  const shownMode = settings.mode as Mode;
+  // The room's saved mode is not used: a line is chat unless the sender picked a task mode for this one send.  While a run is going, a new
+  // line is an interjection that keeps that run's own mode and rounds.
+  const settings = sendSettings({ mode: draft.mode, rounds, run: room.run, active: run.active });
+  const shownMode = settings.mode;
   const showRounds = modeUsesRounds(shownMode);
+  const explicit = pickedMode(draft.mode);
+  const modeName = (mode: string) => (mode === "chat" ? t("群聊") : t(modeLabel(mode as Mode)));
+  const activity = useMemo(() => memberActivity(room.run, mentionable), [room.run, mentionable]);
   useLayoutEffect(() => {
     const el = box.current;
     if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }
@@ -273,8 +316,18 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
     sendingRef.current = false; setSending(false);
     if (!ok) { setProblem(t("没有发送成功，内容已保留，可以直接重试。")); return; }
     requestIds.settled();
-    if (draftRef.current.text === sentText) { drafts.clear(room.id); setDraft(drafts.read(room.id)); }
+    // The task mode (and its rounds) was for this send only: the next one is chat again.
+    if (draftRef.current.text === sentText) { drafts.clear(room.id); setDraft(drafts.read(room.id)); setMore(false); }
+    else patch({ mode: null, rounds: null });
     toBottom(true);
+  }
+  async function stop() {
+    if (stopping) return;
+    setStopping(true); setProblem("");
+    let ok = false;
+    try { ok = await onStop(); } catch { ok = false; }
+    setStopping(false);
+    if (!ok) setProblem(t("没有停止成功，请重试。"));
   }
   function onKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     const action = composerKeyAction({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, { composing: composing.current, menuCount: 0 });
@@ -283,20 +336,18 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
     if (canSend) void submit();
   }
   const fine = typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: fine) and (min-width: 640px)").matches);
-  const placeholder = `${run.active ? t("讨论进行中，补充的内容会在下一阶段加入…") : t("向群组提问，或用 @名字 点名成员…")}${fine ? ` · ${t("Enter 发送，Shift+Enter 换行")}` : ""}`;
+  const placeholder = `${run.active ? t("随时可以插话…") : t("说点什么，或用 @名字 点名成员…")}${fine ? ` · ${t("Enter 发送，Shift+Enter 换行")}` : ""}`;
   const allOn = people.length > 0 && targets.length === people.length;
-  const status = run.status ? t(STATUS_LABEL[run.status] ?? "") : t("还没有开始讨论");
+  const notable = run.status ? NOTABLE_STATUS[run.status] : undefined;
+  const failure = room.run && (room.run.status === "failed" || room.run.status === "partial") ? room.run.error : "";
 
   return <section data-testid="team-chat" aria-label={t("讨论")} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    <div data-testid="team-chat-status" role="status" className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-caption text-ink-2 sm:px-4">
-      {run.active && run.status !== "paused" ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-brand" />
-        : <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", run.status === "paused" ? "bg-ink-2" : run.status === "failed" ? "bg-danger" : "bg-line-strong")} />}
-      <span className="min-w-0 flex-1 truncate" title={room.run?.error || undefined}>
-        {status}{run.active || run.total > 0 ? ` · ${t("轮次")} ${run.round}/${run.rounds} · ${t("任务")} ${run.done}/${run.total}` : ""}
-        {room.run && (room.run.status === "failed" || room.run.status === "partial") && room.run.error ? ` · ${room.run.error}` : ""}
+    {(notable || failure) && <div data-testid="team-chat-status" role="status" className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1 text-caption text-ink-2 sm:px-4">
+      <span className={cn("min-w-0 flex-1 truncate", run.status === "failed" && "text-danger")} title={failure || undefined}>
+        {notable ? t(notable) : ""}{failure ? ` · ${failure}` : ""}
       </span>
-      <button type="button" data-testid="team-chat-progress" onClick={onProgress} className={cn(quietButton, "shrink-0 text-ink-2")}><ListChecks aria-hidden="true" className="size-3.5" />{t("计划与进度")}</button>
-    </div>
+      <button type="button" data-testid="team-chat-progress" onClick={onProgress} className={cn(quietButton, "shrink-0 text-ink-2")}><ListChecks aria-hidden="true" className="size-3.5" />{t("详情")}</button>
+    </div>}
 
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions" aria-label={t("讨论记录")} data-testid="team-chat-log" tabIndex={0}
@@ -304,10 +355,11 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
         {room.messages.length === 0 && <div data-testid="team-chat-empty" className="mx-auto mt-10 max-w-sm text-center text-small text-muted-foreground">
           <p className="text-body text-ink">{t("还没有发言")}</p>
           {room.topic.trim() && <p data-testid="team-chat-topic" className="mx-auto mt-1 line-clamp-3 break-words text-ink-2">{t("议题")}{colon()}{room.topic.trim()}</p>}
-          <p className="mt-1">{t("向群组提问，成员会按所选模式讨论。")}</p>
+          <p className="mt-1">{t("直接发言，或用 @名字 点名成员，大家会像群聊一样接话。")}</p>
         </div>}
         <ol ref={inner} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-          {room.messages.map(m => <MessageRow key={m.id} m={m} accent={accentFor(mentionable, m.bot_id)} pinned={pinnedIds.has(m.id)} pinning={pinning === m.id} peopleKey={peopleKey} people={personById} byId={byId} actions={actions} />)}
+          {room.messages.map((m, index) => <MessageRow key={m.id} m={m} prevId={room.messages[index - 1]?.id ?? null} accent={accentFor(mentionable, m.bot_id)} grouped={sameSpeaker(room.messages[index - 1], m)}
+            pinned={pinnedIds.has(m.id)} pinning={pinning === m.id} peopleKey={peopleKey} people={personById} byId={byId} actions={actions} />)}
         </ol>
       </div>
       {selection && <button type="button" data-testid="team-quote-selection" onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()}
@@ -321,12 +373,31 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
       </button>}
     </div>
 
+    {run.active && <div data-testid="team-activity" role="status" className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-1.5 sm:px-4">
+      <ul aria-label={t("成员状态")} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
+        {activity.map(item => {
+          const person = personById.get(item.bot_id);
+          return <li key={item.bot_id} data-testid="team-activity-item" data-activity={item.activity} className="flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", item.activity === "listening" ? "opacity-50" : "motion-safe:animate-pulse")} style={{ backgroundColor: accentFor(mentionable, item.bot_id) }} />
+            <span className="max-w-[9rem] truncate text-ink-2">{person?.name ?? t("已移除的成员")}</span>
+            <span className="shrink-0">{t(ACTIVITY_LABEL[item.activity as Activity])}</span>
+            {item.activity !== "listening" && <Dots />}
+          </li>;
+        })}
+        {activity.length === 0 && <li className="flex items-center gap-1.5">{room.run?.status === "paused" ? t("已暂停") : t("对话进行中")}{room.run?.status !== "paused" && <Dots />}</li>}
+      </ul>
+      <button type="button" data-testid="team-stop" onClick={() => void stop()} disabled={stopping} aria-label={t("停止")}
+        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-danger/60 px-3.5 text-small font-medium text-danger outline-none transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 max-md:h-11">
+        {stopping ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <Square aria-hidden="true" className="size-3.5 fill-current" />}{t("停止")}
+      </button>
+    </div>}
+
     <form data-testid="team-composer" onSubmit={e => { e.preventDefault(); if (canSend) void submit(); }} className="shrink-0 border-t border-line bg-surface px-3 pb-3 pt-2 sm:px-4">
       <div className="mx-auto w-full max-w-3xl">
         {draft.quotes.length > 0 && <ul data-testid="team-quote-list" aria-label={t("引用")} className="mb-1.5 flex flex-col gap-1">
           {draft.quotes.map((q, index) => <li key={`${q.message_id}-${index}`} className="flex min-w-0 items-center gap-1 rounded-sm border-l-2 border-line-strong bg-sunken py-0.5 pl-2 pr-0.5 text-caption text-ink-2">
             <QuoteIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{q.author}{q.excerpt ? `${colon()}${q.excerpt.replace(/\s+/g, " ")}` : `${colon()}${(byId.get(q.message_id)?.text ?? "").replace(/\s+/g, " ").slice(0, 80)}`}</span>
+            <span className="min-w-0 flex-1 truncate">{q.author}{q.excerpt ? `${colon()}${q.excerpt.replace(/\s+/g, " ")}` : `${colon()}${preview(byId.get(q.message_id)?.text ?? "")}`}</span>
             <span className="shrink-0 text-faint">{q.excerpt ? t("选段") : t("整条")}</span>
             <button type="button" data-testid="team-quote-remove" aria-label={`${t("移除引用")} ${q.author}`} onClick={() => patch({ quotes: removeQuote(draft.quotes, index) })}
               className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ring max-md:size-9"><X aria-hidden="true" className="size-3.5" /></button>
@@ -345,23 +416,19 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
             className={cn(chipBase, allOn ? "border-brand bg-brand-soft text-brand" : "border-line text-ink-2 hover:bg-accent")}>@{t("所有人")}</button>}
         </div>
 
-        <div className="rounded-lg border border-line bg-background focus-within:ring-2 focus-within:ring-ring">
+        <div className="rounded-2xl border border-line bg-background focus-within:ring-2 focus-within:ring-ring">
           <textarea ref={box} data-testid="team-draft" rows={1} value={draft.text} maxLength={TEXT_LIMIT} aria-label={t("发言内容")} placeholder={placeholder}
             onChange={e => { patch({ text: e.target.value }); setProblem(""); }} onKeyDown={onKeyDown}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             className="block max-h-[40dvh] min-h-[44px] w-full resize-none overflow-y-auto bg-transparent px-3 pb-1 pt-2.5 text-chat text-ink outline-none placeholder:text-faint" />
-          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="text-caption text-muted-foreground">{t("本次")}</span>
-              <Select value={shownMode} disabled={run.active} onValueChange={value => patch({ mode: value as Mode })}>
-                <SelectTrigger size="sm" data-testid="team-mode" aria-label={t("本次讨论模式")} title={run.active ? t("讨论进行中，不能更改模式") : undefined} className="max-md:h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>{modes.map(item => <SelectItem key={item} value={item} data-testid={`team-mode-${item}`}>{t(modeLabel(item))}</SelectItem>)}</SelectContent>
-              </Select>
-              {showRounds && <Select value={String(settings.rounds)} disabled={run.active} onValueChange={value => patch({ rounds: Number(value) })}>
-                <SelectTrigger size="sm" data-testid="team-rounds" aria-label={t("本次讨论轮数")} title={run.active ? t("讨论进行中，不能更改轮数") : t("含独立开场")} className="max-md:h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>{[1, 2, 3].map(n => <SelectItem key={n} value={String(n)} data-testid={`team-rounds-${n}`}>{n} {t("轮")}</SelectItem>)}</SelectContent>
-              </Select>}
-              {modelName && <span data-testid="team-model" title={`${t("仅本群使用此模型")}${colon()}${modelName}`} className="min-w-0 max-w-[12rem] truncate text-caption text-muted-foreground">{t("本群专用模型")}{colon()}{modelName}</span>}
+          <div className="flex items-center justify-between gap-2 px-2 pb-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button type="button" data-testid="team-more" aria-expanded={more} aria-controls="team-more-panel" onClick={() => setMore(open => !open)}
+                className={cn(quietButton, "shrink-0", more && "bg-accent text-ink")}><SlidersHorizontal aria-hidden="true" className="size-3.5" />{t("更多")}</button>
+              {explicit && !run.active && <button type="button" data-testid="team-mode-badge" onClick={() => patch({ mode: null, rounds: null })} title={t("改回群聊")}
+                className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full border border-brand/50 bg-brand-soft px-2 text-caption text-brand outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9">
+                <span className="truncate">{t("本次")}{colon()}{modeName(explicit)}</span><X aria-hidden="true" className="size-3 shrink-0" />
+              </button>}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {length > TEXT_LIMIT * 0.8 && <span data-testid="team-count" className={cn("text-caption", tooLong ? "text-danger" : "text-muted-foreground")}>{length}/{TEXT_LIMIT}</span>}
@@ -371,9 +438,24 @@ function RoomChat({ room, bots, busy, onSend, onNote, onProgress }: Parameters<t
               </button>
             </div>
           </div>
+          {more && <div id="team-more-panel" data-testid="team-more-panel" className="flex flex-col gap-2 border-t border-line px-3 py-2">
+            <p className="text-caption text-muted-foreground">{run.active ? t("对话进行中，插话沿用当前方式。") : t("只对下一条消息生效，发送后回到群聊。")}</p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Select value={shownMode} disabled={run.active} onValueChange={value => patch({ mode: pickedMode(value) })}>
+                <SelectTrigger size="sm" data-testid="team-mode" aria-label={t("本次讨论模式")} title={run.active ? t("讨论进行中，不能更改模式") : undefined} className="max-md:h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>{["chat", ...EXPLICIT_MODES].map(item => <SelectItem key={item} value={item} data-testid={`team-mode-${item}`}>{modeName(item)}</SelectItem>)}</SelectContent>
+              </Select>
+              {showRounds && <Select value={String(settings.rounds)} disabled={run.active} onValueChange={value => patch({ rounds: Number(value) })}>
+                <SelectTrigger size="sm" data-testid="team-rounds" aria-label={t("本次讨论轮数")} title={run.active ? t("讨论进行中，不能更改轮数") : t("含独立开场")} className="max-md:h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>{[1, 2, 3].map(n => <SelectItem key={n} value={String(n)} data-testid={`team-rounds-${n}`}>{n} {t("轮")}</SelectItem>)}</SelectContent>
+              </Select>}
+            </div>
+            {modelName && <span data-testid="team-model" title={`${t("仅本群使用此模型")}${colon()}${modelName}`} className="min-w-0 truncate text-caption text-muted-foreground">{t("本群专用模型")}{colon()}{modelName}</span>}
+          </div>}
         </div>
         <p data-testid="team-hint" className="mt-1 min-h-4 truncate text-caption text-muted-foreground">
-          {targets.length > 0 ? `${t("本次点名")}${colon()}${targets.map(id => `@${personById.get(id)?.name ?? ""}`).join(" ")}` : t("未点名：按所选模式安排成员发言")}
+          {targets.length > 0 ? `${t("本次点名")}${colon()}${targets.map(id => `@${personById.get(id)?.name ?? ""}`).join(" ")}`
+            : shownMode === "chat" ? t("未点名：成员自行决定是否回应") : t("未点名：按所选模式安排成员发言")}
         </p>
         {(problem || tooLong) && <p role="alert" data-testid="team-problem" className="text-caption text-danger">{problem || t("内容太长，请精简后再发送。")}</p>}
       </div>

@@ -158,7 +158,7 @@ def test_defaults_when_optional_fields_are_left_out(api, owner):
     got = api.post(BASE, json=body, headers=owner["headers"])
     assert got.status_code == 200
     room = got.json()
-    assert (room["topic"], room["mode"], room["rounds"], room["temporary"], room["schedule"]["kind"]) == ("", "host", 2, False, "off")
+    assert (room["topic"], room["mode"], room["rounds"], room["temporary"], room["schedule"]["kind"]) == ("", "chat", 2, False, "off")
     assert room["members"][1]["role"] == ""
 
 
@@ -326,9 +326,12 @@ def test_message_longest_text_and_missing_fields(api, owner, spy):
     room = _make(api, owner)
     assert _ask(api, owner, room, "字" * 6000).status_code == 200
     body = {"text": "hi", "mentions": [], "quote_ids": [], "mode": "host", "rounds": 1, "request_id": str(uuid.uuid4())}
-    for key in ("text", "mode", "rounds", "request_id"):
+    for key in ("text", "request_id"):
         partial = {k: v for k, v in body.items() if k != key}
         assert api.post(f"{BASE}/{room['id']}/messages", json=partial, headers=owner["headers"]).status_code == 422
+    for key in ("mode", "rounds"):                           # optional: a plain message is a chat with the default rounds
+        partial = {k: v for k, v in body.items() if k != key}
+        assert api.post(f"{BASE}/{room['id']}/messages", json=partial, headers=owner["headers"]).status_code == 200
 
 
 def test_mentions_must_be_members(api, owner, spy):
@@ -508,3 +511,59 @@ def test_routes_are_mounted_and_registered_as_web_only():
     for key in mutating:
         assert "exempt" in OPERATION_REGISTRY[key], key
     assert not any(m == "DELETE" and p == BASE + "/{team_id}" for m, p in paths)           # rooms are never deleted
+
+
+def test_new_teams_default_to_chat_and_explicit_modes_are_kept(api, owner):
+    ids = _bots(owner)
+    body = _config(ids)
+    del body["mode"], body["rounds"]
+    got = api.post(BASE, json=body, headers=owner["headers"])
+    assert got.status_code == 200, got.text
+    assert (got.json()["mode"], got.json()["rounds"]) == ("chat", 2)
+    for mode in ("host", "parallel", "debate", "review", "free", "chat"):
+        assert _make(api, owner, mode=mode)["mode"] == mode
+    assert api.post(BASE, json=_config(ids, mode="chaos"), headers=owner["headers"]).status_code == 422
+
+
+def test_patch_accepts_chat_and_keeps_an_explicit_old_mode(api, owner):
+    room = _make(api, owner, mode="debate")
+    kept = api.patch(f"{BASE}/{room['id']}", json={**_config(owner["bots"], mode="debate"), "version": room["version"]},
+                     headers=owner["headers"])
+    assert kept.status_code == 200 and kept.json()["mode"] == "debate"
+    chat = api.patch(f"{BASE}/{room['id']}", json={**_config(owner["bots"], mode="chat"), "version": kept.json()["version"]},
+                     headers=owner["headers"])
+    assert chat.status_code == 200 and chat.json()["mode"] == "chat"
+
+
+def test_message_without_mode_or_rounds_is_a_chat_with_default_rounds(api, owner, spy):
+    room = _make(api, owner, mode="host")                    # an existing host-mode room still chats unless the composer asks otherwise
+    request_id = str(uuid.uuid4())
+    got = api.post(f"{BASE}/{room['id']}/messages", json={"text": "早上好", "request_id": request_id}, headers=owner["headers"])
+    assert got.status_code == 200, got.text
+    assert spy.enqueued == [("早上好", [], [], "chat", 2, request_id)]
+    assert got.json()["run"]["mode"] == "chat"
+
+
+@pytest.mark.parametrize("mode", ["chat", "host", "parallel", "debate", "review", "free"])
+def test_message_passes_every_mode_through_to_the_engine(api, owner, spy, mode):
+    room = _make(api, owner)
+    assert _ask(api, owner, room, mode=mode, rounds=1).status_code == 200
+    assert spy.enqueued[0][3:5] == (mode, 1)
+    assert _ask(api, owner, room, mode="chaos").status_code == 422
+
+
+def test_public_run_keeps_job_activity_and_still_strips_private_keys(api, owner):
+    room = _make(api, owner, mode="chat")
+
+    def work(r):
+        r["run"] = {"id": store.uid(), "status": "running", "mode": "chat", "rounds": 2, "round": 1, "question": "q", "targets": [],
+                    "tasks": [{"id": store.uid(), "bot_id": owner["bots"][1], "round": 1, "assignment": "", "status": "running", "error": "",
+                               "activity": "typing", "reply_to": "m1", "direct": True, "_lease": "x"}],
+                    "created_at": store.now(), "updated_at": store.now(), "error": "", "calls": 0, "_cursor": 1}
+
+    store.edit(owner["hash"], room["id"], work)
+    for got in (api.get(f"{BASE}/{room['id']}", headers=owner["headers"]).json(),
+                api.get(BASE, headers=owner["headers"]).json()["teams"][0]):
+        job = got["run"]["tasks"][0]
+        assert job["activity"] == "typing" and job["reply_to"] == "m1" and job["direct"] is True
+        assert _private_keys(got) == []

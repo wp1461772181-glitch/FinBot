@@ -6,10 +6,17 @@ export const ROUNDS_MAX: number;
 export const ALL_NAME: string;
 export const ACCENTS: string[];
 
+export type ExplicitMode = "host" | "parallel" | "debate" | "review" | "free";
+export type SendMode = "chat" | ExplicitMode;
+export type Activity = "listening" | "typing" | "researching";
+export const CHAT_MODE: "chat";
+export const EXPLICIT_MODES: ExplicitMode[];
+
 export type Mention = { id: string; name: string };
 export type Quote = { message_id: string; author: string; excerpt: string };
-export type Draft = { text: string; quotes: Quote[]; chips: string[]; mode: "host" | "parallel" | "debate" | "review" | "free" | null; rounds: number | null };
-export type SendPayload = { text: string; mentions: string[]; quote_ids: string[]; mode: "host" | "parallel" | "debate" | "review" | "free"; rounds: number; request_id: string };
+/** `mode` is the one-shot explicit mode picked for the next send; null (the default, always) is chat. */
+export type Draft = { text: string; quotes: Quote[]; chips: string[]; mode: ExplicitMode | null; rounds: number | null };
+export type SendPayload = { text: string; mentions: string[]; quote_ids: string[]; mode: SendMode; rounds: number; request_id: string };
 export type BuildResult = { ok: true; payload: SendPayload } | { ok: false; reason: "empty" | "too_long" | "no_request" | "bad_mode" };
 
 export function safeHref(url: unknown): string;
@@ -34,6 +41,22 @@ export function formatClock(iso: string, now?: Date): string;
 export const NOTE_LIMIT: number;
 export function pinText(text: string, suffix?: string, limit?: number): string;
 export function modeUsesRounds(mode: string): boolean;
-export function sendSettings(input: { mode: "host" | "parallel" | "debate" | "review" | "free"; rounds: number; run: { mode: string; rounds: number } | null; active: boolean }): { mode: "host" | "parallel" | "debate" | "review" | "free"; rounds: number };
+export function pickedMode(mode: string | null | undefined): ExplicitMode | null;
+export function sendSettings(input: { mode: string | null | undefined; rounds: number; run: { mode: string; rounds: number } | null; active: boolean }): { mode: SendMode; rounds: number };
+export function preview(text: string, limit?: number): string;
+export function replyTo(
+  draft: { quotes: ReadonlyArray<Quote>; chips: ReadonlyArray<string> },
+  msg: { id: string; author: string; bot_id: string | null },
+  members: ReadonlyArray<{ id: string }>,
+): { quotes: Quote[]; chips: string[]; full: boolean };
+export function sameSpeaker(
+  prev: { kind: string; bot_id: string | null; created_at: string } | null | undefined,
+  msg: { kind: string; bot_id: string | null; created_at: string } | null | undefined,
+  gapMs?: number,
+): boolean;
+export function memberActivity(
+  run: { status: string; tasks: ReadonlyArray<{ bot_id: string; status: string; activity?: string | null }> } | null | undefined,
+  members: ReadonlyArray<{ id: string }>,
+): Array<{ bot_id: string; activity: Activity }>;
 export function groupModelName(room: unknown): string;
 export function accentFor(members: ReadonlyArray<{ id: string }>, botId: string | null): string;

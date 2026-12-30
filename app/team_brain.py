@@ -659,14 +659,58 @@ def _source_catalog(messages: list[dict]) -> tuple[list[dict], dict]:
     return catalog, maps
 
 
-def summarize(owner: str, room: dict, run: dict, bots: dict) -> dict:
+NO_CHAT_REPORTS = "还没有可总结的成员发言"
+MAX_CHAT_REPORTS = 24
+
+
+def _chat_reports(room: dict, run: dict) -> tuple[list[dict], bool]:
+    """Chat mode: the member messages to summarize, in room order, and whether they come from an earlier exchange.
+
+    The current run's own messages win.  When it has none (the summary was asked in a fresh turn) the most recent earlier
+    run that has visible member messages is used.  Messages the user explicitly quoted are added whatever their run."""
+    messages = _visible(room)
+    spoken = [m for m in messages if m.get("kind") in ("report", "challenge")]
+    current = [m for m in spoken if m.get("run_id") == run.get("id")]
+    earlier = False
+    if not current:
+        last = next((m for m in reversed(spoken) if m.get("run_id") != run.get("id")), None)
+        if last is not None:
+            current = [m for m in spoken if m.get("run_id") == last.get("run_id")] if last.get("run_id") else [last]
+            earlier = True
+    wanted = set()
+    for source in [{"quote_ids": run.get("_quote_ids")}, *[m for m in messages if m.get("kind") == "user" and m.get("run_id") == run.get("id")]]:
+        ids = source.get("quote_ids")
+        wanted.update(i for i in (ids if isinstance(ids, list) else []) if isinstance(i, str))
+    keep = {m["id"] for m in current} | {m["id"] for m in spoken if m["id"] in wanted}
+    chosen = [m for m in spoken if m["id"] in keep][-MAX_CHAT_REPORTS:]
+    return chosen, earlier and bool(chosen)
+
+
+def _summarizer(room: dict, bots: dict, chat: bool) -> tuple[str, dict]:
     host_id = room.get("host_id")
-    host = _bot(bots, host_id)
+    if chat and not isinstance((bots or {}).get(host_id), dict):
+        # chat has no visible leader; any member's bot (already carrying the group's model choice) can write it
+        host_id = next((i for i in _members(room) if isinstance((bots or {}).get(i), dict)), host_id)
+    return host_id, _bot(bots, host_id)
+
+
+def summarize(owner: str, room: dict, run: dict, bots: dict) -> dict:
+    chat = run.get("mode") == "chat"
+    earlier = False
+    if chat:
+        reports, earlier = _chat_reports(room, run)
+        if not reports:
+            return {"text": NO_CHAT_REPORTS, "sources": [], "mentions": [], "_calls": 0}
+        host_id, host = _summarizer(room, bots, True)
+    else:
+        host_id = room.get("host_id")
+        host = _bot(bots, host_id)
     model = _resolve_model(host.get("model"))
     members = _members(room)
-    reports = [m for m in _visible(room) if m.get("run_id") == run.get("id") and m.get("kind") in ("report", "challenge")]
-    if not reports:
-        raise TeamBrainError("nothing_to_summarize", "还没有成员发言，无法总结")
+    if not chat:
+        reports = [m for m in _visible(room) if m.get("run_id") == run.get("id") and m.get("kind") in ("report", "challenge")]
+        if not reports:
+            raise TeamBrainError("nothing_to_summarize", "还没有成员发言，无法总结")
     catalog, maps = _source_catalog(reports)
     budget = _Budget(14000)
     blocks = []
@@ -674,7 +718,10 @@ def summarize(owner: str, room: dict, run: dict, bots: dict) -> dict:
         local = maps[message["id"]]
         blocks.append(budget.fit(_render(message, members, lambda hit, local=local: f"[{local[int(hit.group(1))]}]" if int(hit.group(1)) in local else "")))
     listing = "\n".join(f"[{i}] {s['title']}：{s['excerpt']}" for i, s in enumerate(catalog, 1)) or "（成员没有给出带来源的资料）"
-    system = (f"你是投研群组的主持人，名叫「{_line(host.get('name'), 60)}」，现在要写本次讨论的总结。{_RULES}\n"
+    who = (f"你是投研群组的主持人，名叫「{_line(host.get('name'), 60)}」，现在要写本次讨论的总结。" if not chat else
+           f"你是投研群组的成员「{_line(host.get('name'), 60)}」，用户要求总结群里刚才的讨论，请中立地写，不代表任何一方。"
+           + ("这些发言来自用户这次提问之前的交流。" if earlier else ""))
+    system = (f"{who}{_RULES}\n"
               "只依据成员的发言和下面的来源清单写，不要引入新事实、新数字或新来源。需要引用时用 [n]，n 是来源清单里的编号。\n"
               "用以下四个二级标题输出 Markdown，直接输出正文，不要 JSON：\n"
               + "\n".join(f"## {h}" for h in SUMMARY_SECTIONS)

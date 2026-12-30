@@ -31,7 +31,7 @@ ACTIVE_STATUSES = frozenset({"queued", "running", "paused"})
 MAX_NOTES = 200
 CONFIG_KEYS = ("name", "topic", "host_id", "members", "mode", "rounds", "temporary", "schedule", "model")
 
-Mode = Literal["host", "parallel", "debate", "review", "free"]
+Mode = Literal["chat", "host", "parallel", "debate", "review", "free"]
 ScheduleKind = Literal["off", "daily", "weekly", "filing", "price_above", "price_below"]
 
 
@@ -115,8 +115,8 @@ class TeamConfig(_Body):
     topic: str = Field("", max_length=1000)
     host_id: str
     members: list[MemberIn] = Field(min_length=2, max_length=6)
-    mode: Mode = "host"
-    rounds: StrictInt = Field(2, ge=1, le=3)
+    mode: Mode = "chat"
+    rounds: StrictInt = Field(store.DEFAULT_ROUNDS, ge=1, le=3)
     temporary: StrictBool = False
     schedule: ScheduleIn = Field(default_factory=ScheduleIn)
 
@@ -148,8 +148,8 @@ class MessageIn(_Body):
     text: str = Field(min_length=1, max_length=6000)
     mentions: list[uuid.UUID] = Field(default_factory=list, max_length=6)
     quote_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
-    mode: Mode
-    rounds: StrictInt = Field(ge=1, le=3)
+    mode: Mode = "chat"
+    rounds: StrictInt = Field(store.DEFAULT_ROUNDS, ge=1, le=3)
     request_id: uuid.UUID
 
 
