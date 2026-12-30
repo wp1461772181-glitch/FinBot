@@ -12,19 +12,8 @@
 后一阶段能看到之前所有阶段。锁只在改状态时持有（store.edit），模型调用都在锁外。
 ``enqueue``/``control`` 只改传入的 room，由 API 在 store.edit 里调用，之后再调 ``kick``。
 
-聊天模式（5.5，``run.mode == "chat"``）是普通对话的默认模式，其余模式保持原样用于显式任务：
-
-* 没有固定阶段和汇总。用户 @ 或回复某位成员时，他们依次先答；否则由 ``dialogue.attend`` 选下一位发言者或收尾。
-  之后每出现一条新消息，只要没有排队中的发言，就再让 attend 判断一次（可以自然结束，不算失败）。
-* 每位发言者各占一个阶段、依次发言，后发言者能看到前面所有消息；成员可以不发言（对外不可见）、反驳、补充证据。
-  回复沿用 ``report`` 消息 + ``quote_ids``；``dialogue.respond`` 要求检索时，另开一个 ``researching`` 任务并发执行，
-  结果只回来一次，回来后触发新一轮 attend。
-* run 私有字段 ``_chat``：``need``（该调用 attend 了）、``attend``（在途调度的令牌）、``since``（本轮起始阶段）、
-  ``turn``（本轮发言/调用/检索计数、发言次数、已拒绝名单）、``fail``（调度失败的安全提示）。
-* 用户新消息会立刻取代当前一代：未完成的任务丢弃、代次 +1、迟到的结果不再落盘；已发出的消息和历史提问全部保留。
-* attend 也可以切到显式模式（host/parallel/review/debate/summary），之后沿用原有流水线语义。
-* 驱动线程在聊天模式下不再等一批任务全部结束，而是每有一个调用完成/被取代/超时就重新判断，检索不会拖住对话。
-  纯策略（点名对象、回复目标、发言资格、预算）在 ``team_flow``。
+聊天模式（5.6）：每次群发言，各成员分别决定自己是否发言。旧话题的草稿不直接落盘。
+首轮额外识别用户是否明确委托任务。群发要求取严格多数，单独点名时由收件人识别。
 """
 from __future__ import annotations
 
@@ -62,7 +51,8 @@ MAX_FANOUT = 3          # 自由模式一次最多点名几位
 MAX_INBOX = 6
 MAX_VIEW = 200          # 交给大脑的历史消息条数
 MAX_QUOTED = 10         # 另外带上的、超出窗口但被明确引用的旧消息条数
-MAX_STEPS = 160         # 单个驱动线程的循环上限（聊天模式每个调用完成都算一步）
+MAX_CHAT_CALLS = 192    # 聊天一个 run 的模型调用上限（每轮另受 flow.MAX_TURN_CALLS 限制；其余模式仍是 MAX_CALLS）
+MAX_STEPS = 320         # 单个驱动线程的循环上限（聊天模式每个调用完成都算一步）
 REQUEST_MEMORY = 100
 JOB_TIMEOUT = 320.0     # 一批任务的等待上限（秒）
 POLL = 1.0              # 等待期间检查是否被停止/取代的间隔（秒）
@@ -78,9 +68,13 @@ SUMMARY_ASSIGNMENT = "汇总共识、分歧与后续行动"
 CHAT_DIRECT_ASSIGNMENT = "用户点名了你，直接回应"
 CHAT_ASSIGNMENT = "像群聊一样自然回应；没有要补充的可以不发言"
 RESEARCH_ASSIGNMENT = "检索补充资料，再把结论带回对话"
+CONSIDER_ASSIGNMENT = "读完最新对话，自己决定要不要开口"
+TIMELINE = ("user", "report", "challenge", "summary")   # 算作“新帖”的消息；系统提示和主持人分派不算
+OPEN = ("queued", "running")
+CONSIDER_TIMEOUT = 35.0  # 单个成员读消息的超时上限
 
 _lock = threading.Lock()
-_live: dict[tuple[str, str], dict[str, bool]] = {}
+_live: dict[tuple[str, str], dict[str, Any]] = {}
 _pool_lock = threading.Lock()
 _pools: dict[str, ThreadPoolExecutor] = {}
 
@@ -218,6 +212,10 @@ def enqueue(room: dict, text: str, mentions: list[str], quote_ids: list[str], mo
     del seen[:-REQUEST_MEMORY]
 
 
+def _chair(room: dict, run: dict) -> str:
+    return run.get("coordinator_id") or room["host_id"]
+
+
 def _first_items(room: dict, mode: str, targets: list[str]) -> tuple[str, int, list[tuple[str, str]]]:
     """显式模式的第一个阶段：(阶段类型, 轮次, [(成员, 任务)])。"""
     host = room["host_id"]
@@ -289,13 +287,13 @@ def _halt(run: dict) -> None:
     for job in run["tasks"]:
         if job["status"] in ("queued", "running"):
             job["status"] = "stopped"
-    chat = run.get("_chat")
-    if isinstance(chat, dict):  # 聊天模式：在途的调度结果同样作废
-        chat["need"], chat["attend"] = False, ""
+    if run.get("_chat"):
+        run["_chat"].update(done=True, votes={})
 
 
 def _force_summary(room: dict, run: dict) -> None:
-    if not any(j["_kind"] == "speak" and j["status"] == "complete" for j in run["tasks"]):
+    if not any(j["_kind"] == "speak" and j["status"] == "complete"
+               and (run["mode"] != "chat" or j.get("_published")) for j in run["tasks"]):
         raise store.TeamError("team_nothing_to_summarize", 409)
     last = run["tasks"][-1]
     if last["_kind"] == "summary" and last["status"] in ("queued", "running", "complete"):
@@ -304,7 +302,7 @@ def _force_summary(room: dict, run: dict) -> None:
         raise store.TeamError("team_run_finished", 409)
     _halt(run)
     run["_inbox"] = []
-    _open(run, "summary", run["round"], [(room["host_id"], SUMMARY_ASSIGNMENT)], force=True)
+    _open(run, "summary", run["round"], [(_chair(room, run), SUMMARY_ASSIGNMENT)], force=True)
     run["status"] = "running"
     run["error"] = ""
 
@@ -320,18 +318,18 @@ def _retry(room: dict, run: dict, task_id: str | None, bot_id: str | None) -> No
     if task_id is not None and not any(j["id"] == task_id for j in run["tasks"]):
         raise store.TeamError("team_task_missing", 404)
     failed = [j for j in run["tasks"] if j["status"] == "failed" and (task_id is None or j["id"] == task_id)]
-    chat = run.get("_chat") if run["mode"] == "chat" else None
-    if not failed and chat and chat.get("fail") and task_id is None and bot_id is None:
-        chat["fail"], chat["need"] = "", True   # 对话调度本身失败过：重新让 attend 判断一次
-        if run["status"] in ("partial", "failed", "complete"):
-            run["status"] = "running"
-        run["error"] = ""
-        return
+    if run["mode"] == "chat":
+        since = _chat(run)["since"]
+        failed = [j for j in failed if j["_stage"] >= since]
     if not failed:
         raise store.TeamError("team_nothing_to_retry", 409)
     for job in failed:
         job["status"] = "queued"
         job["error"] = ""
+        job.pop("_basis", None)
+        job.pop("_draft", None)
+        if job["_kind"] == "consider":
+            job["initial"] = job.get("direct", False)
         if "direct" in job:
             job["activity"] = "researching" if job.get("_research") else "listening"
         if bot_id:
@@ -343,7 +341,7 @@ def _retry(room: dict, run: dict, task_id: str | None, bot_id: str | None) -> No
     summary_open = any(j["_kind"] == "summary" and j["status"] in ("queued", "running") for j in run["tasks"])
     if run["mode"] != "chat" and run["_kind"] == "summary" and not summary_open \
             and any(j["_kind"] != "summary" for j in failed):
-        _open(run, "summary", run["round"], [(room["host_id"], SUMMARY_ASSIGNMENT)], force=True)
+        _open(run, "summary", run["round"], [(_chair(room, run), SUMMARY_ASSIGNMENT)], force=True)
 
 
 # ───────────────────────── 阶段与任务 ─────────────────────────
@@ -375,7 +373,7 @@ def _done_speakers(run: dict) -> list[str]:
 
 def _natural(room: dict, run: dict) -> tuple | None:
     """不考虑插话时的下一阶段；None 表示该收尾了。"""
-    kind, mode, host = run["_kind"], run["mode"], room["host_id"]
+    kind, mode, host = run["_kind"], run["mode"], _chair(room, run)
     if kind == "plan":
         if not any(j["_kind"] == "plan" and j["status"] == "complete" for j in run["tasks"]):
             return None
@@ -418,7 +416,7 @@ def _advance(room: dict, run: dict) -> None:
         return
     nxt = _natural(room, run)
     loose = [e for e in inbox if not e["targets"]]
-    if nxt is None and loose and _open(run, "round", run["round"], [(room["host_id"], loose[-1]["text"])], extra=True):
+    if nxt is None and loose and _open(run, "round", run["round"], [(_chair(room, run), loose[-1]["text"])], extra=True):
         return
     if nxt and _open(run, *nxt):
         return
@@ -430,10 +428,9 @@ def _finish(run: dict, error: str = "") -> None:
     chat = run["mode"] == "chat"
     if chat:  # 聊天：被新消息取代/停止的任务不算失败，只看本轮；自然结束没人发言也是完成
         since = (run.get("_chat") or {}).get("since", 0)
-        error = error or (run.get("_chat") or {}).get("fail", "")
         jobs = [j for j in jobs if j["_stage"] >= since]
         bad = [j for j in jobs if j["status"] == "failed"]
-        good = any(j["_kind"] == "speak" and j["status"] == "complete" for j in jobs)
+        good = any(j.get("_published") for j in jobs)
         status = ("partial" if good else "failed") if bad or error else "complete"
     else:
         bad = [j for j in jobs if j["status"] in ("failed", "stopped")]
@@ -464,6 +461,8 @@ class _Work:
     run: dict
     job: dict
     bots: dict
+    history: tuple[dict, ...] = ()
+    memo: str = ""
 
 
 def _visible(msg: dict, run_id: str, stage: int) -> bool:
@@ -497,34 +496,25 @@ def _view(room: dict, run: dict, job: dict) -> tuple[dict, dict, dict]:
     snap = {k: copy.deepcopy(v) for k, v in room.items() if k not in ("messages", "run")}
     snap["messages"] = copy.deepcopy(msgs)
     view_run = copy.deepcopy(run)
+    # 成员只能看到已发布内容。专业备忘仅通过本人的 recall 注入。
+    for member in snap.get("members", []):
+        member.pop("memo", None)
+    if run.get("coordinator_id"):
+        snap["host_id"] = run["coordinator_id"]
     if chat:
-        view_run["tasks"] = []   # 调度用的内部任务不进提示词
-        if not job.get("id"):    # 仅关注快照：本轮任务的精简视图（无私有字段、无任务文本）
-            state = run.get("_chat") or {}
-            declined = set((state.get("turn") or {}).get("declined") or [])
-            since = state.get("since", 0)
-            view_run["tasks"] = [
-                {
-                    "bot_id": t.get("bot_id"),
-                    "status": t.get("status"),
-                    "activity": t.get("activity"),
-                    "declined": t.get("bot_id") in declined,
-                }
-                for t in (run.get("tasks") or [])
-                if isinstance(t, dict) and t.get("_stage", 0) >= since
-            ]
+        view_run["tasks"] = []
     snap["run"] = view_run
     snap = _strip(snap)
-    if chat and job.get("id"):   # 只给发言者补充回忆；只存在于这份视图里，不落盘
-        snap["recall"] = _recall(room, run, job, visible)
     return snap, snap["run"], _strip(copy.deepcopy(job))
 
 
-def _recall(room: dict, run: dict, job: dict, visible: list[dict]) -> str:
-    """向 team_recall 要这位成员的背景回忆；它出任何问题都只是少了回忆，不影响对话。"""
+def _recall(work: _Work) -> str:
+    """在数据库行锁外检索，避免长群聊的一轮多成员检索阻塞用户插话。"""
     try:
-        text = recall.hydrate({**room, "messages": list(room["messages"])}, copy.deepcopy(run), copy.deepcopy(job),
-                              list(visible))
+        messages = list(work.history)
+        own = {"bot_id": work.job["bot_id"], "memo": work.memo}
+        source = {**work.room, "members": [own], "messages": messages}
+        text = recall.hydrate(source, work.run.copy(), work.job.copy(), messages)
     except Exception as exc:  # noqa: BLE001
         log.warning("team recall failed: %s", type(exc).__name__)
         return ""
@@ -534,11 +524,10 @@ def _recall(room: dict, run: dict, job: dict, visible: list[dict]) -> str:
 def _fail(room: dict, run: dict, job: dict, error: str) -> None:
     job["status"], job["error"] = "failed", error
     job.pop("activity", None)
+    job.pop("_draft", None)
     chat_mode = run.get("mode") == "chat"
     if chat_mode:
         _sys(room, run, f"{_name(run, job['bot_id'])}这次没能接上话：{error}")
-        if job.get("_kind") == "speak" and not (job.get("_direct") or job.get("direct")):
-            _chat(run)["need"] = True
     else:
         _sys(room, run, f"{_name(run, job['bot_id'])}未能完成任务：{error}")
     _touch(run)
@@ -553,10 +542,6 @@ def _recover(run: dict) -> bool:
             if job.get("activity") == "typing":
                 job["activity"] = "listening"
             changed = True
-    chat = run.get("_chat")
-    if isinstance(chat, dict) and chat.get("attend"):  # 在途的调度也没人在跑：重新判断
-        chat["attend"], chat["need"] = "", True
-        changed = True
     if changed:
         run["_gen"] = run.get("_gen", 0) + 1
     return changed
@@ -595,7 +580,8 @@ def _claim(room: dict, bots: dict, recover: bool) -> tuple[list[_Work], bool]:
 def _start(room: dict, run: dict, job: dict, bots: dict) -> _Work | None:
     """把一个排队任务置为运行并生成调用快照；超出调用上限或成员不可用时直接失败，返回 None。"""
     bot = bots.get(job["bot_id"])
-    if run["calls"] >= MAX_CALLS:
+    limit = MAX_CHAT_CALLS if run["mode"] == "chat" else MAX_CALLS + run.get("_call_base", 0)
+    if run["calls"] >= limit:
         _fail(room, run, job, "已达到本次研讨的调用上限")
         return None
     if bot is None:
@@ -604,13 +590,25 @@ def _start(room: dict, run: dict, job: dict, bots: dict) -> _Work | None:
     run["calls"] += 1
     job["_attempt"] += 1
     job["status"], job["error"] = "running", ""
-    if run["mode"] == "chat" and not job.get("_research"):
-        job["activity"] = "typing"
+    if run["mode"] == "chat":
+        state = _chat(run)
+        state["calls"] += 1
+        job["_basis"] = _latest(room)
+        job["activity"] = ("listening" if job["_kind"] == "consider" else
+                           "researching" if job.get("_research") else "typing")
+        if job["_kind"] == "consider":
+            state["seen"][job["bot_id"]] = job["_basis"]
     view_room, view_run, view_job = _view(room, run, job)
-    if job["_kind"] == "speak" and run.get("mode") == "chat" and not job.get("_research") and not _may_research(run, _chat(run)["turn"]):
-        view_job["can_research"] = False
+    if run["mode"] == "chat":
+        view_job["can_research"] = state["research"] < flow.MAX_RESEARCH and not job.get("_draft")
+        if job.get("_draft"):
+            view_job["draft"] = copy.deepcopy(job["_draft"])
+    history, memo = (), ""
+    if run["mode"] == "chat" and job["_kind"] in ("speak", "consider"):
+        history = tuple(room["messages"])
+        memo = next((m.get("memo", "") for m in room["members"] if m["bot_id"] == job["bot_id"]), "")
     return _Work(job["id"], job["_attempt"], run["_gen"], run["id"], job["_kind"],
-                 view_room, view_run, view_job, copy.deepcopy(bots))
+                 view_room, view_run, view_job, copy.deepcopy(bots), history, memo)
 
 
 def _fresh(run: dict | None, job: dict | None, work: _Work) -> bool:
@@ -619,10 +617,6 @@ def _fresh(run: dict | None, job: dict | None, work: _Work) -> bool:
 
 
 def _work_fresh(run: dict | None, work: _Work) -> bool:
-    """在途调用的结果还作数吗（调度调用没有任务，用令牌核对）。"""
-    if work.kind == "attend":
-        return bool(run and run["id"] == work.run_id and run.get("_gen") == work.gen and run["status"] in ACTIVE
-                    and (run.get("_chat") or {}).get("attend") == work.job_id)
     return _fresh(run, _find(run, work.job_id), work)
 
 
@@ -666,7 +660,7 @@ def _clean_plan(room: dict, run: dict, raw: Any) -> dict[str, str]:
             if assignment:
                 plan[bot_id] = assignment
     if not plan:  # 主持人没有指定任何人：退回让全部成员（不含主持人）各自独立研判
-        plan = {b: REPORT_ASSIGNMENT for b in _members(room) if b != room["host_id"]}
+        plan = {b: REPORT_ASSIGNMENT for b in _members(room) if b != _chair(room, run)}
     return plan
 
 
@@ -681,7 +675,7 @@ def _clean_mentions(room: dict, bot_id: str, raw: Any) -> list[str]:
 
 def _record(room: dict, run: dict, job: dict, out: Any) -> None:
     kind = job["_kind"]
-    if run["mode"] == "chat" and kind == "speak":
+    if run["mode"] == "chat" and kind in ("speak", "consider"):
         _record_chat(room, run, job, out)
         return
     raw = out if isinstance(out, dict) else {}
@@ -705,7 +699,9 @@ def _record(room: dict, run: dict, job: dict, out: Any) -> None:
     job["status"], job["error"] = "complete", ""
     job.pop("activity", None)
     if run["mode"] == "chat" and kind == "summary":
-        _chat(run)["need"] = False   # 显式汇总是这一轮的终点
+        _chat(run)["done"] = True
+        job["_published"] = True
+        job.pop("activity", None)
     _touch(run)
 
 
@@ -714,9 +710,6 @@ def _commit(owner: str, team_id: str, work: _Work, ok: bool, payload: Any) -> No
         run = room.get("run")
         if not _work_fresh(run, work):
             return  # 已被停止/取代/重试：丢弃迟到的结果
-        if work.kind == "attend":
-            _commit_attend(room, run, ok, payload)
-            return
         job = _find(run, work.job_id)
         if ok:
             _record(room, run, job, payload)
@@ -735,8 +728,10 @@ def _call(owner: str, work: _Work) -> tuple[bool, Any]:
             return True, brain.plan(owner, work.room, work.run, work.bots)
         if work.kind == "summary":
             return True, brain.summarize(owner, work.room, work.run, work.bots)
-        if work.kind == "attend":
-            return True, dialogue.attend(owner, work.room, work.run, work.bots)
+        if work.history:
+            work.room["recall"] = _recall(work)
+        if work.kind == "consider":
+            return True, dialogue.consider(owner, work.room, work.run, work.job, work.bots)
         if work.run.get("mode") == "chat":
             return True, dialogue.respond(owner, work.room, work.run, work.job, work.bots)
         return True, brain.speak(owner, work.room, work.run, work.job, work.bots)
@@ -868,7 +863,8 @@ def _step(owner: str, team_id: str, recover: bool, flight: dict[Future, tuple[_W
     for w in work:
         fut = _submit("call", CALL_WORKERS, _work, owner, team_id, w)
         fut.add_done_callback(lambda _f: wake.set())
-        flight[fut] = (w, deadline)
+        due = min(deadline, time.monotonic() + CONSIDER_TIMEOUT) if w.kind == "consider" else deadline
+        flight[fut] = (w, due)
     if len(flight) > len(work):   # 新一代开始时，旧一代还没返回的调用立刻从等待名单里去掉
         _drop_stale(owner, team_id, flight)
     _drain(owner, team_id, flight, wake)
@@ -939,10 +935,7 @@ def _expire(owner: str, team_id: str, works: list[_Work]) -> None:
         for w in works:
             if not _work_fresh(run, w):
                 continue
-            if w.kind == "attend":
-                _attend_failed(room, run, "调用超时，请重试")
-            else:
-                _fail(room, run, _find(run, w.job_id), "调用超时，请重试")
+            _fail(room, run, _find(run, w.job_id), "调用超时，请重试")
 
     try:
         store.edit(owner, team_id, change)
@@ -967,17 +960,25 @@ def _abort(owner: str, team_id: str) -> None:
         log.warning("team abort failed: %s", type(exc).__name__)
 
 
-# ───────────────────────── 聊天模式（5.5） ─────────────────────────
+# ───────────────────────── 群聊 ─────────────────────────
 
-def _new_chat_state(run: dict, need: bool = False) -> dict:
-    return {"need": need, "attend": "", "since": run["_stage"] + 1, "fail": "",
-            "turn": {"utts": 0, "calls": 0, "research": 0, "declines": 0, "said": {}, "declined": []}}
+def _latest(room: dict) -> str:
+    return next((m["id"] for m in reversed(room["messages"]) if m["kind"] in TIMELINE), "")
+
+
+def _new_chat_state(run: dict) -> dict:
+    return {"since": run["_stage"] + 1, "initial": True, "votes": {}, "seen": {},
+            "said": {}, "research": 0, "calls": 0, "done": False}
 
 
 def _chat(run: dict) -> dict:
-    state = run.get("_chat")
-    if not isinstance(state, dict):
+    state = run.get("_chat") or {}
+    if "seen" not in state:  # 5.5 运行中升级：保留已发布消息和未完成的直接回复，废弃旧调度。
+        old = state
         state = run["_chat"] = _new_chat_state(run)
+        state.update(since=old.get("since", 0), initial=False,
+                     said=old.get("turn", {}).get("said", {}),
+                     done=run.get("_kind") == "summary")
     return state
 
 
@@ -1011,11 +1012,14 @@ def _add_chat_job(run: dict, bot_id: str, reply_to: str, direct: bool, research:
 
 
 def _chat_begin(room: dict, run: dict, msg: dict, quotes: list[str]) -> None:
-    """用户消息之后的第一步：@ 或回复的成员依次先答；没有明确对象就交给 attend。"""
+    """用户消息之后的第一步：@ 或回复的成员依次先答；没有明确对象时每位成员独立判断。"""
     targets = flow.direct_targets(_members(room), msg["mentions"], quotes, room["messages"])
     for bot_id in targets:
-        _add_chat_job(run, bot_id, msg["id"], True)
-    _chat(run)["need"] = not targets
+        job = _add_chat_job(run, bot_id, msg["id"], True)
+        if len(msg["mentions"]) == 1:
+            # 用户可能是在请被点名的成员临时组织工作。只由收件人理解自己的任务。
+            job.update(_kind="consider", assignment=CONSIDER_ASSIGNMENT, initial=True)
+    _chat(run)["initial"] = not targets
 
 
 def _drop_open(run: dict) -> None:
@@ -1027,6 +1031,8 @@ def _drop_open(run: dict) -> None:
 def _chat_turn(room: dict, run: dict, msg: dict, mode: str, quotes: list[str], rounds: int) -> None:
     """进行中的聊天来了新的用户消息：立刻取代旧的一代，按新消息重新安排；暂停状态不变。"""
     _drop_open(run)
+    run["tasks"] = [j for j in run["tasks"] if j.get("_published")]
+    run.pop("coordinator_id", None)
     run["question"], run["targets"], run["error"] = msg["text"], list(msg["mentions"]), ""
     if mode == "chat":
         run["rounds"] = rounds
@@ -1039,143 +1045,191 @@ def _chat_turn(room: dict, run: dict, msg: dict, mode: str, quotes: list[str], r
 
 def _to_pipeline(room: dict, run: dict, mode: str, rounds: int) -> bool:
     """聊天转入显式模式，之后完全沿用原有阶段语义。没有可用成员时什么都不改，返回 False。"""
-    kind, rnd, items = _first_items(room, mode, run["targets"])
+    chair = _chair(room, run)
+    kind, rnd, items = _first_items({**room, "host_id": chair}, mode, run["targets"])
     if not items:
         return False
     _drop_open(run)
+    run["tasks"] = [j for j in run["tasks"] if j["_kind"] != "consider" or j["status"] == "failed"]
     run.update(mode=mode, rounds=rounds if mode in ("debate", "review", "free") else 1, round=0, _chat=None,
-               _base=run["_stage"] + 1)
+               _base=run["_stage"] + 1, _call_base=run["calls"])
     return _open(run, kind, rnd, items)
 
 
-def _may_attend(run: dict, chat: dict) -> bool:
-    return flow.turn_open(chat["turn"]) and run["calls"] < MAX_CALLS
+def _complete(job: dict) -> None:
+    job["status"] = "complete"
+    job.pop("activity", None)
+    job.pop("_draft", None)
+
+
+def _capacity(run: dict, state: dict) -> int:
+    if state["done"] or sum(state["said"].values()) >= flow.MAX_UTTERANCES:
+        return 0
+    return max(0, min(flow.MAX_TURN_CALLS - state["calls"], MAX_CHAT_CALLS - run["calls"]))
+
+
+def _offer(room: dict, run: dict, bot: str, vote: dict) -> None:
+    """这里只接受该成员自己的决定，发言人来自任务记录，不接受模型指定。"""
+    if vote["action"] not in ("speak", "research"):
+        return
+    state = _chat(run)
+    lookup = vote["action"] == "research" and state["research"] < flow.MAX_RESEARCH
+    state["research"] += int(lookup)
+    target = flow.reply_target(room["messages"], vote["reply_to"], speaker=bot)
+    job = _add_chat_job(run, bot, target, False, research=lookup)
+    job["_basis"] = _latest(room)
+
+
+def _resolve_initial(room: dict, run: dict, state: dict, pending: list[dict]) -> bool:
+    """用户明确委托才切换工作方式。普通讨论里，任何一人都不能决定其他人的发言。"""
+    members = _members(room)
+    votes = state["votes"]
+    # 已有至少一半成员选择普通讨论时，剩余成员不可能形成委托所需的多数。
+    if pending and sum(v["intent"] == "chat" for v in votes.values()) * 2 < len(members):
+        return False
+    state.update(initial=False, votes={})
+    intent, chair = flow.agreement(votes, members)
+    if intent != "chat":
+        if chair:
+            run["coordinator_id"] = chair
+        if intent == "summary":
+            state["done"] = True
+            _open(run, "summary", 0, [(_chair(room, run), SUMMARY_ASSIGNMENT)], force=True)
+        else:
+            _to_pipeline(room, run, intent, max(2, run["rounds"]))
+        return True
+    for bot, vote in votes.items():
+        _offer(room, run, bot, vote)
+    return False
 
 
 def _claim_chat(room: dict, run: dict, bots: dict, changed: bool) -> tuple[list[_Work], bool]:
-    """聊天的领取：一次只有一个“发言通道”（发言/汇总/调度三选一），检索任务另走，互不等待。"""
-    chat = _chat(run)
-    turn = chat["turn"]
-    if chat["need"] and not (bots and _may_attend(run, chat)):
-        chat["need"] = False   # 没有预算或没有可用成员：自然收尾，不算失败
-    open_jobs = [j for j in run["tasks"] if j["status"] in ("queued", "running")]
-    voice = [j for j in open_jobs if not j.get("_research")]
-    work: list[_Work] = []
-    if not chat["attend"] and not any(j["status"] == "running" for j in voice):
-        queued = sorted((j for j in voice if j["status"] == "queued"), key=lambda j: j["_stage"])
-        if queued:
-            started = _start(room, run, queued[0], bots)
-            work += [started] if started else []
-            if not started:
-                changed = True
-        elif chat["need"]:
-            chat["attend"], chat["need"] = store.uid(), False
-            run["calls"] += 1
-            view_room, view_run, _ = _view(room, run, {"_stage": run["_stage"] + 1})
-            work.append(_Work(chat["attend"], 0, run["_gen"], run["id"], "attend", view_room, view_run, {},
-                              copy.deepcopy(bots)))
-    running_research = sum(1 for j in open_jobs if j.get("_research") and j["status"] == "running")
-    queued_research = sorted((j for j in open_jobs if j.get("_research") and j["status"] == "queued"),
-                             key=lambda j: j["_stage"])
-    for job in queued_research[:max(0, flow.MAX_RESEARCH - running_research)]:
+    state = _chat(run)
+    current = [j for j in run["tasks"] if j["_stage"] >= state["since"]]
+    pending = [j for j in current if j["status"] in OPEN]
+    if state["initial"] and state["seen"]:
+        if _resolve_initial(room, run, state, pending):
+            return [], True
+        pending = [j for j in run["tasks"] if j["status"] in OPEN]
+
+    # 仅用户明确点名时保证先后顺序。普通成员可同时思考、起草或查资料。
+    direct = [j for j in pending if j.get("direct") or j["_kind"] == "summary"]
+    work = []
+    if direct:
+        job = direct[0]
+        if job["status"] == "running":
+            return [], changed
         started = _start(room, run, job, bots)
-        work += [started] if started else []
-        if not started:
+        if started:
+            work.append(started)
+        changed = True
+    else:
+        latest = _latest(room)
+        failed = {j["bot_id"] for j in current if j["status"] == "failed"}
+        # 被直接点名的成员全部失败时，不能由旁人冒名代答。
+        if any(j.get("direct") for j in current) and not state["said"]:
+            _finish(run)
+            return [], True
+        busy = set()
+        for job in pending:
+            if job["status"] == "queued":
+                if not _capacity(run, state) or (job.get("_basis", latest) != latest and not job.get("_research")):
+                    _complete(job)
+                    changed = True
+                    continue
+                started = _start(room, run, job, bots)
+                changed = True
+                if not started:
+                    failed.add(job["bot_id"])
+                    continue
+                work.append(started)
+            busy.add(job["bot_id"])
+
+        # 每人每个消息版本最多判断一次。慢成员完成后会跟进最新消息。
+        for bot in flow.eligible(_members(room), room["messages"], state["said"], busy, failed):
+            if not _capacity(run, state) or state["seen"].get(bot) == latest:
+                continue
+            job = _add_chat_job(run, bot, latest, False)
+            job.update(_kind="consider", assignment=CONSIDER_ASSIGNMENT, initial=state["initial"])
+            state["seen"][bot] = latest
+            started = _start(room, run, job, bots)
             changed = True
-    turn["calls"] += len(work)
+            if started:
+                work.append(started)
+
     if work:
         run["status"] = "running"
         _touch(run)
         return work, True
-    busy = chat["attend"] or chat["need"] or any(j["status"] in ("queued", "running") for j in run["tasks"])
-    if not busy:
+    if not any(j["status"] in OPEN for j in run["tasks"]):
         _finish(run)
         return [], True
     return [], changed
 
 
-def _may_research(run: dict, turn: dict) -> bool:
-    return (turn["research"] < flow.MAX_RESEARCH and turn["calls"] < flow.MAX_TURN_CALLS
-            and run["calls"] < MAX_CALLS)
-
-
 def _record_chat(room: dict, run: dict, job: dict, out: Any) -> None:
-    """落一次聊天发言的结果：要求检索、不发言（不可见）、或者发一条 report 回复（quote_ids 指向被回复的消息）。"""
+    """在行锁内检查发言所依据的消息版本，不发布过期草稿。"""
+    state = _chat(run)
+    bot = job["bot_id"]
     raw = out if isinstance(out, dict) else {}
-    chat = _chat(run)
-    turn = chat["turn"]
-    bot_id = job["bot_id"]
-    if raw.get("research") is True and not job.get("_research") and _may_research(run, turn):
-        _complete(job)   # 这次不发文字，改为并发检索；对话继续，检索结果回来后只触发一次反应
-        _add_chat_job(run, bot_id, job["reply_to"], job["direct"], research=True)
-        turn["research"] += 1
-        chat["need"] = True
-        _touch(run)
+    latest = _latest(room)
+    _complete(job)
+    _touch(run)
+    if state["done"] or sum(state["said"].values()) >= flow.MAX_UTTERANCES:
         return
-    text = _clip(raw.get("text"), MAX_REPLY)
-    if (job["_kind"] == "speak" and run.get("mode") == "chat" and not job.get("_research")
-            and raw.get("research") is True and not text
-            and not _may_research(run, _chat(run)["turn"])):
-        # 查资料预算已用完且没有文字
-        if job.get("direct"):
-            _fail(room, run, job, "本轮查资料次数已用完，请再问一次")
+    if job["_kind"] == "consider":
+        if job["_basis"] != latest:
             return
-        raw = {**raw, "pass": True}  # 非直接点名：落入下面已有的 pass 逻辑
-    if raw.get("pass") is True and not job.get("direct"):
-        _complete(job)   # 选择不说话：没有任何可见痕迹，只记下来避免再次点到他
-        if bot_id not in turn["declined"]:
-            turn["declined"].append(bot_id)
-        turn["declines"] += 1
-        chat["need"] = True
-        _touch(run)
+        vote = flow.normalize(raw, _members(room), room["messages"])
+        if job["direct"]:
+            # 点名只能委托本人，不能借机让某个成员替别人选发言人。
+            if vote["intent"] in ("host", "summary") and vote["coordinator_id"] in ("", bot):
+                run["coordinator_id"] = bot
+                if vote["intent"] == "host":
+                    run["targets"] = []
+                    _to_pipeline(room, run, "host", run["rounds"])
+                else:
+                    state["done"] = True
+                    _open(run, "summary", 0, [(bot, SUMMARY_ASSIGNMENT)], force=True)
+            else:
+                lookup = vote["action"] == "research" and state["research"] < flow.MAX_RESEARCH
+                state["research"] += int(lookup)
+                _add_chat_job(run, bot, job["reply_to"], True, research=lookup)
+        elif state["initial"]:
+            state["votes"][bot] = vote
+        else:
+            _offer(room, run, bot, vote)
+        return
+
+    text = _clip(raw.get("text"), MAX_REPLY)
+    if job["_basis"] != latest:
+        # 查过的证据可供原作者结合新上下文修订，无需重复查库。普通草稿直接退回自主判断。
+        if (job.get("_research") or job.get("_revision")) and text and not raw.get("pass"):
+            fresh = _add_chat_job(run, bot, job["reply_to"], job["direct"])
+            fresh.update(_revision=True, _draft={"text": text, "sources": _clean_sources(raw.get("sources"))})
+            state["seen"][bot] = latest
+        return
+    if raw.get("research") is True and not (job.get("_research") or job.get("_revision")):
+        if state["research"] < flow.MAX_RESEARCH and _capacity(run, state):
+            state["research"] += 1
+            _add_chat_job(run, bot, job["reply_to"], job["direct"], research=True)
+            if job["direct"]:
+                run["tasks"].insert(run["tasks"].index(job) + 1, run["tasks"].pop())
+            return
+        if not text:
+            if job["direct"]:
+                _fail(room, run, job, "本轮查资料次数已用完，请再问一次")
+            return
+    if raw.get("pass") and not job["direct"]:
         return
     if not text:
         _fail(room, run, job, "成员没有给出有效内容")
         return
-    reply_to = flow.reply_target(room["messages"], raw.get("reply_to"), job.get("reply_to"), speaker=bot_id)
-    msg = store.blank_message("report", text, run_id=run["id"], bot_id=bot_id, author=_name(run, bot_id),
-                              mentions=_clean_mentions(room, bot_id, raw.get("mentions")),
+    reply_to = flow.reply_target(room["messages"], raw.get("reply_to"), job.get("reply_to"), speaker=bot)
+    msg = store.blank_message("report", text, run_id=run["id"], bot_id=bot, author=_name(run, bot),
+                              mentions=_clean_mentions(room, bot, raw.get("mentions")),
                               quote_ids=[reply_to] if reply_to else [], sources=_clean_sources(raw.get("sources")))
-    msg["_stage"], msg["_job_id"], msg["_round"] = job["_stage"], job["id"], job["round"]
+    msg.update(_stage=job["_stage"], _job_id=job["id"], _round=0)
     room["messages"].append(msg)
-    job["reply_to"] = reply_to
-    _complete(job)
-    turn["utts"] += 1
-    turn["said"][bot_id] = turn["said"].get(bot_id, 0) + 1
-    turn["declined"] = []   # 有了新消息，之前不发言的人可以重新考虑
-    chat["need"] = True     # 每条新消息之后都重新判断一次（没有排队中的发言时才会真正调用 attend）
-    _touch(run)
-
-
-def _complete(job: dict) -> None:
-    job["status"], job["error"] = "complete", ""
-    job.pop("activity", None)
-
-
-def _commit_attend(room: dict, run: dict, ok: bool, payload: Any) -> None:
-    """落 attend 的决定：下一位发言者 / 自然结束 / 汇总 / 转入显式模式。不合规的选择一律当作自然结束。"""
-    chat = _chat(run)
-    chat["attend"] = ""
-    if not ok:
-        _attend_failed(room, run, payload)
-        return
-    pick = flow.decision(payload)
-    action = pick["action"]
-    if action == "chat":
-        turn = chat["turn"]
-        researching = {j["bot_id"] for j in run["tasks"] if j.get("_research") and j["status"] in ("queued", "running")}
-        if flow.turn_open(turn) and flow.can_speak(pick["bot_id"], _members(room), room["messages"], turn, researching):
-            reply_to = flow.reply_target(room["messages"], pick["reply_to"], speaker=pick["bot_id"])
-            _add_chat_job(run, pick["bot_id"], reply_to, False)
-    elif action == "summary":
-        _open(run, "summary", run["round"], [(room["host_id"], SUMMARY_ASSIGNMENT)], force=True)
-    elif action in flow.PIPELINE_MODES:
-        _to_pipeline(room, run, action, run["rounds"])
-    _touch(run)
-
-
-def _attend_failed(room: dict, run: dict, error: str) -> None:
-    chat = _chat(run)
-    chat["attend"], chat["need"], chat["fail"] = "", False, error
-    _sys(room, run, f"对话调度未能完成：{error}")
-    _touch(run)
+    job.update(reply_to=reply_to, _published=True)
+    state["said"][bot] = state["said"].get(bot, 0) + 1

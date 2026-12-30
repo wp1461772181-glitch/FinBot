@@ -1,36 +1,18 @@
-"""投研群组聊天模式（5.5）：用假的 store / brain / dialogue / recall 验证事件驱动调度。
-
-覆盖：点名与回复的直接作答、attend 选人与自然结束、不发言不可见、同人/条数/调用上限、新消息立即取代旧一代、
-暂停不被打破、检索并发且只回来一次、转入显式模式、调度失败与重试、recall 只进视图。
-"""
+"""群聊的自主判断、并发和隔离测试。"""
 import copy
-import importlib
-import sys
 import threading
 import time
-import types
 import uuid
 
 import pytest
 
-import app as _app
-
-for _name in ("team_store", "team_brain", "team_dialogue", "team_recall"):  # 其他模块尚未合入时用占位
-    try:
-        importlib.import_module(f"app.{_name}")
-    except ImportError:
-        _stub = types.ModuleType(f"app.{_name}")
-        sys.modules[f"app.{_name}"] = _stub
-        setattr(_app, _name, _stub)
-
-from app import team_engine as engine  # noqa: E402
-from app import team_flow as flow  # noqa: E402
+from app import team_engine as engine
+from app import team_flow as flow
 
 OWNER = "o" * 40
 TID = str(uuid.uuid4())
 H, B, C, D = (str(uuid.uuid4()) for _ in range(4))
 NAMES = {H: "主持", B: "甲", C: "乙", D: "丙"}
-END = {"action": "end", "bot_id": "", "reply_to": ""}
 
 
 class FakeError(Exception):
@@ -95,30 +77,32 @@ class FakeBrain:
 
 
 class FakeDialogue:
-    """聊天用：attend 按剧本依次返回（用完默认 end）；respond 默认说一句话，可按成员挂钩子。"""
-
     def __init__(self):
         self.lock = threading.Lock()
-        self.events = []          # 按调用开始的顺序：("attend",) / ("respond", bot, activity)
-        self.attend_calls = []
+        self.events = []
+        self.decisions = []
         self.respond_calls = []
-        self.attend_plan = []     # dict 或 callable(call)->dict
-        self.hooks = {}           # bot_id -> callable(call)->dict|None，可阻塞/抛错
-        self.attend_error = None
+        self.hooks = {}
+        self.choose = lambda bot, call: "pass"
 
     @staticmethod
     def _call(room, run, **extra):
         return {"room": room, "run": run, "texts": [(m["kind"], m["text"]) for m in room["messages"]], **extra}
 
-    def attend(self, owner, room, run, bots):
-        call = self._call(room, run, bots=bots)
+    def consider(self, owner, room, run, job, bots):
+        call = self._call(room, run, job=job, bots=bots)
+        bot = job["bot_id"]
         with self.lock:
-            self.attend_calls.append(call)
-            self.events.append(("attend",))
-            step = self.attend_plan.pop(0) if self.attend_plan else END
-        if self.attend_error:
-            raise self.attend_error
-        return step(call) if callable(step) else step
+            self.decisions.append(call)
+            self.events.append(("consider", bot))
+        result = self.choose(bot, call)
+        return {"action": result} if isinstance(result, str) else result
+
+    def volunteer(self, *members):
+        def policy(bot, call):
+            index = sum(k == "report" for k, _ in call["texts"])
+            return "speak" if index < len(members) and members[index] == bot else "pass"
+        self.choose = policy
 
     def respond(self, owner, room, run, job, bots):
         call = self._call(room, run, job=job, bots=bots)
@@ -212,13 +196,6 @@ def make_room(members=(H, B, C, D)):
             "messages": [], "notes": [], "run": None, "last_trigger_at": None}
 
 
-def pick(bot, reply_to=None):
-    def step(call):
-        last = call["room"]["messages"][-1]["id"]
-        return {"action": "chat", "bot_id": bot, "reply_to": last if reply_to is None else reply_to}
-    return step
-
-
 def gated(started, release, then):
     """阻塞到 release 后再返回 then（dict 或 callable）。"""
     def step(call):
@@ -269,55 +246,6 @@ def test_flow_reply_target_fallbacks_to_latest_valid_message():
     assert flow.reply_target([], "x") == ""
 
 
-def test_flow_decision_normalizes_anything_unknown_to_end():
-    assert flow.decision({"action": "chat", "bot_id": B, "reply_to": "m"}) == {"action": "chat", "bot_id": B,
-                                                                              "reply_to": "m"}
-    assert flow.decision({"action": "weird"})["action"] == "end"
-    assert flow.decision("chat")["action"] == "end"
-    assert flow.decision({"action": "summary", "bot_id": 3})["bot_id"] == ""
-    assert all(flow.decision({"action": a})["action"] == a for a in flow.ATTEND_ACTIONS)
-
-
-def test_flow_can_speak_rules():
-    msgs = [{"id": "u1", "kind": "user", "bot_id": None}, {"id": "r1", "kind": "report", "bot_id": B}]
-    turn = {"said": {C: 2}, "declined": [D]}
-    members = [H, B, C, D]
-    assert not flow.can_speak(B, members, msgs, turn, set())          # 刚发过言
-    assert not flow.can_speak(C, members, msgs, turn, set())          # 一轮两次已满
-    assert not flow.can_speak(D, members, msgs, turn, set())          # 不发言后没有新消息
-    assert not flow.can_speak(H, members, msgs, turn, {H})            # 正在检索
-    assert not flow.can_speak("ghost", members, msgs, turn, set())
-    assert flow.can_speak(H, members, msgs, turn, set())
-    assert not flow.turn_open({"utts": flow.MAX_UTTERANCES})
-    assert flow.turn_open({"utts": 1, "calls": 2, "declines": 0})
-
-
-# ───────────────────────── 点名与回复 ─────────────────────────
-
-def test_unaddressed_message_attend_picks_one_speaker_then_ends_naturally(env):
-    env.dlg.attend_plan = [pick(B)]
-    env.dlg.hooks[B] = lambda call: {"mentions": [B, "ghost", C]}
-    env.send()
-    run = env.done()
-    assert run["mode"] == "chat" and run["status"] == "complete" and run["error"] == ""
-    msgs = env.msgs()
-    assert [m["kind"] for m in msgs] == ["user", "report"]          # 没有 plan / summary / 汇报
-    assert msgs[1]["bot_id"] == B and msgs[1]["author"] == "甲" and msgs[1]["quote_ids"] == [msgs[0]["id"]]
-    assert msgs[1]["mentions"] == [C]                               # 自己和非成员被清掉
-    assert env.kinds_of_events() == ["attend", "respond", "attend"]
-    seen = env.dlg.respond_calls[0]["job"]
-    assert seen["activity"] == "typing" and seen["direct"] is False and seen["reply_to"] == msgs[0]["id"]
-    job = run["tasks"][0]
-    assert "activity" not in job and job["status"] == "complete" and job["reply_to"] == msgs[0]["id"]
-
-
-def test_attend_end_on_fresh_message_is_complete_not_failed(env):
-    env.send("谢谢大家")
-    run = env.done()
-    assert run["status"] == "complete" and run["error"] == "" and run["tasks"] == []
-    assert env.kinds_of_events() == ["attend"] and [m["kind"] for m in env.msgs()] == ["user"]
-
-
 def test_everyone_mention_answers_sequentially_each_seeing_the_previous(env):
     started, release = env.gate(), env.gate()
     env.dlg.hooks[B] = lambda call: (started.set(), release.wait(8)) and None
@@ -330,7 +258,7 @@ def test_everyone_mention_answers_sequentially_each_seeing_the_previous(env):
     release.set()
     run = env.done()
     assert run["status"] == "complete" and env.says() == [B, C, D]
-    assert env.kinds_of_events() == ["respond"] * 3 + ["attend"]   # 全部答完才轮到 attend
+    assert env.kinds_of_events() == ["respond"] * 3 + ["consider"] * 3
     c_view, d_view = env.dlg.respond_calls[1], env.dlg.respond_calls[2]
     assert c_view["texts"][-1] == ("report", "甲说")
     assert d_view["texts"][-2:] == [("report", "甲说"), ("report", "乙说")]
@@ -346,302 +274,9 @@ def test_reply_to_a_bot_message_defaults_to_that_bot(env):
     env.send("为什么？", quotes=[quoted])
     run = env.done()
     assert run["status"] == "complete" and env.says() == [C, C]       # 种子消息 + 这次的回答
-    assert env.dlg.events[0] == ("respond", C, "typing")                # 没有 attend 先行：默认回复被引用的成员
+    assert env.dlg.events[0] == ("respond", C, "typing")                # 没有选人过程：默认回复被引用的成员
     assert env.dlg.respond_calls[0]["job"]["direct"] is True
     assert env.msgs("report")[-1]["quote_ids"] == [env.msgs("user")[0]["id"]]
-
-
-def test_after_direct_answers_attend_may_add_natural_follow_up(env):
-    env.dlg.attend_plan = [pick(C)]
-    env.send(mentions=[B])
-    env.done()
-    assert env.says() == [B, C]
-    jobs = env.run()["tasks"]
-    assert [(j["bot_id"], j["direct"]) for j in jobs] == [(B, True), (C, False)]
-    assert env.kinds_of_events() == ["respond", "attend", "respond", "attend"]
-
-
-def test_attend_picking_a_non_member_or_unknown_action_ends(env):
-    env.dlg.attend_plan = [{"action": "chat", "bot_id": "ghost", "reply_to": ""}]
-    env.send()
-    assert env.done()["status"] == "complete" and not env.dlg.respond_calls
-    env.dlg.attend_plan = [{"action": "nonsense"}]
-    env.send("再来")
-    assert env.done()["status"] == "complete" and not env.dlg.respond_calls
-
-
-# ───────────────────────── 不发言 / 上限 ─────────────────────────
-
-def test_declining_is_invisible_and_not_asked_again(env):
-    env.dlg.attend_plan = [pick(B), pick(B)]
-    env.dlg.hooks[B] = lambda call: {"pass": True, "text": ""}
-    env.send()
-    run = env.done()
-    assert run["status"] == "complete" and run["error"] == ""
-    assert [m["kind"] for m in env.msgs()] == ["user"]               # 没有任何可见痕迹
-    assert env.kinds_of_events() == ["attend", "respond", "attend"]  # 第二次点到同一个人被拒绝，直接收尾
-    assert run["tasks"][0]["status"] == "complete" and "activity" not in run["tasks"][0]
-
-
-def test_same_speaker_is_not_chosen_back_to_back(env):
-    env.dlg.attend_plan = [pick(B), pick(B), pick(B)]
-    env.send()
-    env.done()
-    assert env.says() == [B] and env.kinds_of_events() == ["attend", "respond", "attend"]
-
-
-def test_one_turn_is_bounded_to_eight_utterances(env):
-    order = [B, C, D, H] * 3
-    env.dlg.attend_plan = [pick(bot) for bot in order]
-    env.send()
-    run = env.done()
-    assert run["status"] == "complete" and len(env.msgs("report")) == flow.MAX_UTTERANCES
-    assert env.kinds_of_events().count("attend") == flow.MAX_UTTERANCES      # 第 8 条之后不再调度
-    assert all(env.says().count(b) == 2 for b in (B, C, D, H))
-
-
-def test_call_budget_ends_quietly(env, monkeypatch):
-    monkeypatch.setattr(engine, "MAX_CALLS", 4)
-    env.dlg.attend_plan = [pick(B), pick(C), pick(D)]
-    env.send()
-    run = env.done()
-    assert run["calls"] == 4 and run["status"] == "complete" and len(env.msgs("report")) == 2
-
-
-def test_reply_to_falls_back_to_latest_valid_message(env):
-    env.dlg.attend_plan = [pick(B, reply_to="bogus")]
-    env.dlg.hooks[B] = lambda call: {"reply_to": "also-bogus"}
-    env.send()
-    env.done()
-    user, report = env.msgs()
-    assert report["quote_ids"] == [user["id"]]
-
-
-# ───────────────────────── 新消息取代旧一代 ─────────────────────────
-
-def test_new_message_preempts_in_flight_speaker_and_keeps_history(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [pick(B), pick(C)]
-    env.dlg.hooks[B] = lambda call: (started.set(), release.wait(8)) and {"text": "迟到的回答"}
-    env.send("第一个问题")
-    assert started.wait(5)
-    first_run = env.run()["id"]
-    t0 = time.monotonic()
-    env.send("第二个问题")
-    wait_for(lambda: C in env.says(), 4)
-    assert time.monotonic() - t0 < 4                       # 没有等被取代的 B
-    release.set()
-    run = env.done()
-    assert run["id"] == first_run and run["status"] == "complete"
-    assert env.texts("user") == ["第一个问题", "第二个问题"] and env.texts() == ["乙说"]
-    assert [j["bot_id"] for j in run["tasks"]] == [C]       # 被取代的任务直接丢弃，不留“失败”
-    c_view = [c for c in env.dlg.respond_calls if c["job"]["bot_id"] == C][0]
-    assert [t for k, t in c_view["texts"] if k == "user"] == ["第一个问题", "第二个问题"]
-
-
-def test_new_message_preempts_in_flight_attend(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [gated(started, release, pick(D)), pick(B)]
-    env.send("第一个问题")
-    assert started.wait(5)
-    env.send("第二个问题")
-    wait_for(lambda: B in env.says(), 4)
-    release.set()
-    run = env.done()
-    assert env.says() == [B] and run["status"] == "complete"      # 迟到的 attend 决定（选 D）被丢弃
-
-
-def test_new_message_replaces_pending_everyone_queue(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.hooks[B] = lambda call: (started.set(), release.wait(8)) and {"text": "迟到"}
-    env.send("全体", mentions=[B, C, D])
-    assert started.wait(5)
-    env.send("只问丙", mentions=[D])
-    wait_for(lambda: D in env.says(), 4)
-    release.set()
-    run = env.done()
-    assert env.says() == [D] and [j["bot_id"] for j in run["tasks"]] == [D]
-
-
-def test_new_message_while_paused_keeps_paused_until_resume(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [gated(started, release, pick(D)), pick(B)]
-    env.send("第一个问题")
-    assert started.wait(5)
-    env.ctl("pause")
-    env.send("第二个问题")
-    release.set()
-    wait_for(lambda: not engine._live, 5)
-    assert env.run()["status"] == "paused" and not env.dlg.respond_calls
-    assert env.texts("user") == ["第一个问题", "第二个问题"]
-    env.ctl("resume")
-    run = env.done()
-    assert run["status"] == "complete" and env.says() == [B]
-
-
-def test_stop_drops_late_chat_results(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [pick(B)]
-    env.dlg.hooks[B] = lambda call: (started.set(), release.wait(8)) and {"text": "停止后才回来"}
-    env.send()
-    assert started.wait(5)
-    env.ctl("stop")
-    release.set()
-    wait_for(lambda: not engine._live, 5)
-    time.sleep(0.2)
-    assert env.run()["status"] == "stopped" and env.says() == []
-
-
-# ───────────────────────── 检索 ─────────────────────────
-
-def test_research_runs_concurrently_and_returns_once_to_trigger_reactions(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [pick(B), pick(C)]          # 之后默认结束
-
-    def b_hook(call):
-        if call["job"]["activity"] == "researching":
-            started.set()
-            assert release.wait(8)
-            return {"text": "查到了", "sources": [{"title": "财报", "url": "https://example.com/r", "excerpt": "x"}]}
-        return {"research": True, "text": "这句话不该发出"}
-
-    env.dlg.hooks[B] = b_hook
-    env.send()
-    wait_for(lambda: C in env.says(), 5)                 # 检索还卡着，别人已经接着聊了
-    assert started.is_set() and env.run()["status"] == "running"
-    jobs = env.run()["tasks"]
-    assert [(j["bot_id"], j["status"], j.get("activity")) for j in jobs] == [
-        (B, "complete", None), (B, "running", "researching"), (C, "complete", None)]
-    assert "查到了" not in env.texts() and "这句话不该发出" not in env.texts()
-    release.set()
-    run = env.done()
-    assert run["status"] == "complete" and env.texts() == ["乙说", "查到了"]
-    found = env.msgs("report")[-1]
-    assert found["bot_id"] == B and found["sources"][0]["url"] == "https://example.com/r"
-    assert found["quote_ids"] == [env.msgs("user")[0]["id"]]
-    researching = [e for e in env.dlg.events if e == ("respond", B, "researching")]
-    assert len(researching) == 1                         # 检索结果只回来一次
-    assert env.kinds_of_events().count("attend") == 4    # 发言请求后、乙说完后、检索回来后都重新判断
-    assert env.kinds_of_events()[-1] == "attend"         # 检索结果落地后触发了反应判断
-    for call in env.dlg.respond_calls:
-        assert call["run"]["tasks"] == []                # 内部任务不进提示词
-    allowed_keys = {"bot_id", "status", "activity", "declined"}
-    for call in env.dlg.attend_calls:
-        for task in call["run"]["tasks"]:
-            assert set(task) <= allowed_keys             # attend 只拿到脱敏后的字段
-    assert any(task.get("activity") == "researching"
-               for call in env.dlg.attend_calls
-               for task in call["run"]["tasks"])         # 有发言者看到了检索中的状态
-
-
-def test_research_never_blocks_other_speakers_even_if_it_hangs_then_times_out(env, monkeypatch):
-    monkeypatch.setattr(engine, "JOB_TIMEOUT", 0.6)
-    hang = env.gate()
-    env.dlg.attend_plan = [pick(B), pick(C)]
-
-    def b_hook(call):
-        if call["job"]["activity"] == "researching":
-            hang.wait(8)
-            return {"text": "超时后才回来"}
-        return {"research": True}
-
-    env.dlg.hooks[B] = b_hook
-    env.send()
-    run = env.done(8)
-    assert env.says() == [C]
-    assert run["status"] == "partial" and run["error"] == "调用超时，请重试"
-    research = [j for j in run["tasks"] if j.get("_research")][0]
-    assert research["status"] == "failed" and "activity" not in research
-    assert any("调用超时" in t for t in env.texts("system"))
-    assert not any("未能完成" in t for t in env.texts("system"))
-    hang.set()
-    time.sleep(0.2)
-    assert "超时后才回来" not in env.texts()
-
-
-def test_research_request_over_budget_falls_back_to_text(env):
-    env.dlg.attend_plan = [pick(B), pick(C), pick(D)]
-
-    def hook(call):
-        if call["job"]["activity"] == "researching":
-            return {"text": "查完了"}
-        return {"research": True, "text": "先直接说"}
-
-    env.dlg.hooks[B] = env.dlg.hooks[C] = env.dlg.hooks[D] = hook
-    env.send()
-    run = env.done(8)
-    researching = [e for e in env.dlg.events if e[0] == "respond" and e[2] == "researching"]
-    assert len(researching) == flow.MAX_RESEARCH                      # 第三次检索请求超出上限，不递归检索
-    assert sorted(env.texts()) == sorted(["先直接说", "查完了", "查完了"]) and run["status"] == "complete"
-    assert [m["bot_id"] for m in env.msgs("report") if m["text"] == "先直接说"] == [D]
-
-
-# ───────────────────────── 显式模式 ─────────────────────────
-
-def test_attend_can_switch_to_explicit_pipeline_with_old_semantics(env):
-    env.dlg.attend_plan = [pick(B), {"action": "review", "bot_id": "", "reply_to": ""}]
-    env.send()
-    run = env.done()
-    assert run["mode"] == "review" and run["status"] == "complete"
-    assert [c["kind"] for c in env.brain.calls] == ["speak"] * 6 + ["summary"]
-    kinds = [m["kind"] for m in env.msgs()]
-    assert kinds.count("challenge") == 3 and kinds[-1] == "summary" and env.says()[0] == B
-    assert len(env.dlg.respond_calls) == 1                           # 切换后不再走聊天通道
-
-
-def test_attend_host_switch_runs_plan_speak_summary(env):
-    env.dlg.attend_plan = [{"action": "host", "bot_id": "", "reply_to": ""}]
-    env.send("请出一份研报")
-    run = env.done()
-    assert run["mode"] == "host" and run["status"] == "complete"
-    assert [m["kind"] for m in env.msgs()] == ["user", "plan", "report", "report", "report", "summary"]
-    assert not env.dlg.respond_calls and len(env.dlg.attend_calls) == 1
-    assert all(c["run"]["mode"] == "host" and "recall" not in c["room"] for c in env.brain.calls)
-
-
-def test_attend_explicit_summary_works_for_a_fresh_request(env):
-    env.dlg.attend_plan = [{"action": "summary", "bot_id": "", "reply_to": ""}]
-    env.send("帮我总结一下")
-    run = env.done()
-    assert run["mode"] == "chat" and run["status"] == "complete" and run["error"] == ""
-    assert [m["kind"] for m in env.msgs()] == ["user", "summary"] and env.msgs("summary")[0]["bot_id"] == H
-    assert [c["kind"] for c in env.brain.calls] == ["summary"] and env.kinds_of_events() == ["attend"]
-
-
-def test_explicit_mode_one_off_on_idle_room_keeps_old_pipeline(env):
-    env.send("研究一下", mode="host")
-    run = env.done()
-    assert run["mode"] == "host" and run["status"] == "complete"
-    assert [c["kind"] for c in env.brain.calls] == ["plan", "speak", "speak", "speak", "summary"]
-    assert not env.dlg.attend_calls and not env.dlg.respond_calls
-
-
-def test_explicit_mode_during_active_chat_takes_over(env):
-    started, release = env.gate(), env.gate()
-    env.dlg.attend_plan = [gated(started, release, pick(B))]
-    env.send("先聊聊")
-    assert started.wait(5)
-    env.send("正式分析", mode="parallel")
-    run = env.done()
-    release.set()
-    assert run["mode"] == "parallel" and run["status"] == "complete"
-    assert sorted(c["bot"] for c in env.brain.calls if c["kind"] == "speak") == sorted([B, C, D])
-    assert env.texts("user") == ["先聊聊", "正式分析"] and not env.dlg.respond_calls
-
-
-# ───────────────────────── 失败与重试 ─────────────────────────
-
-def test_attend_failure_is_safe_and_retry_asks_again(env):
-    env.dlg.attend_error = RuntimeError("boom secret")
-    env.send()
-    run = env.done()
-    assert run["status"] == "failed" and run["error"] == "调用失败，请稍后重试"
-    assert any("对话调度未能完成" in t and "boom" not in t for t in env.texts("system"))
-    env.dlg.attend_error = None
-    env.dlg.attend_plan = [pick(B)]
-    env.ctl("retry")
-    run = env.done()
-    assert run["status"] == "complete" and run["error"] == "" and env.says() == [B]
 
 
 def test_speaker_failure_is_reported_and_retry_recovers(env):
@@ -656,12 +291,12 @@ def test_speaker_failure_is_reported_and_retry_recovers(env):
     env.send(mentions=[B])
     run = env.done()
     assert run["status"] == "failed" and "secret" not in run["error"]
-    job = run["tasks"][0]
+    job = next(j for j in run["tasks"] if j["status"] == "failed")
     assert job["status"] == "failed" and "activity" not in job
     boom["on"] = False
     env.ctl("retry")
     run = env.done()
-    assert run["status"] == "complete" and env.says() == [B] and run["tasks"][0]["status"] == "complete"
+    assert run["status"] == "complete" and env.says() == [B] and all(j["status"] == "complete" for j in run["tasks"])
 
 
 def test_direct_target_must_answer_so_an_empty_pass_fails_it(env):
@@ -673,26 +308,9 @@ def test_direct_target_must_answer_so_an_empty_pass_fails_it(env):
 
 # ───────────────────────── 视图与 recall ─────────────────────────
 
-def test_recall_goes_only_into_the_speaker_view_and_is_never_persisted(env):
-    env.rec.mutate = True
-    env.dlg.attend_plan = [pick(B)]
-    env.send()
-    run = env.done()
-    assert run["status"] == "complete" and len(env.rec.calls) == 1
-    speak, attend = env.dlg.respond_calls[0], env.dlg.attend_calls[0]
-    assert speak["room"]["recall"] == "回忆文本" and "recall" not in attend["room"]
-    assert speak["run"]["tasks"] == [] and "_chat" not in speak["run"]
-    call = env.rec.calls[0]
-    assert call["job"]["id"] == run["tasks"][0]["id"] and call["room"]["host_id"] == H
-    assert call["run"]["tasks"] and [m["kind"] for m in call["visible"]] == ["user"]
-    room = env.room()
-    assert "recall" not in room and not any("recall" in m for m in room["messages"])
-    assert room["name"] == "测试群" and room["messages"] and run["status"] == "complete"   # hydrate 改不动真实房间
-
-
 def test_recall_failure_only_costs_the_recall(env):
     env.rec.error = RuntimeError("db down")
-    env.dlg.attend_plan = [pick(B)]
+    env.dlg.volunteer(B)
     env.send()
     assert env.done()["status"] == "complete"
     assert env.dlg.respond_calls[0]["room"]["recall"] == "" and env.says() == [B]
@@ -704,14 +322,14 @@ def test_pipeline_modes_never_get_recall_or_dialogue(env):
     assert not env.rec.calls and all("recall" not in c["room"] for c in env.brain.calls)
 
 
-def test_group_model_override_reaches_attend_and_respond(env):
+def test_group_model_override_reaches_consider_and_respond(env):
     def seed(room):
         room["model"] = "group-model"
     env.store.edit(OWNER, TID, seed)
-    env.dlg.attend_plan = [pick(B)]
+    env.dlg.volunteer(B)
     env.send()
     env.done()
-    for call in env.dlg.attend_calls + env.dlg.respond_calls:
+    for call in env.dlg.decisions + env.dlg.respond_calls:
         assert {b["model"] for b in call["bots"].values()} == {"group-model"}
         assert {b["reasoning_effort"] for b in call["bots"].values()} == {None}
 
@@ -723,3 +341,245 @@ def test_chat_mode_is_accepted_and_request_id_is_idempotent(env):
     assert env.texts("user") == ["你好"] and env.run()["mode"] == "chat"
     with pytest.raises(FakeError):
         env.store.edit(OWNER, TID, lambda r: engine.enqueue(r, "x", [], [], "bogus", 2, str(uuid.uuid4())))
+
+
+def test_all_peers_decide_concurrently_no_host_selection(env):
+    arrived = threading.Barrier(4, timeout=3)
+
+    def choose(bot, call):
+        if call["job"]["initial"]:
+            arrived.wait()
+            return {"action": "speak" if bot == B else "wait", "bot_id": H}
+        return "pass"
+
+    env.dlg.choose = choose
+    env.send()
+    assert env.done()["status"] == "complete" and env.says() == [B]
+    initial = [c for c in env.dlg.decisions if c["job"]["initial"]]
+    assert {c["job"]["bot_id"] for c in initial} == {H, B, C, D}
+    assert all(c["texts"] == [("user", "大家怎么看")] for c in initial)
+    assert not env.brain.calls
+
+
+def test_full_silence_and_wait_end_without_polling_again(env):
+    env.dlg.choose = lambda bot, call: "wait" if bot == H else "pass"
+    env.send()
+    assert env.done()["status"] == "complete"
+    assert len(env.dlg.decisions) == 4 and not env.says() and not env.texts("system")
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_failure_of_former_host_does_not_block_other_members(env, monkeypatch, timeout):
+    release = env.gate()
+    if timeout:
+        monkeypatch.setattr(engine, "CONSIDER_TIMEOUT", .45)
+
+    def choose(bot, call):
+        if bot == H:
+            if timeout:
+                release.wait(5)
+            raise RuntimeError("internal detail")
+        return "speak" if bot == B and call["job"]["initial"] else "pass"
+
+    env.dlg.choose = choose
+    env.send()
+    run = env.done()
+    release.set()
+    assert run["status"] == "partial" and env.says() == [B]
+    assert len(env.texts("system")) == 1 and "internal detail" not in str(env.room())
+    env.dlg.choose = lambda bot, call: "pass"
+    env.ctl("retry")
+    assert env.done()["status"] == "complete" and env.says() == [B]
+
+
+@pytest.mark.parametrize("revision", ["pass", "speak"])
+def test_parallel_drafts_reconsider_before_publishing(env, revision):
+    barrier = threading.Barrier(2, timeout=3)
+    release = env.gate()
+
+    def decide(bot, call):
+        if bot not in (B, C):
+            return "pass"
+        if call["job"]["initial"]:
+            return "speak"
+        return revision if bot == C else "wait"
+
+    def answer(call):
+        if ("report", "甲说") in call["texts"]:
+            return {"text": "关于甲的质疑，我改一下。"}
+        barrier.wait()
+        if call["job"]["bot_id"] == C:
+            release.wait(5)
+            return {"text": "旧草稿"}
+
+    env.dlg.choose = decide
+    env.dlg.hooks[B] = env.dlg.hooks[C] = answer
+    env.send()
+    wait_for(lambda: env.says() == [B])
+    release.set()
+    assert env.done()["status"] == "complete"
+    assert env.texts() == (["甲说"] if revision == "pass" else ["甲说", "关于甲的质疑，我改一下。"])
+    assert any(c["job"]["bot_id"] == C and ("report", "甲说") in c["texts"] for c in env.dlg.decisions)
+    if revision == "speak":
+        assert env.msgs("report")[-1]["quote_ids"] == [env.msgs("report")[0]["id"]]
+
+
+def test_member_can_rejoin_after_another_speaks_and_bad_target_is_ignored(env):
+    env.dlg.volunteer(B, C, B)
+    env.dlg.hooks[B] = lambda call: {"reply_to": "invented", "mentions": ["ghost", B, C]}
+    env.send()
+    assert env.done()["status"] == "complete" and env.says() == [B, C, B]
+    assert env.msgs("report")[-1]["mentions"] == [C]
+    assert env.msgs("report")[-1]["quote_ids"] == [env.msgs("report")[1]["id"]]
+
+
+def test_stop_at_budget_without_forced_summary(env):
+    env.dlg.volunteer(*([H, B, C, D] * 6))
+    env.send()
+    run = env.done()
+    assert run["status"] == "complete" and run["calls"] <= flow.MAX_TURN_CALLS
+    assert len(env.says()) == flow.MAX_UTTERANCES and not env.msgs("summary")
+
+
+@pytest.mark.parametrize("stop_at", ["decision", "draft", "direct"])
+def test_new_user_input_invalidates_old_decisions_and_drafts(env, stop_at):
+    started, release = env.gate(), env.gate()
+
+    def decide(bot, call):
+        if bot == B and call["run"]["question"] == "旧问题":
+            if stop_at == "decision":
+                started.set()
+                release.wait(5)
+            return "speak"
+        return "pass"
+
+    env.dlg.choose = decide
+    env.dlg.hooks[B] = gated(started, release, {"text": "迟到"})
+    env.send("旧问题", mentions=[B, D] if stop_at == "direct" else [])
+    assert started.wait(4)
+    env.send("新问题", mentions=[C])
+    wait_for(lambda: C in env.says(), 3)
+    release.set()
+    assert env.done()["status"] == "complete"
+    assert env.says() == [C] and env.texts("user") == ["旧问题", "新问题"]
+
+
+@pytest.mark.parametrize("action", ["stop", "pause"])
+def test_controls_preserve_preemption(env, action):
+    started, release = env.gate(), env.gate()
+    env.dlg.hooks[B] = gated(started, release, {"text": "迟到"})
+    env.send(mentions=[B])
+    assert started.wait(3)
+    env.ctl(action)
+    if action == "pause":
+        env.send("再问", mentions=[C])
+        assert env.run()["status"] == "paused"
+        env.ctl("resume")
+    release.set()
+    assert env.done()["status"] == ("complete" if action == "pause" else "stopped")
+    assert "迟到" not in env.texts()
+
+
+def test_research_returns_to_author_only_for_revision(env):
+    release = env.gate()
+    evidence = [{"title": "价格", "url": "", "excerpt": "73"}]
+
+    def choose(bot, call):
+        if call["job"]["initial"]:
+            return {B: "research", C: "speak"}.get(bot, "pass")
+        return "pass"
+
+    def report(call):
+        if call["job"]["activity"] == "researching":
+            release.wait(5)
+            return {"text": "旧稿 [1]", "sources": evidence}
+        assert call["job"]["draft"]["sources"] == evidence
+        assert ("report", "乙说") in call["texts"]
+        return {"text": "更新 [1]", "sources": evidence}
+
+    env.dlg.choose, env.dlg.hooks[B] = choose, report
+    env.send()
+    wait_for(lambda: env.says() == [C], 3)
+    release.set()
+    assert env.done()["status"] == "complete"
+    assert env.texts() == ["乙说", "更新 [1]"] and env.msgs("report")[-1]["sources"] == evidence
+    assert sum(e[-1] == "researching" for e in env.dlg.events) == 1
+    assert all("旧稿" not in str(c["room"]) for c in env.dlg.decisions + env.dlg.respond_calls)
+
+
+def test_research_is_bounded_and_does_not_recurse(env):
+    env.dlg.choose = lambda bot, call: "research" if call["job"]["initial"] else "pass"
+    env.send()
+    run = env.done()
+    assert run["status"] == "complete"
+    assert sum(e[-1] == "researching" for e in env.dlg.events) == flow.MAX_RESEARCH
+
+
+@pytest.mark.parametrize("mode", ["host", "parallel", "review", "debate", "summary"])
+def test_explicit_workflow_with_temporary_chair(env, mode):
+    env.dlg.choose = lambda bot, call: {"action": "wait", "intent": mode, "coordinator_id": B}
+    env.send("这次请甲组织")
+    run = env.done()
+    assert run["status"] == "complete" and env.room()["host_id"] == H
+    assert env.msgs("summary")[-1]["bot_id"] == B
+    if mode == "host":
+        assert env.msgs("plan")[0]["bot_id"] == B and set(env.says()) == {H, C, D}
+    assert all(c["room"]["host_id"] == B and "recall" not in c["room"] for c in env.brain.calls)
+    env.dlg.choose = lambda bot, call: "pass"
+    env.send()
+    assert env.done()["mode"] == "chat" and env.room()["host_id"] == H
+
+
+def test_one_bot_cannot_force_a_workflow(env):
+    env.dlg.choose = lambda bot, call: {"intent": "host", "action": "pass"} if bot == H else "wait"
+    env.send()
+    assert env.done()["mode"] == "chat" and not env.brain.calls
+
+
+def test_decisions_and_replies_receive_only_own_memory(env, monkeypatch):
+    from app import team_recall
+    monkeypatch.setattr(engine, "recall", team_recall)
+    def seed(room):
+        for m in room["members"]:
+            m["memo"] = "memo" + m["bot_id"]
+    env.store.edit(OWNER, TID, seed)
+    env.dlg.volunteer(B, C)
+    env.send()
+    assert env.done()["status"] == "complete"
+    for call in env.dlg.decisions + env.dlg.respond_calls:
+        bot = call["job"]["bot_id"]
+        assert "memo" + bot in call["room"]["recall"]
+        assert not any("memo" + member in str(call) for member in (H, B, C, D) if bot != member)
+        assert not call["run"]["tasks"] and "_chat" not in call["run"]
+    assert "recall" not in env.room()
+
+
+def test_legacy_running_room_recovers_without_single_selector(env):
+    def restart(room):
+        engine.enqueue(room, "大家怎么看", [], [], "chat", 1, str(uuid.uuid4()))
+        room["run"]["_chat"] = {"need": False, "attend": "old-id", "since": 0}
+    env.store.edit(OWNER, TID, restart)
+    env.dlg.volunteer(C)
+    engine.kick(OWNER, TID)
+    assert env.done()["status"] == "complete" and env.says() == [C]
+
+
+def test_addressed_member_gets_only_a_temporary_delegation(env):
+    env.dlg.choose = lambda bot, call: {"intent": "host", "coordinator_id": bot, "action": "speak"}
+    env.send("请你临时主持这次调研并分工", mentions=[C])
+    run = env.done()
+    assert run["status"] == "complete" and run["coordinator_id"] == C
+    assert [c["job"]["bot_id"] for c in env.dlg.decisions] == [C]
+    assert env.msgs("plan")[0]["bot_id"] == C and env.msgs("summary")[0]["bot_id"] == C
+    assert set(env.says()) == {B, D, H} and env.room()["host_id"] == H
+    env.dlg.choose = lambda bot, call: "pass"
+    env.send()
+    assert "coordinator_id" not in env.done()
+
+
+def test_no_spurious_summarize_after_all_pass(env):
+    env.send()
+    env.done()
+    with pytest.raises(FakeError) as err:
+        env.ctl("summarize")
+    assert err.value.code == "team_nothing_to_summarize"

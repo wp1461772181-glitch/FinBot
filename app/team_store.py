@@ -33,6 +33,7 @@ SCHEDULE_KINDS = ("off", "daily", "weekly", "filing", "price_above", "price_belo
 ACTIVE_RUN_STATUSES = ("queued", "running")
 MIN_MEMBERS, MAX_MEMBERS = 2, 6
 MAX_NAME, MAX_TOPIC, MAX_ROLE, MAX_INSTRUCTION = 60, 1000, 240, 1000
+MAX_MEMO = 1200
 DEFAULT_ROUNDS = 2
 DEFAULT_TEMPORARY_NAME = "临时讨论"
 DUE_LIMIT = 500
@@ -48,6 +49,7 @@ _TEXTS = {
     "invalid_members": "群组需要 2 到 6 位不重复的成员，并包含主持人。",
     "invalid_host": "主持人必须是群组成员。",
     "invalid_role": "成员角色太长或格式不正确。",
+    "invalid_memo": "成员备注太长或格式不正确。",
     "invalid_mode": "讨论模式不正确。",
     "invalid_rounds": "讨论轮数需要在 1 到 3 之间。",
     "invalid_schedule": "定时设置不正确。",
@@ -248,8 +250,15 @@ def clean_config(source) -> dict:
         if bot_id is None or bot_id in seen:
             raise TeamError("invalid_members")
         seen.add(bot_id)
-        members.append({"bot_id": bot_id, "role": _text(item.get("role", ""), MAX_ROLE, "invalid_role")})
-    host_id = _canonical(source.get("host_id"))
+        member = {"bot_id": bot_id, "role": _text(item.get("role", ""), MAX_ROLE, "invalid_role")}
+        memo = _text(item.get("memo"), MAX_MEMO, "invalid_memo")   # the owner's notes for this member in this room; empty is not stored
+        if memo:
+            member["memo"] = memo
+        members.append(member)
+    if source.get("host_id") is None:        # omitted: the first member (only legacy host workflows look at it)
+        host_id = members[0]["bot_id"]
+    else:
+        host_id = _canonical(source.get("host_id"))
     if host_id is None or host_id not in seen:
         raise TeamError("invalid_host")
     mode = source.get("mode", DEFAULT_MODE)
@@ -268,7 +277,25 @@ def apply_config(room: dict, config: dict) -> None:
     """For a PATCH: check ``config["version"]`` against the room (409 when stale), then replace the room's configuration."""
     if not isinstance(config, dict) or config.get("version") != room.get("version") or isinstance(config.get("version"), bool):
         raise TeamError("version_conflict", 409)
-    room.update(clean_config(config))
+    room.update(clean_config(carry_memos(room.get("members"), config)))
+
+
+def carry_memos(old_members, config: dict) -> dict:
+    """``config`` with each member lacking a ``memo`` key given the memo that same ``bot_id`` had in ``old_members``.
+
+    An explicit memo (even ``""``, which clears) is kept as sent; a memo never moves to another bot_id.  Anything malformed is left for
+    ``clean_config`` to refuse.
+    """
+    members = config.get("members") if isinstance(config, dict) else None
+    if not isinstance(members, list):
+        return config
+    previous = {m.get("bot_id"): m.get("memo") for m in old_members or [] if isinstance(m, dict) and isinstance(m.get("memo"), str)}
+    merged = []
+    for item in members:
+        if isinstance(item, dict) and item.get("memo") is None and item.get("bot_id") in previous:
+            item = {**item, "memo": previous[item["bot_id"]]}
+        merged.append(item)
+    return {**config, "members": merged}
 
 
 def _member_ids(room: dict) -> set[str]:
@@ -449,6 +476,9 @@ def public(room: dict, summary: bool = False) -> dict:
     out = _fill(_strip_private(room), _ROOM_DEFAULTS)
     out["schedule"] = _fill(out["schedule"], default_schedule_defaults())
     out["members"] = [_fill(m, {"bot_id": lambda: "", "role": lambda: ""}) for m in out["members"]]
+    for member in out["members"]:                            # the memo is the owner's note: whole room only, never in a list, never empty
+        if summary or not isinstance(member.get("memo"), str) or not member["memo"].strip():
+            member.pop("memo", None)
     if summary:
         out["messages"], out["notes"] = [], []
     else:

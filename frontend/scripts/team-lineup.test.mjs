@@ -79,3 +79,18 @@ test("a reply is accepted only as a usable lineup of the owner's own bots with t
   assert.equal(readSuggestion({ name: "x", members: seven.map(bot_id => ({ bot_id, role: "" })) }, seven.map(id => ({ id })), seven[0]), null, "more than 6");
   assert.equal(readSuggestion({ name: 5, members: [{ bot_id: A, role: 1 }, { bot_id: B, role: "r" }] }, bots, A)?.name, "");
 });
+
+test("cost notes describe peer decisions: own model or group override, extra calls, no leader deciding who speaks", () => {
+  assert.match(MODEL_NOTES.override, /判断/);
+  assert.match(MODEL_NOTES.override, /调研/);
+  assert.match(MODEL_NOTES.many, /自己的模型/);
+  assert.match(MODEL_NOTES.many, /重新判断/);
+  assert.match(MODEL_NOTES.none, /自己的模型/);
+  for (const note of Object.values(MODEL_NOTES)) assert.doesNotMatch(note, /决定谁发言|领队|主持|主席/, note);
+});
+
+test("a suggested lineup never carries a memo: only the owner writes 专业备忘", () => {
+  const raw = { name: "组", members: [{ bot_id: A, role: "多方", memo: "偷偷塞入" }, { bot_id: B, role: "空方", memo: "x" }] };
+  const lineup = readSuggestion(raw, bots, A);
+  assert.deepEqual(lineup?.members, [{ bot_id: A, role: "多方" }, { bot_id: B, role: "空方" }]);
+});

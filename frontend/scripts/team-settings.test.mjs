@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  DEFAULT_MODE, LIMITS, MODE_KEYS, TASK_MODE_KEYS, TEMPLATES, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig, estimateCalls,
-  memberState, modeHint, needsAck, parseThreshold, removeMember, resolveHost, setHost, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
+  DEFAULT_MODE, LIMITS, MEMO_TEXT, MODE_KEYS, PEER_NOTE, TASK_MODE_KEYS, TEMPLATES, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig, estimateCalls,
+  memberState, modeHint, needsAck, parseThreshold, removeMember, resolveHost, setHost, setMemo, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
 } from "../src/app/teams/team-settings.mjs";
 
 const bot = (id, name, extra = {}) => ({ id, name, title: "", hidden: false, ...extra });
@@ -285,4 +285,73 @@ test("a room whose old primary member left still saves: the first member takes t
   const room = { ...configFromDraft(valid()), host_id: ID(5) };
   assert.equal(configFromDraft(draftFromConfig(room)).host_id, ID(1));
   assert.deepEqual(validateDraft(draftFromConfig(room), bots), []);
+});
+
+test("专业备忘: limit 1200, kept through the draft, role edits, templates and lineups by id; old shape stays without it", () => {
+  assert.equal(LIMITS.memo, 1200);
+  const config = { name: "晨会", topic: "", host_id: ID(1), members: [{ bot_id: ID(1), role: "风控", memo: "  只看美股  " }, { bot_id: ID(2), role: "估值" }] };
+  let draft = draftFromConfig(config);
+  assert.equal(draft.members[0].memo, "  只看美股  ");
+  assert.equal("memo" in draft.members[1], false, "an old member stays without a memo");
+  assert.deepEqual(configFromDraft(draft).members, [{ bot_id: ID(1), role: "风控", memo: "只看美股" }, { bot_id: ID(2), role: "估值" }]);
+
+  draft = setRole(draft, ID(1), "风险官");
+  assert.equal(draft.members[0].memo, "  只看美股  ", "editing the role keeps the memo");
+  draft = setMemo(draft, ID(2), "新备忘");
+  assert.deepEqual(configFromDraft(draft).members[1], { bot_id: ID(2), role: "估值", memo: "新备忘" });
+
+  const lineup = applyLineup(draft, "x", [{ bot_id: ID(2), role: "宏观", memo: "模型自己写的" }, { bot_id: ID(1), role: "多方" }, { bot_id: ID(3), role: "空方", memo: "忽略我" }]);
+  assert.deepEqual(lineup.members.map(member => member.memo), ["新备忘", "  只看美股  ", undefined], "kept by id; a suggested memo never lands");
+  assert.equal("memo" in lineup.members[2], false);
+
+  const templated = applyTemplate(TEMPLATES[0], draft, bots);
+  assert.deepEqual(templated.members.slice(0, 2).map(member => [member.bot_id, member.memo]), [[ID(1), "  只看美股  "], [ID(2), "新备忘"]]);
+  assert.equal("memo" in templated.members[2], false);
+  assert.equal(templated.members[0].role, TEMPLATES[0].roles[0]);
+
+  assert.equal("memo" in toggleMember(blankDraft(), ID(1), bots).members[0], false, "a newly ticked member has none");
+});
+
+test("专业备忘: an explicit empty text clears a saved memo and counts as a change; empty versus absent does not", () => {
+  const saved = draftFromConfig({ name: "a", host_id: ID(1), members: [{ bot_id: ID(1), role: "", memo: "旧" }, { bot_id: ID(2), role: "" }] });
+  const cleared = setMemo(saved, ID(1), "   ");
+  assert.deepEqual(configFromDraft(cleared).members[0], { bot_id: ID(1), role: "", memo: "" }, "the empty text is sent so the server clears it");
+  assert.equal(draftChanged(cleared, saved), true);
+  assert.equal(draftChanged(setMemo(saved, ID(2), ""), saved), false, "typing then deleting on a member without a memo is no change");
+  assert.equal(draftChanged(setMemo(saved, ID(2), "x"), saved), true);
+  assert.equal(draftChanged(setMemo(saved, ID(1), "  旧 "), saved), false);
+});
+
+test("专业备忘: more than 1200 characters (code points) is a problem on that member only", () => {
+  const draft = valid();
+  assert.deepEqual(validateDraft(setMemo(draft, ID(1), "好".repeat(1200)), bots), []);
+  assert.deepEqual(validateDraft(setMemo(draft, ID(1), `  ${"好".repeat(1200)}  `), bots), [], "trimmed first");
+  const over = validateDraft(setMemo(draft, ID(2), "😀".repeat(1201)), bots);
+  assert.deepEqual(over.map(problem => [problem.field, problem.bot_id, problem.index]), [["memo", ID(2), 1]]);
+  assert.match(over[0].message, /1200/);
+});
+
+test("a clone seed that already lost its memos gives a draft without any", () => {
+  const draft = draftFromConfig({ name: "副本", host_id: ID(1), members: [{ bot_id: ID(1), role: "a" }, { bot_id: ID(2), role: "b" }] });
+  assert.ok(draft.members.every(member => !("memo" in member)));
+  assert.ok(configFromDraft(draft).members.every(member => !("memo" in member)));
+});
+
+test("the memo and peer-decision notes: warn about public mention, separate from role and shared notes, no leader, honest cost", () => {
+  assert.equal(MEMO_TEXT.label, "专业备忘");
+  assert.match(MEMO_TEXT.warning, /公开/);
+  assert.match(MEMO_TEXT.warning, /可以分享/);
+  assert.match(MEMO_TEXT.hint, /角色/);
+  assert.match(MEMO_TEXT.hint, /共享笔记/);
+  assert.match(MEMO_TEXT.hint, /只给这位成员/);
+  assert.match(PEER_NOTE.chat, /没有常驻的领队/);
+  assert.match(PEER_NOTE.chat, /自己的模型/);
+  assert.match(PEER_NOTE.chat, /群组模型/);
+  assert.match(PEER_NOTE.cost, /发言/);
+  assert.match(PEER_NOTE.cost, /查资料/);
+  assert.match(PEER_NOTE.cost, /重新判断/);
+  assert.match(PEER_NOTE.cost, /上限/);
+  assert.match(PEER_NOTE.chair, /明确委托/);
+  assert.match(PEER_NOTE.chair, /临时/);
+  for (const text of [PEER_NOTE.chat, PEER_NOTE.cost, MEMO_TEXT.hint]) assert.doesNotMatch(text, /隐藏|决定谁发言|主席/);
 });

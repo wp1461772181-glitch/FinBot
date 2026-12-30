@@ -265,24 +265,33 @@ export const ACTIVITY_PHRASE = {
   working: "{name} 正在研究",
 };
 const NAMELESS_PHRASE = "群里正在讨论";
+/** Several members write or research at once: the first is named, the rest counted (`{n}` is the number of members, the named one included). */
+export const MANY_PHRASE = "{name} 等 {n} 位正在发言";
 
 /**
- * Who is doing what in a room whose run works now: {botId, activity} (activity is the job's own "listening" | "typing" | "researching", or
- * "working" for a job of an explicit mode that reports none), or null when nothing runs.  A bot that is writing or researching is shown
- * before one that only listens.
+ * Who is doing what in a room whose run works now: {botId, activity, others} (activity is the job's own "typing" | "researching", or "working" for a
+ * running job of an explicit mode that reports none), or null when nothing runs.  Only a running job names a bot, and typing comes before
+ * researching; `others` counts the other members who write or work at the same time.  Members that only listen (each decides for itself) and jobs that
+ * have not started are never named, so no one is shown as "next": with only those left the answer is {botId: null, activity: "listening" in a
+ * conversation, "working" elsewhere}.  Jobs of an earlier round, and ended ones, are skipped.
  */
 export function liveActivity(room) {
   if (!isLive(room)) return null;
-  const jobs = Array.isArray(room.run?.tasks) ? room.run.tasks.filter((job) => job?.status === "running" || job?.status === "queued") : [];
-  const rank = (job) => (job.activity === "typing" ? 0 : job.activity === "researching" ? 1 : job.activity === "listening" ? 2 : 3);
+  const run = room.run;
+  const stale = (job) => typeof job?.round === "number" && typeof run?.round === "number" && job.round < run.round;
+  const jobs = Array.isArray(run?.tasks) ? run.tasks.filter((job) => job?.status === "running" && job.activity !== "listening" && !stale(job)) : [];
+  const rank = (job) => (job.activity === "typing" ? 0 : job.activity === "researching" ? 1 : 2);
   const job = [...jobs].sort((a, b) => rank(a) - rank(b))[0];
-  if (!job) return { botId: null, activity: room.run?.mode === "chat" ? "listening" : "working" };
-  return { botId: job.bot_id ?? null, activity: ACTIVITY_PHRASE[job.activity] ? job.activity : "working" };
+  if (!job) return { botId: null, activity: run?.mode === "chat" ? "listening" : "working", others: 0 };
+  const others = new Set(jobs.map((item) => item.bot_id ?? null));
+  others.delete(job.bot_id ?? null);
+  return { botId: job.bot_id ?? null, activity: job.activity === "typing" || job.activity === "researching" ? job.activity : "working", others: others.size };
 }
 
-/** The phrase (to translate; `{name}` to fill) for an activity; a plain one when no bot is named. */
+/** The phrase (to translate; `{name}` and `{n}` to fill) for an activity; a plain one when no bot is named, and a counted one when several are busy. */
 export function activityPhrase(activity, named = true) {
   if (!named) return NAMELESS_PHRASE;
+  if (activity && typeof activity === "object" && activity.others > 0) return MANY_PHRASE;
   return ACTIVITY_PHRASE[activity?.activity ?? activity] ?? ACTIVITY_PHRASE.working;
 }
 

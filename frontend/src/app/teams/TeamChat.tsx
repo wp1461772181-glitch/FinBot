@@ -9,8 +9,8 @@ import { colon, useLocale } from "../../i18n";
 import type { Mode, Msg, NoteInput, Room, Send } from "./client";
 import { modeLabel } from "./client";
 import {
-  EXPLICIT_MODES, QUOTE_LIMIT, TEXT_LIMIT, accentFor, addQuote, buildSend, composedLength, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
-  memberActivity, modeUsesRounds, nearBottom, pickedMode, pinText, preview, removeQuote, replyTo, resolveTargets, runSummary, safeHref, sameSpeaker, sendSettings,
+  EXPLICIT_MODES, QUOTE_LIMIT, TEXT_LIMIT, accentFor, activitySummary, addQuote, buildSend, composedLength, createDraftStore, createRequestIds, formatClock, groupModelName, hostOf,
+  modeUsesRounds, nearBottom, pickedMode, pinText, preview, removeQuote, replyTo, resolveTargets, runSummary, safeHref, sameSpeaker, sendSettings,
   sendSignature, unseenCount, type Activity, type Draft,
 } from "./team-chat-model.mjs";
 
@@ -56,7 +56,7 @@ const KIND_STYLE: Partial<Record<Msg["kind"], string>> = {
   plan: "border-line-strong text-ink-2", challenge: "border-danger/50 text-danger", summary: "border-brand/50 bg-brand-soft text-brand",
 };
 const NOTABLE_STATUS: Record<string, string> = { paused: "已暂停", partial: "部分完成", failed: "讨论失败" };
-const ACTIVITY_LABEL: Record<Activity, string> = { listening: "在听", typing: "正在输入", researching: "正在查资料" };
+const ACTIVITY_LABEL: Record<Exclude<Activity, "listening">, string> = { typing: "正在输入", researching: "正在查资料" };
 
 const chipBase = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring max-md:h-9";
 const quietButton = "inline-flex h-7 items-center gap-1 rounded-sm px-1.5 text-caption text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 max-md:h-9 max-md:px-2";
@@ -297,7 +297,7 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
   const showRounds = modeUsesRounds(shownMode);
   const explicit = pickedMode(draft.mode);
   const modeName = (mode: string) => (mode === "chat" ? t("群聊") : t(modeLabel(mode as Mode)));
-  const activity = useMemo(() => memberActivity(room.run, mentionable), [room.run, mentionable]);
+  const activity = useMemo(() => activitySummary(room.run, mentionable), [room.run, mentionable]);
   useLayoutEffect(() => {
     const el = box.current;
     if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }
@@ -355,7 +355,8 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
         {room.messages.length === 0 && <div data-testid="team-chat-empty" className="mx-auto mt-10 max-w-sm text-center text-small text-muted-foreground">
           <p className="text-body text-ink">{t("还没有发言")}</p>
           {room.topic.trim() && <p data-testid="team-chat-topic" className="mx-auto mt-1 line-clamp-3 break-words text-ink-2">{t("议题")}{colon()}{room.topic.trim()}</p>}
-          <p className="mt-1">{t("直接发言，或用 @名字 点名成员，大家会像群聊一样接话。")}</p>
+          <p className="mt-1">{t("直接发言，每位成员会各自看情况决定是否加入。用 @名字 点名，对方会先回答。")}</p>
+          <p data-testid="team-chat-help" className="mt-1 text-caption text-muted-foreground">{t("没有固定的主持人。需要分工时，直接说出来，例如“请某某牵头整理”，只在这件事上临时协调。")}</p>
         </div>}
         <ol ref={inner} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {room.messages.map((m, index) => <MessageRow key={m.id} m={m} prevId={room.messages[index - 1]?.id ?? null} accent={accentFor(mentionable, m.bot_id)} grouped={sameSpeaker(room.messages[index - 1], m)}
@@ -375,16 +376,19 @@ function RoomChat({ room, bots, busy, onSend, onNote, onStop, onProgress }: Para
 
     {run.active && <div data-testid="team-activity" role="status" className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-1.5 sm:px-4">
       <ul aria-label={t("成员状态")} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
-        {activity.map(item => {
-          const person = personById.get(item.bot_id);
-          return <li key={item.bot_id} data-testid="team-activity-item" data-activity={item.activity} className="flex min-w-0 items-center gap-1.5">
-            <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", item.activity === "listening" ? "opacity-50" : "motion-safe:animate-pulse")} style={{ backgroundColor: accentFor(mentionable, item.bot_id) }} />
-            <span className="max-w-[9rem] truncate text-ink-2">{person?.name ?? t("已移除的成员")}</span>
-            <span className="shrink-0">{t(ACTIVITY_LABEL[item.activity as Activity])}</span>
-            {item.activity !== "listening" && <Dots />}
+        {activity.groups.map(group => {
+          const names = group.shown.map(id => personById.get(id)?.name ?? t("已移除的成员")).join("、");
+          return <li key={group.activity} data-testid="team-activity-item" data-activity={group.activity} data-bots={group.ids.join(" ")} className="flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full motion-safe:animate-pulse" style={{ backgroundColor: accentFor(mentionable, group.ids[0]) }} />
+            <span className="min-w-0 max-w-[14rem] truncate text-ink-2">{names}{group.more > 0 && `${t("等")} ${group.ids.length} ${t("位")}`}</span>
+            <span className="shrink-0">{t(ACTIVITY_LABEL[group.activity])}</span>
+            <Dots />
           </li>;
         })}
-        {activity.length === 0 && <li className="flex items-center gap-1.5">{room.run?.status === "paused" ? t("已暂停") : t("对话进行中")}{room.run?.status !== "paused" && <Dots />}</li>}
+        {activity.listening > 0 && <li data-testid="team-activity-listening" data-activity="listening" data-count={activity.listening} className="flex min-w-0 items-center gap-1.5">
+          {activity.groups.length > 0 ? `${t("另有")} ${activity.listening} ${t("位在听")}` : `${activity.listening} ${t("位成员在听")}`}
+        </li>}
+        {activity.groups.length === 0 && activity.listening === 0 && <li className="flex items-center gap-1.5">{activity.paused ? t("已暂停") : t("对话进行中")}{!activity.paused && <Dots />}</li>}
       </ul>
       <button type="button" data-testid="team-stop" onClick={() => void stop()} disabled={stopping} aria-label={t("停止")}
         className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-danger/60 px-3.5 text-small font-medium text-danger outline-none transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 max-md:h-11">

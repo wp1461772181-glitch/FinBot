@@ -55,7 +55,7 @@ function activityText(room: Room | null, bots: Bot[], t: (text: string) => strin
   const live: LiveActivity | null = liveActivity(room);
   if (!live) return "";
   const name = botNameOf(bots, live.botId);
-  return t(activityPhrase(live, name !== "")).replace("{name}", name);
+  return t(activityPhrase(live, name !== "")).replace("{name}", name).replace("{n}", String(live.others + 1));
 }
 
 /** The people of a group as overlapping avatars (up to `max`, then +n). */

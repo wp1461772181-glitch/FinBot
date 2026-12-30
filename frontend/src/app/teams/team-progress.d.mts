@@ -29,7 +29,7 @@ export type StageJob = { id: string; bot_id: string; name: string; role: string;
 export type StageRow = { round: number; opening: boolean; current: boolean; jobs: StageJob[] };
 export function stageRows(room: Room | null | undefined, bots: Bot[] | null | undefined): StageRow[];
 export type ChatActivity = { bot_id: string; name: string; activity: "typing" | "researching"; phrase: string };
-export function chatView(room: Room | null | undefined, bots: Bot[] | null | undefined): { chat: boolean; activity: ChatActivity[]; failures: StageJob[] };
+export function chatView(room: Room | null | undefined, bots: Bot[] | null | undefined): { chat: boolean; activity: ChatActivity[]; listening: number; failures: StageJob[] };
 export function liveNames(room: Room | null | undefined, bots: Bot[] | null | undefined): { running: boolean; names: string[] };
 export function errorSummary(raw: unknown): ErrorSummary;
 export function alternates(room: Room | null | undefined, bots: Bot[] | null | undefined, job: Pick<Job, "bot_id"> | null | undefined): Array<{ bot_id: string; name: string; role: string }>;

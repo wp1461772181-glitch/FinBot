@@ -13,7 +13,7 @@ export type SingleFlight = { busy(): boolean; run<T>(task: () => Promise<T> | T)
 export type SyncStatus = "none" | "stale" | "live" | "idle";
 /** A bot's doing in a live run: the job's own activity, or "working" for a job of an explicit mode. */
 export type ActivityKind = "listening" | "typing" | "researching" | "working";
-export type LiveActivity = { botId: string | null; activity: ActivityKind };
+export type LiveActivity = { botId: string | null; activity: ActivityKind; others: number };
 export type RowPreview = { kind: "message" | "topic" | "none"; who: string; text: string; from: "user" | "bot" | "none" };
 /** Group id → ISO time the reader last saw that group up to. */
 export type Seen = Record<string, string>;
@@ -46,6 +46,7 @@ export function runBadge(room: Pick<Room, "run"> | null | undefined): { kind: Ba
 export function triggerLabel(room: Pick<Room, "temporary" | "schedule"> | null | undefined): string;
 
 export const ACTIVITY_PHRASE: Record<ActivityKind, string>;
+export const MANY_PHRASE: string;
 export function liveActivity(room: Pick<Room, "run"> | null | undefined): LiveActivity | null;
 export function activityPhrase(activity: LiveActivity | ActivityKind | null | undefined, named?: boolean): string;
 export function oneLine(value: unknown, max?: number): string;

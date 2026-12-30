@@ -244,22 +244,38 @@ export function sameSpeaker(prev, msg, gapMs = 5 * 60 * 1000) {
 }
 
 const ACTIVITY_RANK = { researching: 3, typing: 2, listening: 1 };
+const SPEAKING = ["researching", "typing"];
 
 /**
- * What each member is doing right now, from the run's jobs: [{ bot_id, activity }] with activity "listening" | "typing" |
- * "researching" (the strongest one when a member has several jobs), in the room's member order.  Only a queued or running run has any,
- * and only its queued or running jobs.  A job from an older server without `activity` counts as typing once it runs.
+ * What the members are doing right now, for the one status row under the chat.  Every member decides for itself whether to join, so jobs of different
+ * members run side by side: some only listen (their own decision), some type, some research.  The row names the ones who type or research (researching
+ * first, then typing, each in the room's member order, at most `max` names per kind and the rest counted) and only counts the listeners, without names.
+ * It never names an "up next": a job that has not started, a finished job, a job of an earlier round and a job of someone who is not a member are skipped.
+ * A paused run says so; a run that is over, or none, says nothing.  A job from an older server without `activity` counts as typing once it runs.
+ * @returns { live, paused, groups: [{ activity, ids, shown, more }], listening }
  */
-export function memberActivity(run, members) {
-  if (!run || (run.status !== "queued" && run.status !== "running") || !Array.isArray(run.tasks)) return [];
+export function activitySummary(run, members, { max = 3 } = {}) {
+  const none = { live: false, paused: false, groups: [], listening: 0 };
+  if (!run || !Array.isArray(run.tasks)) return none;
+  if (run.status === "paused") return { ...none, paused: true };
+  if (run.status !== "queued" && run.status !== "running") return none;
+  const known = new Set(members.map(member => member.id));
   const best = new Map();
   for (const job of run.tasks) {
     if (job.status !== "queued" && job.status !== "running") continue;
+    if (!known.has(job.bot_id)) continue;
+    if (typeof job.round === "number" && typeof run.round === "number" && job.round < run.round) continue;
     const given = ACTIVITY_RANK[job.activity] ? job.activity : job.status === "running" ? "typing" : "";
-    if (!given) continue;
+    if (!given || (given !== "listening" && job.status !== "running")) continue;
     if ((ACTIVITY_RANK[best.get(job.bot_id)] ?? 0) < ACTIVITY_RANK[given]) best.set(job.bot_id, given);
   }
-  return members.filter(member => best.has(member.id)).map(member => ({ bot_id: member.id, activity: best.get(member.id) }));
+  const cap = Math.max(1, Math.trunc(Number(max)) || 1);
+  const groups = SPEAKING.map(activity => {
+    const ids = members.filter(member => best.get(member.id) === activity).map(member => member.id);
+    return { activity, ids, shown: ids.slice(0, cap), more: Math.max(0, ids.length - cap) };
+  }).filter(group => group.ids.length > 0);
+  const listening = members.filter(member => best.get(member.id) === "listening").length;
+  return { live: true, paused: false, groups, listening };
 }
 
 /** The name of a model set for this group alone ("" when the group uses each member's own). */
