@@ -10,6 +10,7 @@
 //   /research/c/:symbol/latest        resolver: the symbol's newest forecast, then redirect (#revisions → ?section=versions)
 //   /research/evidence                the evidence centre without a version (the symbol comes from ?symbol=; ?upload=1 opens the upload dialog)
 //   /assistant/skills/:skillId        a skill's editor (drafts link to it)
+//   /teams, /teams/:teamId            投研群组, the owner's team rooms (the list, one room)
 //   /backstage, /backstage/:tab       后台, the owner's read-only look behind the answers (tabs: answers, usage, operations, deliveries, duty, memory, quality)
 
 const TICKER = /^[A-Z]{1,5}(?:[.-][A-Z]{1,2})?$/;
@@ -48,6 +49,8 @@ export const PATTERNS = {
   monitor: "/research/monitor",
   portfolio: "/portfolio",
   routines: "/routines",
+  teams: "/teams",
+  team: "/teams/:teamId",
   assistantBots: "/assistant/bots",
   assistantSkills: "/assistant/skills",
   assistantSkill: "/assistant/skills/:skillId",
@@ -109,6 +112,9 @@ export const paths = {
   monitor: () => "/research/monitor",
   portfolio: () => "/portfolio",
   routines: ({ tab } = {}) => `/routines${query({ tab: ROUTINE_TABS.includes(tab) ? tab : "" })}`,
+  /** 投研群组: the owner's team rooms; with an id, that room. */
+  teams: () => "/teams",
+  team: (teamId) => `/teams/${seg(teamId)}`,
   assistant: (section = "bots") => `/assistant/${ASSISTANT_SECTIONS.includes(section) ? section : "bots"}`,
   skill: (skillId) => `/assistant/skills/${seg(skillId)}`,
   settings: (section = "models") => `/settings/${SETTINGS_SECTIONS.includes(section) ? section : "models"}`,
@@ -210,6 +216,7 @@ export function sectionOfPath(path) {
   if (head === "routines") return "routines";
   if (head === "settings") return "admin";
   if (head === "backstage") return "backstage";
+  if (head === "teams") return "teams";
   if (head === "assistant") {
     return second === "skills" ? "skills" : second === "memory" ? "memory" : second === "news" ? "news" : second === "knowledge" ? "knowledge" : "me";
   }
@@ -254,6 +261,7 @@ export function pathForSection(section, symbol) {
     case "knowledge": return paths.assistant("knowledge");
     case "admin": return paths.settings();
     case "backstage": return paths.backstage();
+    case "teams": return paths.teams();
     default: return paths.chat();
   }
 }

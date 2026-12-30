@@ -1,0 +1,16 @@
+export type LineupMember = { bot_id: string; role: string };
+export type ModelOption = { value: string; label: string; disabled: boolean; keyMissing: boolean; missing: boolean };
+export const DEFAULT_MODEL_VALUE: string;
+export const MANY_MODELS: number;
+export const MAX_MEMBERS: number;
+export const MAX_ROLE: number;
+export const MAX_NAME: number;
+export function modelValue(model: string | null | undefined): string;
+export function modelFromValue(value: string | null | undefined): string | null;
+export function modelOptions(models: ReadonlyArray<{ name: string; display_name?: string; key_status?: string }> | null | undefined, current: string | null | undefined): ModelOption[];
+export function distinctModels(bots: ReadonlyArray<{ model?: string | null }> | null | undefined): number;
+export function modelNote(bots: ReadonlyArray<{ model?: string | null }> | null | undefined, model: string | null | undefined): "override" | "many" | "none";
+export function suggestMissing(hostId: string, topic: string): Array<"host" | "topic">;
+export function suggestBody(hostId: string, topic: string, model: string | null | undefined): { host_id: string; topic: string; model: string | null };
+export function suggestKey(hostId: string, topic: string, model: string | null | undefined): string;
+export function readSuggestion(raw: unknown, bots: ReadonlyArray<{ id: string }> | null | undefined, hostId: string): { name: string; members: LineupMember[] } | null;

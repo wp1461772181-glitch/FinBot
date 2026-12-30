@@ -5,7 +5,7 @@ export type SettingsSection = "models" | "notifications" | "appearance" | "data"
 export type AssistantSection = "bots" | "skills" | "memory" | "news" | "knowledge";
 /** The old section names the shell's highlight and tabs are written against. */
 export type BackstageTab = "answers" | "usage" | "operations" | "deliveries" | "duty" | "memory" | "quality";
-export type NavSection = "agent" | "bot" | "overview" | "forecast" | "revisions" | "evaluation" | "replay" | "evidence" | "materials" | "routines" | "portfolio" | "news" | "skills" | "memory" | "me" | "knowledge" | "admin" | "backstage";
+export type NavSection = "agent" | "bot" | "overview" | "forecast" | "revisions" | "evaluation" | "replay" | "evidence" | "materials" | "routines" | "portfolio" | "news" | "skills" | "memory" | "me" | "knowledge" | "admin" | "backstage" | "teams";
 export type MaterialFocusParams = { symbol: string; source_type: SourceType; source_id: string | null; analysis_id: string | null };
 
 export const COMPANY_TABS: readonly CompanyTab[];
@@ -14,7 +14,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[];
 export const ASSISTANT_SECTIONS: readonly AssistantSection[];
 export const SOURCE_TYPES: readonly SourceType[];
 export const BACKSTAGE_TABS: readonly BackstageTab[];
-export const PATTERNS: Record<"login" | "today" | "dossier" | "chat" | "chatBot" | "chatBotSettings" | "chatConversation" | "chatHistory" | "research" | "company" | "companyLatest" | "forecasts" | "forecast" | "judgment" | "evidenceIndex" | "evidence" | "evidenceSource" | "materials" | "scores" | "replay" | "monitor" | "portfolio" | "routines" | "assistantBots" | "assistantSkills" | "assistantSkill" | "assistantMemory" | "assistantNews" | "assistantKnowledge" | "settings" | "backstage" | "backstageTab" | "devKit" | "devKitProbe" | "devKitStates" | "devKitData" | "devKitBots", string>;
+export const PATTERNS: Record<"login" | "today" | "dossier" | "chat" | "chatBot" | "chatBotSettings" | "chatConversation" | "chatHistory" | "research" | "company" | "companyLatest" | "forecasts" | "forecast" | "judgment" | "evidenceIndex" | "evidence" | "evidenceSource" | "materials" | "scores" | "replay" | "monitor" | "portfolio" | "routines" | "teams" | "team" | "assistantBots" | "assistantSkills" | "assistantSkill" | "assistantMemory" | "assistantNews" | "assistantKnowledge" | "settings" | "backstage" | "backstageTab" | "devKit" | "devKitProbe" | "devKitStates" | "devKitData" | "devKitBots", string>;
 
 export const paths: {
   login(): string;
@@ -38,6 +38,8 @@ export const paths: {
   monitor(): string;
   portfolio(): string;
   routines(options?: { tab?: string | null }): string;
+  teams(): string;
+  team(teamId: string): string;
   assistant(section?: AssistantSection): string;
   skill(skillId: string): string;
   settings(section?: SettingsSection): string;

@@ -103,7 +103,7 @@ app = FastAPI(title="FinBot", version="0.1.0")
 @app.exception_handler(RequestValidationError)
 async def safe_agent_chat_validation(request: Request, exc: RequestValidationError):
     if request.url.path in {"/agent-chat/hello", "/agent-chat/messages", "/agent-chat/stream", "/agent-chat/models", "/agent-chat/personal-login",
-                            "/agent-chat/background-model"} or request.url.path.startswith(("/agent-chat/model-catalog", "/agent-chat/bots", "/agent-chat/portfolio", "/agent-chat/watch", "/agent-chat/alert-settings")):
+                            "/agent-chat/background-model"} or request.url.path.startswith(("/agent-chat/model-catalog", "/agent-chat/bots", "/agent-chat/portfolio", "/agent-chat/watch", "/agent-chat/alert-settings", "/agent-chat/teams", "/agent-chat/team-suggestion")):
         from .agent_chat_api import safe_validation_response
         return await safe_validation_response(request, exc)
     return await request_validation_exception_handler(request, exc)
@@ -157,6 +157,10 @@ app.include_router(today_router)
 app.include_router(research_dossier_router)
 from .question_bookmarks import router as question_bookmarks_router
 app.include_router(question_bookmarks_router)
+from .team_api import router as team_router
+app.include_router(team_router)
+from .team_lineup import router as team_lineup_router
+app.include_router(team_lineup_router)
 
 
 # 公开模式下对业务请求校验访问头并禁缓存；健康检查和预检请求放行。

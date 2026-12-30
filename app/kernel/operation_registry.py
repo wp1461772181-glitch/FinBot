@@ -37,6 +37,13 @@ OPERATION_REGISTRY: dict[tuple[str, str], dict] = {
     ("DELETE", "/agent-chat/dossiers/{symbol}/notes/{note_id}"): _no("取消固定哪条回答由用户本人在网页上明确选择，助手不应自行管理固定内容，取消固定只移除档案笔记并保留原对话"),
     ("PUT", "/agent-chat/bookmarks/{conversation_id}/{turn_id}"): _no("收藏哪条提问由用户本人在网页上选择，助手不应自行决定；收藏只记一条引用，不改对话"),
     ("DELETE", "/agent-chat/bookmarks/{conversation_id}/{turn_id}"): _no("取消收藏由用户本人在网页上操作，只移除收藏引用并保留原对话"),
+    ("POST", "/agent-chat/team-suggestion"): _no("团队推荐只能由用户本人在网页上明确发起，助手不应自行触发；该接口仅返回推荐方案，不会创建投研群组"),
+    ("POST", "/agent-chat/teams"): _no("投研群组由用户本人在网页上选择成员和角色后创建，助手不应自行拉人建群"),
+    ("PATCH", "/agent-chat/teams/{team_id}"): _no("群组的成员、角色和定时触发由用户本人在网页上设置，助手不应代为修改"),
+    ("POST", "/agent-chat/teams/{team_id}/messages"): _no("向群组提问会让多个机器人同时调用模型，由用户本人在网页上发起"),
+    ("POST", "/agent-chat/teams/{team_id}/control"): _no("暂停、继续、停止、重试和汇总群组讨论由用户本人在网页上操作"),
+    ("POST", "/agent-chat/teams/{team_id}/notes"): _no("群组笔记记下哪些结论由用户本人在网页上选择，助手不应自行决定"),
+    ("DELETE", "/agent-chat/teams/{team_id}/notes/{note_id}"): _no("删除群组笔记由用户本人在网页上操作，不影响群里的讨论记录"),
     # 对话与登录
     ("POST", "/agent-chat/stream"): _no("它就是助手本身，不是助手要操作的对象"),
     ("POST", "/agent-chat/hello"): _no("只读的连通测试，游客可用，不改数据"),

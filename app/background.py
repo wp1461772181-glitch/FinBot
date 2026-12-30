@@ -28,6 +28,7 @@ SELFCHECK_SECONDS = 60     # the missed-alert check looks whether today's is due
 PREP_SECONDS = 60         # the evening preparation looks whether tonight's is due (20:00–23:00 Beijing) and not written yet
 EARNINGS_CALENDAR_SECONDS = 6 * 3600   # the calendar itself refetches once a day (earnings_calendar.STALE_AFTER)
 THESIS_CHECK_SECONDS = 600   # the owner's confirmed assumptions against filings filed after them (app.thesis_scan)
+TEAM_AUTO_SECONDS = 60     # 投研群组: restart recovery and the schedules the owner opted into
 TURN_VECTORS_SECONDS = 600   # past-turn vectors: stale markers repaired, a small batch of missing turns embedded (app.turn_vectors, opt-in)
 
 
@@ -85,6 +86,15 @@ def run_earnings_monitor() -> None:
     done = tick()
     if done["first"] or done["followup"]:
         log.info("earnings monitor: %s", done)
+
+
+def run_team_auto() -> None:
+    """投研群组 (app.team_auto): runs left unfinished by a restart are picked up again; a schedule the owner switched on starts its run."""
+    from . import team_auto
+
+    done = team_auto.tick()
+    if done["triggered"] or done["recovered"] or done["errors"]:
+        log.info("team auto: %s", done)
 
 
 def run_news_poll() -> None:
@@ -333,6 +343,7 @@ LOOPS = (
     ("attachment-purge", ATTACHMENT_PURGE_SECONDS, run_attachment_purge),
     ("thesis-check", THESIS_CHECK_SECONDS, run_thesis_check),
     ("turn-vectors", TURN_VECTORS_SECONDS, run_turn_vectors),
+    ("team-auto", TEAM_AUTO_SECONDS, run_team_auto),
 )
 
 
