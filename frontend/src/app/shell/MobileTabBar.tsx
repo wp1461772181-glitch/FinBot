@@ -8,7 +8,7 @@ import { MonitorDot } from "./MonitorDot";
 
 const MoreDrawer = lazy(() => import("./MoreDrawer"));
 
-type Tab = { area: Exclude<Area, "assistant" | "settings" | "backstage">; label: string; icon: ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }> };
+type Tab = { area: Exclude<Area, "assistant" | "settings" | "backstage" | "teams">; label: string; icon: ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }> };
 /** A guest's four tabs: 对话 | 研究 | 持仓 | 任务.  The owner's: 今天 | 对话 | 研究 | 任务, with 持仓 under 「更多」, so the bar keeps its five places. */
 const TABS: Tab[] = [
   { area: "chat", label: "对话", icon: MessageSquare },
@@ -32,7 +32,7 @@ export function MobileTabBar({ props }: { props: ShellNavProps }) {
   const moreButton = useRef<HTMLButtonElement>(null);
   // The drawer closes when the reader goes somewhere (a link inside it was pressed) and hands focus back to its button.
   useEffect(() => { setMoreOpen(false); }, [props.path]);
-  const more = area === "assistant" || area === "settings" || (props.personal && area === "portfolio");
+  const more = area === "assistant" || area === "settings" || area === "teams" || (props.personal && area === "portfolio");
   const item = "relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-caption text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:text-brand";
   return <>
     <nav aria-label={t("主要导航")} data-slot="mobile-tab-bar" className="fixed inset-x-0 bottom-0 z-sidebar flex border-t border-line bg-background pb-[env(safe-area-inset-bottom)]">

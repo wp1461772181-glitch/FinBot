@@ -58,6 +58,7 @@ export function pageItems({ personal, symbol = "AAPL", t = (text) => text }) {
   add("今天", "今天", paths.today(), ["简报", "首页", "today"]);
   add("对话", "对话", paths.chat());
   add("对话", "历史对话", paths.chatHistory());
+  add("投研群组", "投研群组", paths.teams(), ["群组", "团队", "多 bot", "讨论", "teams"]);
   for (const item of areaItems("research", { personal })) add("研究", item.label, areaPath("research", symbol, item.id));
   add("研究", "监控状态", paths.monitor());
   add("持仓", "持仓", paths.portfolio());

@@ -34,7 +34,7 @@ def test_default_intervals():
                                                          "news-poll": 900, "release-figures": 600, "company-facts": 21600, "work-watch": 60, "memory-jobs": 600,
                                                          "morning-brief": 60, "duty-selfcheck": 60, "earnings-calendar": 21600, "earnings-prep": 60,
                                                          "knowledge-index": 120, "follow-ups": 300, "attachment-purge": 3600,
-                                                         "thesis-check": 600, "turn-vectors": 600}
+                                                         "thesis-check": 600, "turn-vectors": 600, "team-auto": 60}
 
 
 def test_thesis_check_runs_for_the_configured_owner_only_and_the_switch_turns_it_off(monkeypatch):

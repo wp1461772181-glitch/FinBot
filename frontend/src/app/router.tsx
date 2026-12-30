@@ -75,6 +75,9 @@ const researchPages: RouteObject[] = [
 
 /** 今天 (the owner's home), 持仓 (P7.1), 任务 (P7.2), 后台 (the owner's read-only backstage), the assistant's skills, memory, news sources, knowledge and 全部 bot pages (P8.1, P9.1) and the five settings pages (P8.2). */
 const personalPages: RouteObject[] = [
+  // 投研群组 (the owner's team rooms): the list, and one room.
+  { path: PATTERNS.teams, ...page(() => import("./teams/TeamPage"), "TeamPage") },
+  { path: PATTERNS.team, ...page(() => import("./teams/TeamPage"), "TeamPage") },
   { path: PATTERNS.today, ...page(() => import("./today/TodayPage"), "TodayPage") },
   { path: PATTERNS.portfolio, ...page(() => import("./pages/portfolio"), "PortfolioRoute") },
   { path: PATTERNS.routines, ...page(() => import("./pages/routines"), "RoutinesRoute") },

@@ -13,6 +13,7 @@ export function skeletonKind(path) {
     return "cards";
   }
   if (head === "portfolio" || head === "backstage") return "table";
+  if (head === "teams") return second ? "messages" : "rows";
   if (head === "routines" || head === "assistant") return "rows";
   if (head === "settings") return "cards";
   return "rows";

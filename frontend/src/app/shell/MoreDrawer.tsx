@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { Eye, KeyRound, LogOut, Search } from "lucide-react";
+import { Eye, KeyRound, LogOut, Search, Users } from "lucide-react";
 import { openCommandMenu } from "@/components/command/command-events";
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import type { Bot } from "../../api/bots";
@@ -44,6 +44,10 @@ export default function MoreDrawer({ open, onOpenChange, props }: { open: boolea
         {props.personal && <>
           <p className={sectionTitle}>{t("切换 bot")}</p>
           <BotSwitchList bots={botLinks} activeBotId={props.activeBotId} lineStatus={props.lineStatus} onNavigate={close} onNewBot={props.onNewBot} />
+        </>}
+        {props.personal && <>
+          <p className={sectionTitle}>{t("投研群组")}</p>
+          <ul className="flex flex-col"><li><Link to={paths.teams()} data-testid="more-teams" onClick={close} aria-current={props.path.startsWith(paths.teams()) ? "page" : undefined} className={rowClass}><Users aria-hidden="true" className="size-4 text-muted-foreground" />{t("投研群组")}</Link></li></ul>
         </>}
         {splitAdvanced(areaItems("research", { personal: props.personal })).advanced.length > 0 && <details open={onAdvancedPage(props.path)} data-slot="advanced-group">
           <summary className="flex min-h-11 cursor-pointer items-center px-4 text-caption font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{t("研究")} · {t(ADVANCED_LABEL)}</summary>

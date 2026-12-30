@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { Suspense, lazy, useEffect, useRef, useState, type ComponentType } from "react";
-import { CalendarClock, ChartLine, ChevronRight, ClipboardList, ChevronsUpDown, Command, History, MessageSquare, Newspaper, Plus, Search, Settings, Sparkles, UserRound, Wallet } from "lucide-react";
+import { CalendarClock, ChartLine, ChevronRight, ClipboardList, ChevronsUpDown, Command, History, MessageSquare, Newspaper, Plus, Search, Settings, Sparkles, UserRound, Users, Wallet } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarRail, SidebarSeparator, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import type { Bot } from "../../api/bots";
@@ -33,8 +33,8 @@ export type ShellNavProps = {
   onModeChange: ModeChange;
 };
 
-const AREA_ICON: Record<Exclude<Area, "chat">, ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>> = { today: Newspaper, research: ChartLine, portfolio: Wallet, routines: CalendarClock, assistant: Sparkles, settings: Settings, backstage: ClipboardList };
-const AREA_LABEL: Record<Exclude<Area, "chat">, string> = { today: "今天", research: "研究", portfolio: "持仓", routines: "任务", assistant: "助手", settings: "设置", backstage: "后台" };
+const AREA_ICON: Record<Exclude<Area, "chat">, ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>> = { today: Newspaper, teams: Users, research: ChartLine, portfolio: Wallet, routines: CalendarClock, assistant: Sparkles, settings: Settings, backstage: ClipboardList };
+const AREA_LABEL: Record<Exclude<Area, "chat">, string> = { today: "今天", teams: "投研群组", research: "研究", portfolio: "持仓", routines: "任务", assistant: "助手", settings: "设置", backstage: "后台" };
 
 /** An area with sub-pages (研究, 助手, 设置).  Expanded: the sub-pages open under it while it is the area the reader is in (or when asked to).  Collapsed to the icon bar: the same pages in a menu beside it. */
 function NavGroupItem({ area, props }: { area: "research" | "assistant" | "settings"; props: ShellNavProps }) {
@@ -101,8 +101,8 @@ function NavGroupItem({ area, props }: { area: "research" | "assistant" | "setti
   </SidebarMenuItem>;
 }
 
-/** An area that is one page (今天, 持仓, 任务, 后台). */
-function NavLeaf({ area, props, badge = 0 }: { area: "today" | "portfolio" | "routines" | "backstage"; props: ShellNavProps; badge?: number }) {
+/** An area that is one page (今天, 投研群组, 持仓, 任务, 后台). */
+function NavLeaf({ area, props, badge = 0 }: { area: "today" | "teams" | "portfolio" | "routines" | "backstage"; props: ShellNavProps; badge?: number }) {
   const { t } = useLocale();
   const { state } = useSidebar();
   const current = activeArea(props.path) === area;
@@ -144,6 +144,7 @@ function ChatSection({ props }: { props: ShellNavProps }) {
         <SidebarMenuItem>
           <SidebarMenuButton onClick={props.onNewBot} tooltip={t("新建 bot")} className="text-muted-foreground"><Plus aria-hidden="true" /><span>{t("新建 bot")}</span></SidebarMenuButton>
         </SidebarMenuItem>
+        <NavLeaf area="teams" props={props} />
       </> : <SidebarMenuItem>
         <SidebarMenuButton asChild isActive={inChat && !historyActive} tooltip={t("对话")}>
           <Link to={paths.chat()} aria-current={inChat && !historyActive ? "page" : undefined}><MessageSquare aria-hidden="true" /><span>{t("对话")}</span></Link>

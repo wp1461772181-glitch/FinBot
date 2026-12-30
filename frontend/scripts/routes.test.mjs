@@ -75,7 +75,7 @@ test("every generated path matches a pattern of the route map", () => {
     paths.company("AAPL"), paths.companyLatest("AAPL"), paths.forecasts(), paths.forecast(ID), paths.judgment(ID), paths.evidenceIndex(), paths.evidence("v"),
     paths.evidence("v", "official_filing", "s"), paths.materials(), paths.scores(), paths.replay(), paths.monitor(), paths.portfolio(), paths.routines(),
     paths.assistant("bots"), paths.assistant("skills"), paths.skill("x"), paths.assistant("memory"), paths.assistant("news"), paths.assistant("knowledge"),
-    paths.settings("data"), paths.devKit(), paths.devKit({ probe: true }), paths.devKit({ states: true }), paths.devKit({ data: true }), paths.devKit({ bots: true }),
+    paths.settings("data"), paths.teams(), paths.team(ID), paths.devKit(), paths.devKit({ probe: true }), paths.devKit({ states: true }), paths.devKit({ data: true }), paths.devKit({ bots: true }),
   ];
   const patterns = Object.values(PATTERNS);
   for (const sample of samples) assert.ok(patterns.some((pattern) => matches(pattern, sample)), sample);
@@ -118,6 +118,7 @@ test("sectionOfPath names the old section the shell highlights", () => {
     "/portfolio": "portfolio", "/routines?tab=runs": "routines", "/assistant/bots": "me", "/assistant/skills": "skills", "/assistant/skills/x": "skills",
     "/assistant/memory": "memory", "/assistant/news": "news", "/assistant/knowledge": "knowledge", "/settings/models": "admin", "/settings/account": "admin",
     "/login": "agent", "/nonsense": "agent", "": "agent",
+    "/teams": "teams", [`/teams/${ID}`]: "teams",
   };
   for (const [path, section] of Object.entries(cases)) assert.equal(sectionOfPath(path), section, path);
 });
@@ -127,7 +128,7 @@ test("pathForSection: every old section name leads somewhere, with the company w
     ["agent", "/chat"], ["bot", "/chat"], ["nonsense", "/chat"], ["overview", "/research/c/TSLA"], ["forecast", "/research/forecasts"],
     ["revisions", "/research/c/TSLA/latest?section=versions"], ["evaluation", "/research/scores"], ["replay", "/research/replay"],
     ["materials", "/research/materials?symbol=TSLA"], ["evidence", "/research/evidence?symbol=TSLA"], ["routines", "/routines"], ["portfolio", "/portfolio"],
-    ["news", "/assistant/news"], ["skills", "/assistant/skills"], ["memory", "/assistant/memory"], ["me", "/assistant/bots"], ["knowledge", "/assistant/knowledge"], ["admin", "/settings/models"],
+    ["news", "/assistant/news"], ["skills", "/assistant/skills"], ["memory", "/assistant/memory"], ["me", "/assistant/bots"], ["knowledge", "/assistant/knowledge"], ["admin", "/settings/models"], ["teams", "/teams"],
   ];
   for (const [section, path] of cases) assert.equal(pathForSection(section, "tsla"), path, section);
   assert.equal(pathForSection("overview", null), "/research");
