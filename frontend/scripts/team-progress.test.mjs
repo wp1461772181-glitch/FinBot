@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { NOTE_MAX, SYMBOL_PATTERN, alternates, botName, controlBody, errorSummary, filterNotes, liveNames, memberRows, noteDraft, noteOrigin, progressCounts, runActions, runState, scheduleView, stageRows } from "../src/app/teams/team-progress.mjs";
+import { JUMP_DELAYS, NOTE_MAX, SYMBOL_PATTERN, alternates, botName, chatView, controlBody, errorSummary, excerptAround, filterNotes, highlightParts, historyAuthors, isChatRoom, jobActivity, liveNames, memberRows, noteDraft, noteKind, noteOrigin, progressCounts, runActions, runState, scheduleView, searchHistory, settleJump, splitLinks, stageRows } from "../src/app/teams/team-progress.mjs";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -149,4 +149,176 @@ test("note symbol: same rule as the note API, [A-Z]{1,5}([.-][A-Z]{1,2})? or emp
     assert.deepEqual([bad, draft.ok, draft.error], [bad, false, "公司代码格式不正确"]);
   }
   assert.ok(SYMBOL_PATTERN.test("MSFT") && !SYMBOL_PATTERN.test("msft"));
+});
+
+// ---- 5.5 群详情: a normal conversation (mode "chat") ----
+
+const bots3 = [...bots, { id: C, name: "小风" }];
+const chatRun = (tasks, extra = {}) => run("running", tasks, { mode: "chat", ...extra });
+const act = (id, bot_id, status, activity, extra = {}) => job(id, bot_id, 1, status, { activity, ...extra });
+
+test("chat room: the run's mode decides, the room's default only when there is no run", () => {
+  assert.equal(isChatRoom(room(null, { mode: "chat" })), true);
+  assert.equal(isChatRoom(room(chatRun([]), { mode: "host" })), true);
+  assert.equal(isChatRoom(room(run("running", []), { mode: "chat" })), false, "a run switched to an explicit mode is not a conversation");
+  assert.equal(isChatRoom(room(null, { mode: "debate" })), false);
+  assert.equal(isChatRoom(room(null)), false);
+  assert.equal(isChatRoom(null), false);
+});
+
+test("job activity: listening and researching are kept, anything else reads as typing", () => {
+  assert.deepEqual(["listening", "typing", "researching", "x", undefined].map((activity) => jobActivity({ activity })), ["listening", "typing", "researching", "typing", "typing"]);
+  assert.equal(jobActivity(null), "typing");
+});
+
+test("chat members: nobody hosts, typing and researching show, listening stays hidden", () => {
+  const r = room(chatRun([act("a", A, "running", "listening"), act("b", B, "running", "typing"), act("c", C, "running", "researching"), act("d", C, "complete", "typing")]), { mode: "chat" });
+  const rows = memberRows(r, bots3);
+  assert.deepEqual(rows.map((m) => [m.name, m.host, m.status, m.activity, m.phrase]), [
+    ["小主", false, "idle", "", "待命"],
+    ["小财", false, "running", "typing", "正在输入"],
+    ["小风", false, "running", "researching", "正在查资料"],
+  ]);
+  const queued = memberRows(room(chatRun([act("a", A, "queued", "typing")]), { mode: "chat" }), bots3);
+  assert.equal(queued[0].phrase, "待发言");
+  assert.deepEqual(memberRows(room(null, { mode: "chat" }), bots3).map((m) => [m.host, m.status]), [[false, "idle"], [false, "idle"], [false, "idle"]]);
+});
+
+test("explicit modes keep the host mark and per-round states, even in a room whose default is chat", () => {
+  const r = room(run("running", [job("a", A, 1, "running")], { mode: "host" }), { mode: "chat" });
+  assert.deepEqual(memberRows(r, bots3).map((m) => [m.host, m.status]), [[true, "running"], [false, "idle"], [false, "idle"]]);
+  assert.deepEqual(chatView(r, bots3), { chat: false, activity: [], failures: [] });
+});
+
+test("chat view: who is typing or researching once each (researching first), failures always visible, listening hidden", () => {
+  const r = room(chatRun([
+    act("a", A, "running", "listening"),
+    act("b", B, "running", "typing"),
+    act("c", C, "running", "researching"),
+    act("d", C, "running", "typing"),
+    act("e", B, "failed", "typing", { error: "Request timed out" }),
+    act("f", A, "failed", "listening", { error: "" }),
+    act("g", B, "complete", "typing"),
+  ]), { mode: "chat" });
+  const view = chatView(r, bots3);
+  assert.equal(view.chat, true);
+  assert.deepEqual(view.activity.map((row) => [row.name, row.activity, row.phrase]), [["小风", "researching", "正在查资料"], ["小财", "typing", "正在输入"]]);
+  assert.deepEqual(view.failures.map((row) => [row.id, row.name, row.status]), [["e", "小财", "failed"], ["f", "小主", "failed"]]);
+  assert.equal(view.failures[0].error.title, "响应超时");
+  assert.equal(view.failures[1].error.title, "未能完成，原因未记录");
+  assert.deepEqual(chatView(room(null, { mode: "chat" }), bots3), { chat: true, activity: [], failures: [] });
+});
+
+test("chat keeps the run controls: pause, resume, stop, summarize come from the same rules", () => {
+  const r = room(chatRun([act("a", B, "complete", "typing"), act("b", C, "running", "typing")]), { mode: "chat" });
+  assert.deepEqual(runActions(r.run), { pause: true, resume: false, stop: true, summarize: true });
+  assert.deepEqual(controlBody("retry", r.run, { task_id: "x", bot_id: B }), { action: "retry", run_id: "run1", task_id: "x", bot_id: B });
+});
+
+// ---- materials: the group's notes as text, links and pins ----
+
+test("links: only http(s) URLs are links, trailing punctuation is left out, other text is kept in order", () => {
+  assert.deepEqual(splitLinks("看 https://example.com/a?b=1。另见 http://x.org/p."), [
+    { type: "text", value: "看 " },
+    { type: "link", value: "https://example.com/a?b=1", href: "https://example.com/a?b=1" },
+    { type: "text", value: "。另见 " },
+    { type: "link", value: "http://x.org/p", href: "http://x.org/p" },
+    { type: "text", value: "." },
+  ]);
+  assert.deepEqual(splitLinks("(https://x.org/a_(b))"), [{ type: "text", value: "(" }, { type: "link", value: "https://x.org/a_(b)", href: "https://x.org/a_(b)" }, { type: "text", value: ")" }]);
+  assert.deepEqual(splitLinks("javascript:alert(1) ftp://a.b"), [{ type: "text", value: "javascript:alert(1) ftp://a.b" }]);
+  assert.deepEqual(splitLinks(""), []);
+  assert.deepEqual(splitLinks(undefined), []);
+  assert.equal(noteKind({ text: "读 https://a.com" }), "link");
+  assert.equal(noteKind({ text: "没有链接" }), "text");
+});
+
+test("notes filter by kind: all, text, link, pinned, and still by words", () => {
+  const notes = [
+    { id: "1", text: "文字资料", symbol: "", message_id: null, created_at: "2026-12-01T00:00:00Z" },
+    { id: "2", text: "财报 https://a.com/q4", symbol: "AAPL", message_id: null, created_at: "2026-12-03T00:00:00Z" },
+    { id: "3", text: "置顶结论", symbol: "", message_id: "m1", created_at: "2026-12-02T00:00:00Z" },
+  ];
+  assert.deepEqual(filterNotes(notes, "").map((n) => n.id), ["2", "3", "1"]);
+  assert.deepEqual(filterNotes(notes, "", "all").map((n) => n.id), ["2", "3", "1"]);
+  assert.deepEqual(filterNotes(notes, "", "link").map((n) => n.id), ["2"]);
+  assert.deepEqual(filterNotes(notes, "", "text").map((n) => n.id), ["3", "1"]);
+  assert.deepEqual(filterNotes(notes, "", "pinned").map((n) => n.id), ["3"]);
+  assert.deepEqual(filterNotes(notes, "aapl", "link").map((n) => n.id), ["2"]);
+  assert.deepEqual(filterNotes(notes, "aapl", "text"), []);
+});
+
+// ---- history search ----
+
+const history = () => room(null, {
+  mode: "chat",
+  messages: [
+    { id: "h1", bot_id: B, author: "财务官", kind: "report", text: "毛利率\n连续三个季度走低", created_at: "2026-12-01T01:00:00Z" },
+    { id: "h2", bot_id: null, author: "", kind: "user", text: "你们怎么看 AAPL 的毛利率", created_at: "2026-12-01T02:00:00Z" },
+    { id: "h3", bot_id: C, author: "风控官", kind: "report", text: "风险在于库存", created_at: "2026-12-01T03:00:00Z" },
+    { id: "h4", bot_id: null, author: "", kind: "system", text: "已暂停", created_at: "2026-12-01T04:00:00Z" },
+    { id: "h5", bot_id: B, author: "财务官", kind: "report", text: "   ", created_at: "2026-12-01T05:00:00Z" },
+    { id: "", bot_id: B, author: "财务官", kind: "report", text: "没有编号", created_at: "2026-12-01T06:00:00Z" },
+  ],
+});
+
+test("history authors: each author once in order of first message, bots by current name", () => {
+  assert.deepEqual(historyAuthors(history(), bots), [
+    { key: B, name: "小财", phrase: false },
+    { key: "__user", name: "我", phrase: true },
+    { key: C, name: "风控官", phrase: false },
+    { key: "__system", name: "系统", phrase: true },
+  ]);
+  assert.deepEqual(historyAuthors(null, bots), []);
+});
+
+test("history search: nothing until there is a word or an author, then newest first", () => {
+  const r = history();
+  assert.deepEqual(searchHistory(r, bots, {}), { active: false, words: [], total: 0, rows: [] });
+  assert.deepEqual(searchHistory(r, bots, { query: "   " }).active, false);
+  assert.deepEqual(searchHistory(r, bots, { query: "毛利率" }).rows.map((row) => row.id), ["h2", "h1"]);
+  assert.deepEqual(searchHistory(r, bots, { query: "aapl" }).rows.map((row) => row.id), ["h2"], "case-insensitive");
+  assert.deepEqual(searchHistory(r, bots, { query: "小财 走低" }).rows.map((row) => row.id), ["h1"], "the author's name counts as text");
+  assert.deepEqual(searchHistory(r, bots, { query: "毛利率 库存" }).rows, [], "every word must match");
+});
+
+test("history search: the author filter alone, with words, and the limit", () => {
+  const r = history();
+  assert.deepEqual(searchHistory(r, bots, { author: C }).rows.map((row) => row.id), ["h3"]);
+  assert.deepEqual(searchHistory(r, bots, { author: "__user", query: "毛利率" }).rows.map((row) => row.id), ["h2"]);
+  assert.deepEqual(searchHistory(r, bots, { author: B, query: "库存" }).rows, []);
+  assert.deepEqual(searchHistory(r, bots, { author: "__system" }).rows.map((row) => [row.id, row.author, row.phrase]), [["h4", "系统", true]]);
+  const limited = searchHistory(r, bots, { query: "毛利率" }, 1);
+  assert.deepEqual([limited.total, limited.rows.map((row) => row.id)], [2, ["h2"]]);
+  assert.deepEqual(searchHistory(r, bots, { author: B }).rows.map((row) => row.id), ["h1"], "empty messages and messages without id are skipped");
+});
+
+test("history excerpt: short text is one line, long text is cut around the first hit", () => {
+  assert.equal(excerptAround("a  b\nc", []), "a b c");
+  const long = `${"前".repeat(100)}关键${"后".repeat(100)}`;
+  const cut = excerptAround(long, ["关键"]);
+  assert.ok(cut.startsWith("…") && cut.endsWith("…") && cut.includes("关键"));
+  assert.equal(Array.from(cut).length, 122);
+  const none = excerptAround("字".repeat(300), ["x"]);
+  assert.ok(!none.startsWith("…") && none.endsWith("…"));
+});
+
+test("history highlight: the matched words are marked, regex characters are literal", () => {
+  assert.deepEqual(highlightParts("毛利率下滑 毛利", ["毛利"]), [{ text: "毛利", hit: true }, { text: "率下滑 ", hit: false }, { text: "毛利", hit: true }]);
+  assert.deepEqual(highlightParts("a.b axb", ["a.b"]), [{ text: "a.b", hit: true }, { text: " axb", hit: false }]);
+  assert.deepEqual(highlightParts("x", []), [{ text: "x", hit: false }]);
+  assert.deepEqual(highlightParts("", []), []);
+});
+
+// ---- jump after the drawer closes ----
+
+test("jump: the scroll is tried again after the drawer has had time to close", () => {
+  const scheduled = [];
+  const tried = [];
+  settleJump({ attempt: (index) => tried.push(index), schedule: (work, delay) => scheduled.push({ work, delay }) });
+  assert.deepEqual(scheduled.map((item) => item.delay), JUMP_DELAYS);
+  assert.deepEqual(tried, [], "nothing runs before the delays");
+  scheduled.forEach((item) => item.work());
+  assert.deepEqual(tried, [0, 1]);
+  assert.ok(JUMP_DELAYS[0] > 0 && JUMP_DELAYS[1] > JUMP_DELAYS[0]);
 });

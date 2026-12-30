@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  LIMITS, TEMPLATES, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig, estimateCalls, memberState, needsAck, parseThreshold,
-  removeMember, setHost, setRole, setSchedule, setTemporary, size, toggleMember, validateDraft,
+  DEFAULT_MODE, LIMITS, MODE_KEYS, TASK_MODE_KEYS, TEMPLATES, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig, estimateCalls,
+  memberState, modeHint, needsAck, parseThreshold, removeMember, resolveHost, setHost, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
 } from "../src/app/teams/team-settings.mjs";
 
 const bot = (id, name, extra = {}) => ({ id, name, title: "", hidden: false, ...extra });
@@ -17,13 +17,14 @@ function valid() {
   return draft;
 }
 
-test("a fresh draft is a permanent host-mode room, two rounds, with the schedule off", () => {
+test("a fresh draft is a permanent chat room, two rounds kept in the background, with the schedule off", () => {
   const draft = blankDraft();
-  assert.equal(draft.mode, "host");
+  assert.equal(draft.mode, "chat");
+  assert.equal(DEFAULT_MODE, "chat");
   assert.equal(draft.rounds, 2);
   assert.equal(draft.temporary, false);
   assert.equal(draft.schedule.kind, "off");
-  assert.deepEqual(fields(validateDraft(draft, bots)), ["name", "members", "host"]);
+  assert.deepEqual(fields(validateDraft(draft, bots)), ["name", "members"], "no leader is asked for");
 });
 
 test("a valid draft passes and goes out trimmed, with an off schedule and no threshold", () => {
@@ -57,12 +58,19 @@ test("members: 2 to 6, no repeats, only the owner's bots, the first becomes host
   assert.equal(single.host_id, "");
 });
 
-test("a host that is not a member, or fewer than two members, is a problem", () => {
+test("fewer than two members or a repeated one is a problem; a stray host never blocks, the API gets a member instead", () => {
   const one = toggleMember(blankDraft(), ID(1), bots);
   assert.ok(fields(validateDraft({ ...one, name: "a" }, bots)).includes("members"));
-  assert.ok(fields(validateDraft({ ...valid(), host_id: ID(5) }, bots)).includes("host"));
   const repeated = { ...valid(), members: [...valid().members, { bot_id: ID(1), role: "" }] };
   assert.ok(validateDraft(repeated, bots).some(problem => problem.message.includes("只能加入一次")));
+  for (const message of validateDraft(blankDraft(), bots).map(problem => problem.message)) assert.ok(!message.includes("主持人"), message);
+  const stray = { ...valid(), host_id: ID(5) };
+  assert.deepEqual(validateDraft(stray, bots), []);
+  assert.equal(resolveHost(stray), ID(1));
+  assert.equal(configFromDraft(stray).host_id, ID(1));
+  assert.equal(configFromDraft({ ...valid(), host_id: "" }).host_id, ID(1));
+  assert.equal(configFromDraft({ ...valid(), host_id: ID(2) }).host_id, ID(2), "a chosen primary member is kept");
+  assert.equal(configFromDraft(blankDraft()).host_id, "");
 });
 
 test("limits are the server's, counted in characters: name 60, topic 1000, role 240, instruction 500", () => {
@@ -79,11 +87,47 @@ test("limits are the server's, counted in characters: name 60, topic 1000, role 
   assert.deepEqual(validateDraft(setSchedule(draft, { kind: "daily", instruction: "令".repeat(500) }), bots), []);
 });
 
-test("rounds must be 1 to 3 and the mode one of the five", () => {
-  for (const rounds of [1, 2, 3]) assert.deepEqual(validateDraft({ ...valid(), rounds }, bots), []);
-  for (const rounds of [0, 4, 1.5]) assert.deepEqual(fields(validateDraft({ ...valid(), rounds }, bots)), ["rounds"]);
+test("the mode is one of chat or the five task modes; only debate, review and free take rounds, and chat sends a valid number untouched", () => {
+  assert.deepEqual([...MODE_KEYS], ["chat", "host", "parallel", "debate", "review", "free"]);
+  assert.deepEqual([...TASK_MODE_KEYS], ["host", "parallel", "debate", "review", "free"]);
+  for (const mode of MODE_KEYS) assert.deepEqual(validateDraft({ ...valid(), mode }, bots), [], mode);
   assert.deepEqual(fields(validateDraft({ ...valid(), mode: "chaos" }, bots)), ["mode"]);
-  for (const mode of ["host", "parallel", "debate", "review", "free"]) assert.deepEqual(validateDraft({ ...valid(), mode }, bots), []);
+  assert.deepEqual(MODE_KEYS.filter(usesRounds), ["debate", "review", "free"]);
+  for (const mode of ["debate", "review", "free"]) {
+    for (const rounds of [1, 2, 3]) assert.deepEqual(validateDraft({ ...valid(), mode, rounds }, bots), []);
+    for (const rounds of [0, 4, 1.5]) assert.deepEqual(fields(validateDraft({ ...valid(), mode, rounds }, bots)), ["rounds"], `${mode} ${rounds}`);
+  }
+  for (const mode of ["chat", "host", "parallel"]) {
+    assert.deepEqual(validateDraft({ ...valid(), mode, rounds: 0 }, bots), [], `${mode}: no rounds to check`);
+    assert.equal(configFromDraft({ ...valid(), mode, rounds: 0 }).rounds, 2, "an unusable number never reaches the server");
+  }
+  assert.equal(configFromDraft({ ...valid(), mode: "chat", rounds: 3 }).rounds, 3, "an existing room's rounds are not rewritten");
+  assert.deepEqual(["chat", "host", "parallel", "debate"].map(modeHint), ["chat", "stage", "stage", "rounds"]);
+  assert.equal(setMode(valid(), "debate").mode, "debate");
+  const draft = valid();
+  assert.equal(setMode(draft, "chaos"), draft);
+});
+
+test("the advanced part opens by itself only when it holds something other than plain chat", () => {
+  assert.equal(advancedUsed(blankDraft()), false);
+  assert.equal(advancedUsed(valid()), false);
+  assert.equal(advancedUsed(setMode(valid(), "debate")), true);
+  assert.equal(advancedUsed(setHost(valid(), ID(2))), true, "a primary member other than the first");
+  assert.equal(advancedUsed({ ...valid(), host_id: ID(9) }), false, "a stray host falls back to the first member");
+});
+
+test("a suggested lineup keeps the typed name and the primary member while he is still in, otherwise the first member leads the API", () => {
+  const members = [{ bot_id: ID(1), role: "a" }, { bot_id: ID(3), role: "b" }];
+  const blank = applyLineup(setHost(valid(), ID(1)), "推荐名", members);
+  assert.equal(blank.name, "晨会", "the typed name stays");
+  assert.deepEqual(blank.members, members);
+  assert.equal(blank.host_id, ID(1));
+  const gone = applyLineup(setHost(valid(), ID(2)), "推荐名", members);
+  assert.equal(gone.host_id, ID(1));
+  const fresh = applyLineup(blankDraft(), "推荐名", members);
+  assert.equal(fresh.name, "推荐名");
+  assert.equal(fresh.host_id, ID(1));
+  assert.equal(fresh.mode, "chat");
 });
 
 test("a removed bot blocks a save until it is taken out; a hidden one may stay", () => {
@@ -114,14 +158,20 @@ test("bots that share a name are told apart by title, then by a short id, withou
   assert.equal(botLabels([bot(UID(1), "甲", { title: "同" }), bot(UID(2), "甲", { title: "同" })]).get(UID(1)), "甲 · 同 #1abc");
 });
 
-test("a template fills seats with the owner's own bots, keeps typed text, and never turns a schedule on", () => {
+test("a template fills seats with the owner's own bots, keeps typed text and the chat mode, has no leader seat, and never turns a schedule on", () => {
   assert.ok(TEMPLATES.length >= 2 && TEMPLATES.length <= 3);
   for (const template of TEMPLATES) {
     assert.ok(template.roles.length >= 3 && template.roles.length <= LIMITS.membersMax);
-    for (const role of template.roles) assert.ok(size(role) <= LIMITS.role);
+    for (const role of template.roles) {
+      assert.ok(size(role) <= LIMITS.role);
+      assert.ok(!/主持|主席|汇总|总结/.test(role), `no leader seat: ${role}`);
+    }
     assert.ok(size(template.name) <= LIMITS.name && size(template.topic) <= LIMITS.topic);
+    assert.ok(!/主持|主席/.test(template.topic), template.topic);
+    assert.equal("mode" in template, false, "a template does not choose a mode");
     const draft = applyTemplate(template, setSchedule(blankDraft(), { kind: "daily", instruction: "x" }), bots);
     assert.equal(draft.schedule.kind, "off");
+    assert.equal(draft.mode, "chat");
     assert.equal(draft.members.length, template.roles.length);
     assert.equal(draft.host_id, draft.members[0].bot_id);
     assert.ok(draft.members.every(member => bots.some(item => item.id === member.bot_id && !item.hidden)));
@@ -131,10 +181,13 @@ test("a template fills seats with the owner's own bots, keeps typed text, and ne
   const applied = applyTemplate(TEMPLATES[0], setHost(typed, ID(2)), bots, text => `T:${text}`);
   assert.equal(applied.name, "我的组");
   assert.equal(applied.topic, "我的话题");
-  assert.equal(applied.members[0].bot_id, ID(2), "the chosen host leads and takes the first role");
-  assert.equal(applied.members[1].bot_id, ID(1));
+  assert.equal(applied.members[0].bot_id, ID(1), "the owner's order is kept, nobody is moved to the front");
+  assert.equal(applied.members[1].bot_id, ID(2));
+  assert.equal(applied.host_id, ID(2), "a primary member chosen under advanced stays");
   assert.match(applied.members[0].role, /^T:/);
   assert.equal(applyTemplate(TEMPLATES[0], blankDraft(), bots, text => `T:${text}`).name, `T:${TEMPLATES[0].name}`);
+  const advanced = applyTemplate(TEMPLATES[1], setMode({ ...valid(), rounds: 3 }, "debate"), bots);
+  assert.deepEqual([advanced.mode, advanced.rounds], ["debate", 3], "a mode the owner already picked is not overwritten");
 });
 
 test("a template with too few bots seats the few and leaves the save blocked, not invented", () => {
@@ -206,9 +259,30 @@ test("a room becomes a draft and back without drift; a bad room falls back to sa
   assert.equal(draftChanged(draft, draftFromConfig(config)), false);
   assert.equal(draftChanged(setRole(draft, ID(1), "改"), draft), true);
   const weird = draftFromConfig({ mode: "nope", rounds: 9, members: [null, { bot_id: ID(1) }], schedule: { kind: "hourly", hour: 99 } });
-  assert.equal(weird.mode, "host");
+  assert.equal(weird.mode, "chat");
   assert.equal(weird.rounds, 2);
   assert.deepEqual(weird.members, [{ bot_id: ID(1), role: "" }]);
   assert.equal(weird.schedule.kind, "off");
   assert.deepEqual(draftFromConfig(null), blankDraft());
+});
+
+test("editing keeps what the room had: every old mode, its rounds, its primary member and its schedule go back out unchanged", () => {
+  for (const mode of TASK_MODE_KEYS) {
+    const config = { ...configFromDraft(setHost(valid(), ID(2))), mode, rounds: 3 };
+    assert.deepEqual(configFromDraft(draftFromConfig(config)), config, mode);
+    assert.equal(draftChanged(draftFromConfig(config), draftFromConfig(config)), false);
+  }
+  const chat = { ...configFromDraft(valid()), mode: "chat", rounds: 3 };
+  assert.deepEqual(configFromDraft(draftFromConfig(chat)), chat);
+  const scheduled = { ...configFromDraft(setSchedule(valid(), { kind: "weekly", weekday: 4, hour: 7, instruction: "周报" })), mode: "review", rounds: 1 };
+  assert.deepEqual(configFromDraft(draftFromConfig(scheduled)), scheduled);
+  assert.equal(draftChanged(draftFromConfig(scheduled), setMode(draftFromConfig(scheduled), "chat")), true, "switching to chat is a real change");
+  assert.equal(advancedUsed(draftFromConfig(scheduled)), true, "a room with a task mode shows it open");
+  assert.equal(advancedUsed(draftFromConfig(chat)), false);
+});
+
+test("a room whose old primary member left still saves: the first member takes the API seat, without being asked", () => {
+  const room = { ...configFromDraft(valid()), host_id: ID(5) };
+  assert.equal(configFromDraft(draftFromConfig(room)).host_id, ID(1));
+  assert.deepEqual(validateDraft(draftFromConfig(room), bots), []);
 });

@@ -1,9 +1,13 @@
 // The pure side of the 小组设置 dialog (TeamSettings.tsx): the draft a form edits, its checks (the server's limits), the member rules,
 // the finance starting points and what ends up on the wire.  Every sentence is a Chinese key; the component wraps it with t().
-// Nothing here reads the DOM, the network or the clock.
+// A group chats by default (mode "chat"); the other modes, rounds and the primary member (host_id, which the API still needs) are advanced settings
+// for automation and explicit tasks.  Nothing here reads the DOM, the network or the clock.
 
 export const LIMITS = Object.freeze({ name: 60, topic: 1000, role: 240, instruction: 500, membersMin: 2, membersMax: 6, roundsMin: 1, roundsMax: 3, symbol: 16 });
-export const MODE_KEYS = Object.freeze(["host", "parallel", "debate", "review", "free"]);
+/** "chat" is the group's ordinary conversation and the default; the other five are the explicit task modes (automation, or a one-off pick in the composer). */
+export const MODE_KEYS = Object.freeze(["chat", "host", "parallel", "debate", "review", "free"]);
+export const TASK_MODE_KEYS = Object.freeze(["host", "parallel", "debate", "review", "free"]);
+export const DEFAULT_MODE = "chat";
 export const SCHEDULE_KINDS = Object.freeze(["off", "daily", "weekly", "filing", "price_above", "price_below"]);
 export const SCHEDULE_LABELS = Object.freeze({
   off: "关闭", daily: "每天定时", weekly: "每周定时", filing: "出现新的 SEC 文件", price_above: "价格上穿阈值", price_below: "价格下穿阈值",
@@ -19,7 +23,31 @@ export function size(text) { return [...String(text ?? "")].length; }
 export function blankSchedule() { return { kind: "off", symbol: "", threshold: "", hour: 9, weekday: 0, instruction: "" }; }
 
 export function blankDraft() {
-  return { name: "", topic: "", host_id: "", members: [], mode: "host", rounds: 2, temporary: false, schedule: blankSchedule() };
+  return { name: "", topic: "", host_id: "", members: [], mode: DEFAULT_MODE, rounds: 2, temporary: false, schedule: blankSchedule() };
+}
+
+/** Only these task modes run more than one stage, so only they take a number of rounds.  Chat has no rounds: who speaks is decided in the conversation. */
+export function usesRounds(mode) { return mode === "debate" || mode === "review" || mode === "free"; }
+
+/** Which explanation the mode needs: `chat` (no rounds, no leader), `stage` (host and parallel run one stage) or `rounds`. */
+export function modeHint(mode) { return mode === "chat" ? "chat" : usesRounds(mode) ? "rounds" : "stage"; }
+
+export function setMode(draft, mode) { return MODE_KEYS.includes(mode) ? { ...draft, mode } : draft; }
+
+/** The bot the API needs as host_id: the chosen one while it is still a member, else the first member, else "".  The owner is never asked for it in the plain form. */
+export function resolveHost(draft) {
+  return draft.members.some(member => member.bot_id === draft.host_id) ? draft.host_id : (draft.members[0]?.bot_id ?? "");
+}
+
+/** Whether the advanced part holds something other than the plain-chat defaults (a task mode, or a primary member that is not the first one): it then opens by itself. */
+export function advancedUsed(draft) {
+  return draft.mode !== DEFAULT_MODE || (draft.members.length > 0 && resolveHost(draft) !== draft.members[0].bot_id);
+}
+
+/** A suggested lineup onto the draft: the typed name stays, the members are replaced, and the primary member is kept while it is still in. */
+export function applyLineup(draft, name, members) {
+  const next = { ...draft, name: draft.name.trim() ? draft.name : name, members };
+  return { ...next, host_id: resolveHost(next) };
 }
 
 function clampInt(value, low, high, fallback) {
@@ -41,7 +69,7 @@ export function draftFromConfig(config) {
     topic: typeof source.topic === "string" ? source.topic : "",
     host_id: typeof source.host_id === "string" ? source.host_id : "",
     members,
-    mode: MODE_KEYS.includes(source.mode) ? source.mode : "host",
+    mode: MODE_KEYS.includes(source.mode) ? source.mode : DEFAULT_MODE,
     rounds: clampInt(source.rounds, LIMITS.roundsMin, LIMITS.roundsMax, 2),
     temporary,
     schedule: kind === "off" ? base : {
@@ -63,17 +91,20 @@ export function parseThreshold(text) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
-/** The Config the server takes.  Text is trimmed, the symbol upper-cased, a threshold sent only for the price kinds, and a temporary room always has the schedule off. */
+/**
+ * The Config the server takes.  Text is trimmed, the symbol upper-cased, a threshold sent only for the price kinds, and a temporary room always has the schedule off.
+ * host_id is filled in for the API when the owner never chose one; rounds stay what the room had (2 when unusable), so editing a room never rewrites them.
+ */
 export function configFromDraft(draft) {
   const schedule = draft.schedule;
   const on = !draft.temporary && schedule.kind !== "off";
   return {
     name: draft.name.trim(),
     topic: draft.topic.trim(),
-    host_id: draft.host_id,
+    host_id: resolveHost(draft),
     members: draft.members.map(member => ({ bot_id: member.bot_id, role: member.role.trim() })),
     mode: draft.mode,
-    rounds: draft.rounds,
+    rounds: clampInt(draft.rounds, LIMITS.roundsMin, LIMITS.roundsMax, 2),
     temporary: draft.temporary,
     schedule: on ? {
       kind: schedule.kind,
@@ -133,7 +164,7 @@ export function setTemporary(draft, on) {
 
 export function setSchedule(draft, patch) { return { ...draft, schedule: { ...draft.schedule, ...patch } }; }
 
-/** Model calls one run makes at most about: every member speaks in every round.  A host's plan and summary come on top. */
+/** Model calls a task run makes at most about: every member speaks in every round (host and parallel count one).  Chat has no such bound: members speak when they have something to say. */
 export function estimateCalls(draft) { return draft.members.length * draft.rounds; }
 
 /** Whether turning the schedule on (or changing it) needs the owner to tick the cost notice: only when it differs from what was saved. */
@@ -142,26 +173,29 @@ export function needsAck(draft, base) {
   return JSON.stringify(configFromDraft(draft).schedule) !== JSON.stringify(configFromDraft(base ?? blankDraft()).schedule);
 }
 
-/** Finance starting points.  roles[0] is the host.  None turns a schedule on; they never name a bot, the owner's own bots take the seats. */
+/**
+ * Finance starting points: a topic and one angle per seat, nobody in charge.  None turns a schedule on or picks a mode (the group chats); they never name a bot,
+ * the owner's own bots take the seats.
+ */
 export const TEMPLATES = Object.freeze([
-  { id: "committee", name: "投资委员会", mode: "host", rounds: 2,
-    topic: "围绕一个投资标的开会：先各自独立研究，再由主持人汇总分歧，给出需要决策的结论。",
-    roles: ["主席：拆解问题、控制讨论节奏，最后汇总结论和未解决的分歧。", "基本面研究员：看业务、行业位置和增长来源。", "估值与财务分析师：看财务质量、估值和关键假设。", "风险官：专门找风险、反例和会让判断失效的条件。"] },
-  { id: "bullbear", name: "多空辩论", mode: "debate", rounds: 3,
-    topic: "就一个标的做多空辩论：双方各自陈述，互相质疑，主持人最后说明哪一方的证据更扎实。",
-    roles: ["主持人：保持中立，要求双方给出证据，最后总结胜负依据。", "多方：论证买入或持有的理由，并回应空方的质疑。", "空方：论证风险和回避的理由，并回应多方的质疑。"] },
-  { id: "earnings", name: "财报研究", mode: "parallel", rounds: 2,
-    topic: "拆读一份财报：各位成员同时从自己的角度读，再汇总成一份财报要点。",
-    roles: ["主持人：把财报拆成几个问题分给成员，最后汇总要点。", "业绩与指引：收入、利润、指引与市场预期的差异。", "财务质量：现金流、应收、存货和一次性项目。", "风险与反方：管理层表述里经不起推敲的地方。"] },
+  { id: "committee", name: "投资委员会",
+    topic: "围绕一个投资标的聊：各自从自己的角度发言，可以补充证据、提出分歧，没有新看法时可以不说话。",
+    roles: ["基本面研究员：看业务、行业位置和增长来源。", "估值与财务分析师：看财务质量、估值和关键假设。", "风险官：专门找风险、反例和会让判断失效的条件。", "宏观与行业观察者：看利率、周期和行业环境对这个标的的影响。"] },
+  { id: "bullbear", name: "多空辩论",
+    topic: "就一个标的聊多空：多方和空方各自陈述并互相质疑，证据核查者指出哪些说法有依据、哪些没有。",
+    roles: ["多方：论证买入或持有的理由，并回应空方的质疑。", "空方：论证风险和回避的理由，并回应多方的质疑。", "证据核查者：保持中立，核对双方引用的数据和来源。"] },
+  { id: "earnings", name: "财报研究",
+    topic: "一起读一份财报：各位从自己的角度挑出要点，发现矛盾就直接提出来。",
+    roles: ["业绩与指引：收入、利润、指引与市场预期的差异。", "财务质量：现金流、应收、存货和一次性项目。", "风险与反方：管理层表述里经不起推敲的地方。"] },
 ]);
 
 /**
- * A template onto the draft: the owner's chosen members first (the host leads), then other visible bots, up to the template's seats.
- * The name, topic and members already typed are kept; mode and rounds follow the template; the schedule is always off.
+ * A template onto the draft: the owner's chosen members first, in their order, then other visible bots, up to the template's seats.
+ * The name, topic, mode, rounds and members already typed are kept (a group chats by default); the primary member stays while still seated; the schedule is always off.
  */
 export function applyTemplate(template, draft, bots, translate = text => text) {
   const known = new Set(bots.map(bot => bot.id));
-  const chosen = [...draft.members].filter(member => known.has(member.bot_id)).sort((a, b) => Number(b.bot_id === draft.host_id) - Number(a.bot_id === draft.host_id)).map(member => member.bot_id);
+  const chosen = draft.members.filter(member => known.has(member.bot_id)).map(member => member.bot_id);
   const rest = bots.filter(bot => !bot.hidden && !chosen.includes(bot.id)).map(bot => bot.id);
   const ids = [...chosen, ...rest].slice(0, Math.min(template.roles.length, LIMITS.membersMax));
   return {
@@ -169,9 +203,7 @@ export function applyTemplate(template, draft, bots, translate = text => text) {
     name: draft.name.trim() ? draft.name : translate(template.name),
     topic: draft.topic.trim() ? draft.topic : translate(template.topic),
     members: ids.map((id, at) => ({ bot_id: id, role: translate(template.roles[at]) })),
-    host_id: ids[0] ?? "",
-    mode: template.mode,
-    rounds: template.rounds,
+    host_id: ids.includes(draft.host_id) ? draft.host_id : (ids[0] ?? ""),
     schedule: blankSchedule(),
   };
 }
@@ -186,17 +218,16 @@ export function validateDraft(draft, bots) {
   if (size(draft.topic.trim()) > LIMITS.topic) add("topic", "话题最多 1000 个字。");
 
   const ids = draft.members.map(member => member.bot_id);
-  if (ids.length < LIMITS.membersMin) add("members", "至少选择 2 位成员，其中包含主持人。");
+  if (ids.length < LIMITS.membersMin) add("members", "至少选择 2 位成员。");
   if (ids.length > LIMITS.membersMax) add("members", "最多选择 6 位成员。");
   if (new Set(ids).size !== ids.length) add("members", "同一个 bot 只能加入一次。");
-  if (!ids.includes(draft.host_id)) add("host", "请选择主持人，主持人必须是小组成员。");
   draft.members.forEach((member, index) => {
     if (memberState(member.bot_id, bots) === "removed") add("member", "这位成员的 bot 已被移除，请先把它从小组中去掉。", { index, bot_id: member.bot_id });
     if (size(member.role.trim()) > LIMITS.role) add("role", "角色说明最多 240 个字。", { index, bot_id: member.bot_id });
   });
 
   if (!MODE_KEYS.includes(draft.mode)) add("mode", "讨论方式无效。");
-  if (!Number.isInteger(draft.rounds) || draft.rounds < LIMITS.roundsMin || draft.rounds > LIMITS.roundsMax) add("rounds", "轮数需要在 1 到 3 之间。");
+  if (usesRounds(draft.mode) && (!Number.isInteger(draft.rounds) || draft.rounds < LIMITS.roundsMin || draft.rounds > LIMITS.roundsMax)) add("rounds", "轮数需要在 1 到 3 之间。");
 
   const schedule = draft.schedule;
   if (schedule.kind !== "off" && !SCHEDULE_KINDS.includes(schedule.kind)) add("schedule", "触发方式无效。");

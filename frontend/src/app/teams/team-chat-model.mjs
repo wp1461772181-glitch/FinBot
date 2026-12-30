@@ -7,7 +7,11 @@ export const EXCERPT_LIMIT = 500;
 export const ROUNDS_MIN = 1;
 export const ROUNDS_MAX = 3;
 export const ALL_NAME = "所有人";
-const MODES = ["host", "parallel", "debate", "review", "free"];
+/** Ordinary conversation.  Every send is this mode unless the sender picked one of EXPLICIT_MODES for that one send. */
+export const CHAT_MODE = "chat";
+/** The task modes that stay available (one send at a time) behind the composer's "more" actions. */
+export const EXPLICIT_MODES = ["host", "parallel", "debate", "review", "free"];
+const MODES = [CHAT_MODE, ...EXPLICIT_MODES];
 
 /** A link that may be opened: http(s) only, no embedded credentials.  Returns the normalised address, or "" for anything else. */
 export function safeHref(url) {
@@ -196,13 +200,66 @@ export function pinText(text, suffix, limit = NOTE_LIMIT) {
 /** Only these modes run more than the one independent stage, so only they take a number of rounds. */
 export function modeUsesRounds(mode) { return mode === "free" || mode === "review" || mode === "debate"; }
 
+/** The one-shot explicit mode the sender picked, or null for ordinary chat (nothing picked, or "chat" itself). */
+export function pickedMode(mode) { return EXPLICIT_MODES.includes(mode) ? mode : null; }
+
 /**
- * The mode and rounds a send carries.  While a run is queued, running or paused an interjection keeps the run's own mode and rounds;
- * otherwise the picked ones, with host and parallel always 1 (the server ignores rounds there).
+ * The mode and rounds a send carries.  `mode` is only what the sender picked for this one send (null = nothing, i.e. chat), never the
+ * room's saved mode: a conversation line is chat even in a room made before chat existed.  While a run is queued, running or paused
+ * an interjection keeps the run's own mode (chat, or the explicit mode that run was started in) and rounds; otherwise the picked mode,
+ * with chat, host and parallel always 1 (the server ignores rounds there).
  */
 export function sendSettings({ mode, rounds, run, active }) {
-  if (active && run && run.mode) return { mode: run.mode, rounds: clampRounds(run.rounds) };
-  return { mode, rounds: modeUsesRounds(mode) ? clampRounds(rounds) : 1 };
+  if (active && run && MODES.includes(run.mode)) return { mode: run.mode, rounds: modeUsesRounds(run.mode) ? clampRounds(run.rounds) : 1 };
+  const chosen = pickedMode(mode) ?? CHAT_MODE;
+  return { mode: chosen, rounds: modeUsesRounds(chosen) ? clampRounds(rounds) : 1 };
+}
+
+/** A shortened one-line preview of a message (whitespace collapsed, cut on a whole character, ellipsis when cut). */
+export function preview(text, limit = 80) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const chars = Array.from(flat);
+  return chars.length > limit ? `${chars.slice(0, limit).join("").trimEnd()}…` : flat;
+}
+
+/**
+ * 回复: answer one message directly.  The whole message is quoted (so the reply shows its context) and, when a member wrote it, that
+ * member is aimed at (added to the chips already there).  A message by the owner or a removed member only adds the quote.
+ * @returns { quotes, chips, full: boolean }  `full` when the quote limit stopped the quote (the aim is still set).
+ */
+export function replyTo({ quotes, chips }, msg, members) {
+  const added = addQuote(quotes, { message_id: msg.id, author: msg.author, excerpt: "" });
+  const known = msg.bot_id && members.some(member => member.id === msg.bot_id);
+  const aimed = known && !chips.includes(msg.bot_id) ? [...chips, msg.bot_id] : chips;
+  return { quotes: added.quotes, chips: aimed, full: added.full };
+}
+
+/** The same speaker twice within `gapMs` and neither a system note: the second line needs no new avatar and name. */
+export function sameSpeaker(prev, msg, gapMs = 5 * 60 * 1000) {
+  if (!prev || !msg || prev.kind === "system" || msg.kind === "system") return false;
+  if ((prev.kind === "user") !== (msg.kind === "user")) return false;
+  if (msg.kind !== "user" && (!msg.bot_id || prev.bot_id !== msg.bot_id)) return false;
+  const gap = new Date(msg.created_at).getTime() - new Date(prev.created_at).getTime();
+  return Number.isFinite(gap) && gap >= 0 && gap <= gapMs;
+}
+
+const ACTIVITY_RANK = { researching: 3, typing: 2, listening: 1 };
+
+/**
+ * What each member is doing right now, from the run's jobs: [{ bot_id, activity }] with activity "listening" | "typing" |
+ * "researching" (the strongest one when a member has several jobs), in the room's member order.  Only a queued or running run has any,
+ * and only its queued or running jobs.  A job from an older server without `activity` counts as typing once it runs.
+ */
+export function memberActivity(run, members) {
+  if (!run || (run.status !== "queued" && run.status !== "running") || !Array.isArray(run.tasks)) return [];
+  const best = new Map();
+  for (const job of run.tasks) {
+    if (job.status !== "queued" && job.status !== "running") continue;
+    const given = ACTIVITY_RANK[job.activity] ? job.activity : job.status === "running" ? "typing" : "";
+    if (!given) continue;
+    if ((ACTIVITY_RANK[best.get(job.bot_id)] ?? 0) < ACTIVITY_RANK[given]) best.set(job.bot_id, given);
+  }
+  return members.filter(member => best.has(member.id)).map(member => ({ bot_id: member.id, activity: best.get(member.id) }));
 }
 
 /** The name of a model set for this group alone ("" when the group uses each member's own). */

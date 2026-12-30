@@ -8,7 +8,7 @@ import { botJson, getModelCatalog } from "../../api/bots";
 import type { Bot, CatalogModel } from "../../api/bots";
 import { useLocale } from "../../i18n";
 import type { Member } from "./client";
-import { DEFAULT_MODEL_VALUE, modelFromValue, modelNote, modelOptions, modelValue, readSuggestion, suggestBody, suggestKey, suggestMissing } from "./team-lineup.mjs";
+import { DEFAULT_MODEL_VALUE, MODEL_NOTES, modelFromValue, modelNote, modelOptions, modelValue, readSuggestion, suggestBody, suggestHint, suggestKey, suggestMissing } from "./team-lineup.mjs";
 
 type Notice = { kind: "ok" | "info" | "error"; text: string };
 
@@ -16,7 +16,8 @@ const isAbort = (error: unknown) => error instanceof DOMException ? error.name =
 
 /**
  * 阵容 block of the create/edit team form: the group's own model (one choice for the whole group, never written to the assistants) and, on request,
- * the host's suggested lineup.  The suggestion is only handed to `onSuggest` for the form to preview; nothing is created here, and nothing is asked
+ * a suggested lineup.  `hostId` is only the chosen member the question is put to (the API's host_id); the group has no leader.  The suggestion is only
+ * handed to `onSuggest` for the form to preview; nothing is created here, and nothing is asked
  * unless the owner presses the button (it costs one model request).  A reply to a question the owner has since changed is dropped.
  */
 export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, canSuggest }: {
@@ -52,7 +53,7 @@ export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, can
     flight.current.abort();
     flight.current = null;
     setAsking(false);
-    setNotice({ kind: "info", text: t("主持人、主题或模型已改动，已放弃上一次推荐，需要的话请重新点击。") });
+    setNotice({ kind: "info", text: t("成员、话题或模型已改动，已放弃上一次推荐，需要的话请重新点击。") });
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { flight.current?.abort(); flight.current = null; }, []);
 
@@ -67,7 +68,7 @@ export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, can
       const raw = await botJson<unknown>("team-suggestion", { method: "POST", body: suggestBody(hostId, topic, model), signal: controller.signal }, "暂时无法推荐阵容，请稍后重试。");
       if (controller.signal.aborted || keyRef.current !== asked) return;
       const lineup = readSuggestion(raw, botsRef.current, hostId);
-      if (!lineup) { setNotice({ kind: "error", text: t("主持人给出的阵容无法使用，请重试，或自己挑选成员。") }); return; }
+      if (!lineup) { setNotice({ kind: "error", text: t("给出的阵容无法使用，请重试，或自己挑选成员。") }); return; }
       onSuggest(lineup.name, lineup.members);
       setNotice({ kind: "ok", text: t("已填入推荐阵容，请检查后再保存。") });
     } catch (error) {
@@ -82,7 +83,7 @@ export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, can
   const options = modelOptions(catalog.models, model).map(option => catalog.status === "ready" ? option : { ...option, missing: false });
   const note = modelNote(bots, model);
   const missing = suggestMissing(hostId, topic);
-  const hint = !missing.length ? "" : missing.length === 2 ? t("先选好主持人并填写主题，才能让主持人推荐阵容。") : missing[0] === "host" ? t("先选好主持人，才能让主持人推荐阵容。") : t("先填写主题，才能让主持人推荐阵容。");
+  const hint = missing.length ? t(suggestHint(missing)) : "";
 
   return <section data-testid="team-lineup" className="grid gap-3 rounded-lg border border-border bg-card p-3 text-card-foreground">
     <div className="grid gap-1.5">
@@ -106,17 +107,15 @@ export function TeamLineup({ bots, hostId, topic, model, onModel, onSuggest, can
         </span>}
       </div>
       <p id="team-lineup-model-note" data-testid="team-model-note" data-note={note} className="m-0 text-caption text-muted-foreground">
-        {note === "override" ? t("本群组的每位成员都会用这个模型，按它的价格计费；只对本群组生效，不会改动助手自己的模型设置。")
-          : note === "many" ? t("这些助手各自用了多种不同的模型，群组每轮每位成员都会调用，可能分别计费。需要时可在此统一选一个，只对本群组生效。")
-          : t("不选时，每位成员沿用自己的模型；选了只对本群组生效。")}
+        {t(MODEL_NOTES[note])}
       </p>
     </div>
     {canSuggest && <div className="grid gap-1.5 border-t border-border pt-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Button type="button" variant="secondary" data-testid="team-suggest" className="w-full sm:w-auto" disabled={asking || missing.length > 0} aria-busy={asking} onClick={() => void suggest()}>
-          {asking ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Sparkles aria-hidden="true" />}{asking ? t("主持人正在推荐…") : t("让主持人推荐阵容")}
+          {asking ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Sparkles aria-hidden="true" />}{asking ? t("正在推荐阵容…") : t("让 AI 推荐阵容")}
         </Button>
-        <span className="text-caption text-muted-foreground">{t("会用掉 1 次模型请求，只填入表单供你检查，不会直接创建群组。")}</span>
+        <span className="text-caption text-muted-foreground">{t("会用掉 1 次模型请求，由已选的第一位成员（或高级设置里的首选成员）提出；只填入表单供你检查，不会直接创建群组。")}</span>
       </div>
       {hint && <p data-testid="team-suggest-hint" className="m-0 text-caption text-muted-foreground">{hint}</p>}
       {notice && <p role={notice.kind === "error" ? "alert" : "status"} data-testid="team-suggest-notice" data-kind={notice.kind} className={notice.kind === "error" ? "m-0 text-caption text-danger" : "m-0 text-caption text-muted-foreground"}>{notice.text}</p>}

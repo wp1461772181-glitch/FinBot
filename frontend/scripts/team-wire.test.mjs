@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MODES, MODE_PHRASE, cleanConfig, configProblem, controlProblem, defaultConfig, isUuid, noteProblem, normalizeRoom, normalizeRooms, sendProblem, stripPrivate, teamErrorMessage,
+  MODES, MODE_PHRASE, DEFAULT_MODE, JOB_ACTIVITIES, cleanConfig, configProblem, controlProblem, defaultConfig, isUuid, noteProblem, normalizeRoom, normalizeRooms, sendProblem, stripPrivate, teamErrorMessage,
 } from "../src/app/teams/team-wire.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -10,17 +10,54 @@ const config = (over = {}) => ({
 });
 const room = (over = {}) => ({ ...config(), id: id(9), version: 3, created_at: "2026-12-30T00:00:00Z", updated_at: "2026-12-30T00:00:00Z", messages: [], notes: [], run: null, last_trigger_at: null, ...over });
 
-test("modes keep the contract order and Chinese labels", () => {
-  assert.deepEqual(MODES, ["host", "parallel", "debate", "review", "free"]);
-  assert.deepEqual(MODES.map((mode) => MODE_PHRASE[mode]), ["主持讨论", "并行研究", "辩论", "独立评审", "自由讨论"]);
+test("modes keep the contract order and Chinese labels, chat first and the five task modes intact", () => {
+  assert.deepEqual(MODES, ["chat", "host", "parallel", "debate", "review", "free"]);
+  assert.deepEqual(MODES.map((mode) => MODE_PHRASE[mode]), ["群聊", "主持讨论", "并行研究", "辩论", "独立评审", "自由讨论"]);
+  assert.deepEqual(MODES.slice(1), ["host", "parallel", "debate", "review", "free"]);
+  assert.equal(DEFAULT_MODE, "chat");
+  assert.deepEqual(JOB_ACTIVITIES, ["listening", "typing", "researching"]);
 });
 
-test("the default config is a safe, unscheduled, permanent room of two rounds", () => {
+test("the default config is a safe, unscheduled, permanent chat room of two rounds", () => {
   const base = defaultConfig();
   assert.equal(base.schedule.kind, "off");
   assert.equal(base.rounds, 2);
   assert.equal(base.temporary, false);
-  assert.equal(base.mode, "host");
+  assert.equal(base.mode, "chat");
+});
+
+test("every mode, old and new, reads back from a room and a run; a missing or unknown one keeps the legacy host", () => {
+  for (const mode of MODES) {
+    const cleaned = normalizeRoom(room({ mode, run: { id: "r1", status: "running", mode } }));
+    assert.equal(cleaned.mode, mode);
+    assert.equal(cleaned.run.mode, mode);
+  }
+  const legacy = room();
+  delete legacy.mode;
+  assert.equal(normalizeRoom(legacy).mode, "host");
+  assert.equal(normalizeRoom(room({ mode: "salon", run: { id: "r1", mode: "salon" } })).mode, "host");
+  assert.equal(normalizeRoom(room({ run: { id: "r1" } })).run.mode, "host");
+});
+
+test("job.activity is optional: kept when known, absent for old jobs and unknown values", () => {
+  const jobs = (...activities) => activities.map((activity, i) => ({ id: `j${i}`, bot_id: id(2), status: "running", ...(activity === undefined ? {} : { activity }) }));
+  const cleaned = normalizeRoom(room({ run: { id: "r1", status: "running", mode: "chat", tasks: jobs("listening", "typing", "researching", undefined, "dancing", 3, null) } }));
+  const tasks = cleaned.run.tasks;
+  assert.deepEqual(tasks.slice(0, 3).map((job) => job.activity), ["listening", "typing", "researching"]);
+  for (const job of tasks.slice(3)) assert.equal("activity" in job, false);
+  assert.deepEqual(Object.keys(tasks[3]).sort(), ["assignment", "bot_id", "error", "id", "round", "status"]);
+});
+
+test("a chat reply stays a plain report message with its quotes, and notes are untouched", () => {
+  const cleaned = normalizeRoom(room({
+    mode: "chat",
+    messages: [{ id: "m2", kind: "report", bot_id: id(2), author: "基本面", text: "我不同意。", quote_ids: ["m1"], mentions: [id(1)], created_at: "t" }],
+    notes: [{ id: "n1", text: "资料", symbol: "AAPL", message_id: "m2", created_at: "t" }],
+  }));
+  assert.equal(cleaned.messages[0].kind, "report");
+  assert.deepEqual(cleaned.messages[0].quote_ids, ["m1"]);
+  assert.deepEqual(cleaned.messages[0].mentions, [id(1)]);
+  assert.equal(cleaned.notes[0].message_id, "m2");
 });
 
 test("private keys are stripped at every depth, arrays included", () => {
@@ -73,7 +110,9 @@ test("a good config has no problem and a bad one names it in Chinese", () => {
   assert.match(configProblem(config({ members: [{ bot_id: id(1), role: "" }, { bot_id: id(1), role: "" }] })), /重复/);
   assert.match(configProblem(config({ members: [{ bot_id: "x", role: "" }, { bot_id: id(2), role: "" }] })), /成员信息无效/);
   assert.match(configProblem(config({ host_id: id(5) })), /主持人/);
-  assert.match(configProblem(config({ mode: "chat" })), /讨论方式/);
+  assert.match(configProblem(config({ mode: "salon" })), /讨论方式/);
+  assert.equal(configProblem(config({ mode: "chat" })), null);
+  assert.equal(configProblem(config({ mode: "free" })), null);
   assert.match(configProblem(config({ rounds: 4 })), /1 到 3/);
   assert.match(configProblem(config({ rounds: 1.5 })), /1 到 3/);
 });
@@ -117,6 +156,8 @@ test("a message needs text, valid ids, a mode and 1 to 3 rounds", () => {
   assert.match(sendProblem(send({ quote_ids: [1] })), /无效/);
   assert.match(sendProblem(send({ request_id: "" })), /无效/);
   assert.match(sendProblem(send({ mode: "x" })), /讨论方式/);
+  assert.equal(sendProblem(send({ mode: "chat" })), null);
+  for (const mode of MODES) assert.equal(sendProblem(send({ mode })), null);
   assert.match(sendProblem(send({ rounds: 0 })), /1 到 3/);
 });
 

@@ -1,4 +1,4 @@
-// Pure helpers for TeamLineup (投研群组 5.x): the group-only model choice and the host's lineup suggestion.  Nothing here touches the network or the DOM.
+// Pure helpers for TeamLineup (投研群组 5.x): the group-only model choice and the lineup suggestion (asked of one chosen member, not a leader).  Nothing here touches the network or the DOM.
 
 /** The Select's stand-in for "no group model" (Radix Select refuses an empty value). */
 export const DEFAULT_MODEL_VALUE = "__bot_default__";
@@ -52,13 +52,29 @@ export function modelNote(bots, model) {
   return distinctModels(bots) >= MANY_MODELS ? "many" : "none";
 }
 
-/** What is missing before the host can be asked (`[]` when nothing is). */
+/** What is missing before the lineup can be asked for (`[]` when nothing is): "host" is any chosen member to ask (the first one unless another is set), not a leader. */
 export function suggestMissing(hostId, topic) {
   const missing = [];
   if (!UUID.test(text(hostId))) missing.push("host");
   if (!text(topic)) missing.push("topic");
   return missing;
 }
+
+/** The sentence that says what is still missing (empty when nothing is). */
+export function suggestHint(missing) {
+  const list = Array.isArray(missing) ? missing : [];
+  if (list.length >= 2) return "先选好至少一位成员并填写话题，才能让 AI 推荐阵容。";
+  if (list[0] === "host") return "先选好至少一位成员，才能让 AI 推荐阵容。";
+  if (list[0] === "topic") return "先填写话题，才能让 AI 推荐阵容。";
+  return "";
+}
+
+/** The note under the model Select, per `modelNote`. */
+export const MODEL_NOTES = Object.freeze({
+  override: "本群组的每位成员都会用这个模型，按它的价格计费；只对本群组生效，不会改动助手自己的模型设置。",
+  many: "这些助手各自用了多种不同的模型。每次讨论可能包含多次模型调用，例如决定谁发言、成员回答和调研，可能分别计费。需要时可在此统一选一个，只对本群组生效。",
+  none: "不选时，每位成员沿用自己的模型；选了只对本群组生效。",
+});
 
 /** The exact request body of POST /agent-chat/team-suggestion: the host, the topic and the group model, nothing else. */
 export function suggestBody(hostId, topic, model) {

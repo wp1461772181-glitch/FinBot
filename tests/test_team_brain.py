@@ -510,3 +510,95 @@ def test_malformed_or_oversized_tool_arguments_are_not_executed_but_still_answer
     assert wired.tools["query_stock_prices"].calls == []
     answers = [m for m in script.calls[1]["messages"] if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in answers] == ["c1", "c2", "c3"]       # every call is answered, as the protocol needs
+
+
+# --- summarize in chat mode ---------------------------------------------------------------------------------------
+
+def chat_run(run_id="run-now"):
+    return make_run(mode="chat") | {"id": run_id, "question": "刚才讨论了什么？总结一下"}
+
+
+def chat_room(extra=()):
+    src = [{"title": "AAPL 10-K 收入", "url": "https://www.sec.gov/a", "excerpt": "收入 3910 亿"}]
+    src2 = [{"title": "AAPL 价格", "url": "", "excerpt": "收盘 250"}, {"title": "AAPL 10-K 收入", "url": "https://www.sec.gov/a", "excerpt": "收入 3910 亿"}]
+    msgs = [
+        message("o1", "report", "更早的话题结论", run_id="run-0", bot_id=B, author="分析师乙"),
+        message("u1", "user", "苹果收入怎么样？", run_id="run-1"),
+        message("c1", "report", "收入增长 [1]", run_id="run-1", bot_id=B, author="分析师乙", sources=src, quote_ids=["u1"]),
+        message("c2", "challenge", "我不同意，估值偏高 [1]，价格见 [2]", run_id="run-1", bot_id=C, author="风控丙", sources=src2, quote_ids=["c1"]),
+        message("s1", "system", "系统提示", run_id="run-1"),
+        message("u2", "user", "刚才讨论了什么？总结一下", run_id="run-now"),
+        *extra]
+    return make_room(msgs, mode="chat")
+
+
+def after_members(text):
+    return text.split("成员发言（按时间）")[1]
+
+
+def test_chat_summary_without_current_reports_uses_the_previous_exchange_and_remaps_sources(wired):
+    script = wired("## 共识\n收入增长 [1]\n## 分歧\n估值 [2]\n## 未决假设\n无\n## 下一步建议\n复核价格 [2]")
+    result = brain.summarize("o", chat_room(), chat_run(), make_bots())
+    sent = after_members(prompt(script.calls[0]))
+    assert "收入增长 [1]" in sent and "我不同意，估值偏高 [2]，价格见 [1]" in sent     # c2's own [1]/[2] remapped to the global list
+    assert "更早的话题结论" not in sent and "系统提示" not in sent
+    assert [s["title"] for s in result["sources"]] == ["AAPL 10-K 收入", "AAPL 价格"]
+    assert "这些发言来自用户这次提问之前的交流" in script.calls[0]["messages"][0]["content"]
+    assert script.calls[0]["schemas"] == [] and "主持人，名叫" not in script.calls[0]["messages"][0]["content"]
+
+
+def test_chat_summary_prefers_reports_of_the_current_run(wired):
+    extra = [message("n1", "report", "本轮新的看法", run_id="run-now", bot_id=B)]
+    script = wired("## 共识\n.")
+    brain.summarize("o", chat_room(extra), chat_run(), make_bots())
+    sent = after_members(prompt(script.calls[0]))
+    assert "本轮新的看法" in sent and "收入增长" not in sent
+    assert "这些发言来自用户这次提问之前的交流" not in script.calls[0]["messages"][0]["content"]
+
+
+def test_chat_summary_adds_an_explicitly_quoted_older_message(wired):
+    room = chat_room()
+    room["messages"][-1]["quote_ids"] = ["o1", "u1", "missing"]
+    script = wired("## 共识\n.")
+    brain.summarize("o", room, chat_run(), make_bots())
+    sent = after_members(prompt(script.calls[0]))
+    assert "更早的话题结论" in sent and "收入增长" in sent
+    assert sent.index("更早的话题结论") < sent.index("收入增长")          # room order, and only report/challenge are taken
+    assert "苹果收入怎么样？" not in sent
+    run = chat_run() | {"_quote_ids": ["o1"]}
+    script = wired("## 共识\n.")
+    brain.summarize("o", chat_room(), run, make_bots())
+    assert "更早的话题结论" in after_members(prompt(script.calls[0]))
+
+
+def test_chat_summary_without_any_reports_answers_plainly_and_calls_no_model(wired):
+    script = wired("不应被调用")
+    room = make_room([message("u", "user", "总结一下", run_id="run-now"), message("s", "summary", "旧总结", run_id="x")], mode="chat")
+    result = brain.summarize("o", room, chat_run(), make_bots())
+    assert result == {"text": "还没有可总结的成员发言", "sources": [], "mentions": [], "_calls": 0}
+    assert script.calls == [] and wired.resolved == []
+    assert brain.summarize("o", make_room(mode="chat"), chat_run(), {})["text"] == "还没有可总结的成员发言"
+
+
+def test_chat_summary_has_no_visible_leader_so_a_missing_host_is_fine(wired):
+    room = chat_room()
+    room["host_id"] = None
+    script = wired("## 共识\n.")
+    brain.summarize("o", room, chat_run(), make_bots())
+    assert wired.resolved == ["model-a"] and len(script.calls) == 1        # first member's bot (group model already applied)
+
+
+def test_chat_summary_keeps_only_the_newest_reports_when_there_are_many(wired):
+    msgs = [message("k%d" % i, "report", "发言#%02d#" % i, run_id="run-1", bot_id=B) for i in range(40)]
+    script = wired("## 共识\n.")
+    brain.summarize("o", make_room(msgs, mode="chat"), chat_run(), make_bots())
+    sent = after_members(prompt(script.calls[0]))
+    assert "发言#39#" in sent and "发言#16#" in sent and "发言#15#" not in sent
+
+
+def test_ordinary_modes_still_only_summarize_their_own_run_and_fail_without_reports(wired):
+    wired("x")
+    room = make_room([message("x", "report", "别的讨论的结论", run_id="other", bot_id=B)])
+    with pytest.raises(brain.TeamBrainError) as err:
+        brain.summarize("o", room, make_run(), make_bots())
+    assert err.value.code == "nothing_to_summarize"

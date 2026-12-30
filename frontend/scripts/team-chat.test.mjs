@@ -219,3 +219,148 @@ test("TeamChat hides the rounds selector outside free/review/debate, locks mode 
   assert.match(source, /pinText\(m\.text/);
   assert.doesNotMatch(source, /slice\(0, 2000\)/);
 });
+
+// ---- Phase 5.5: chat is the default mode; task modes are a one-shot choice
+
+test("chat is a valid mode and carries 1 round; the room's saved mode is never what a send uses", async () => {
+  const { CHAT_MODE, EXPLICIT_MODES, pickedMode, sendSettings, modeUsesRounds } = await import("../src/app/teams/team-chat-model.mjs");
+  assert.equal(CHAT_MODE, "chat");
+  assert.deepEqual(EXPLICIT_MODES, ["host", "parallel", "debate", "review", "free"]);
+  assert.equal(modeUsesRounds("chat"), false);
+  assert.deepEqual(sendSettings({ mode: null, rounds: 3, run: null, active: false }), { mode: "chat", rounds: 1 });
+  assert.deepEqual(sendSettings({ mode: undefined, rounds: 3, run: { mode: "debate", rounds: 3 }, active: false }), { mode: "chat", rounds: 1 }, "an old run's mode does not leak into the next line");
+  assert.deepEqual(sendSettings({ mode: "chat", rounds: 2, run: null, active: false }), { mode: "chat", rounds: 1 });
+  assert.deepEqual(sendSettings({ mode: "debate", rounds: 3, run: null, active: false }), { mode: "debate", rounds: 3 });
+  assert.equal(pickedMode("chat"), null);
+  assert.equal(pickedMode(null), null);
+  assert.equal(pickedMode("nope"), null);
+  assert.equal(pickedMode("review"), "review");
+  const built = buildSend({ text: "大家怎么看", members, requestId: "r", ...sendSettings({ mode: null, rounds: 2, run: null, active: false }) });
+  assert.deepEqual([built.ok, built.payload.mode, built.payload.rounds], [true, "chat", 1]);
+});
+
+test("an interjection into a running chat stays chat; into a running task mode keeps that mode", async () => {
+  const { sendSettings } = await import("../src/app/teams/team-chat-model.mjs");
+  assert.deepEqual(sendSettings({ mode: "debate", rounds: 3, run: { mode: "chat", rounds: 1 }, active: true }), { mode: "chat", rounds: 1 });
+  assert.deepEqual(sendSettings({ mode: null, rounds: 1, run: { mode: "review", rounds: 2 }, active: true }), { mode: "review", rounds: 2 });
+  assert.deepEqual(sendSettings({ mode: null, rounds: 1, run: { mode: "host", rounds: 2 }, active: true }), { mode: "host", rounds: 1 });
+});
+
+test("a draft's one-shot mode is gone once the draft is cleared (reset after send)", () => {
+  const store = createDraftStore();
+  store.write("a", { text: "x", quotes: [], chips: [], mode: "debate", rounds: 3 });
+  assert.equal(store.read("a").mode, "debate");
+  store.clear("a");
+  assert.deepEqual(store.read("a"), { text: "", quotes: [], chips: [], mode: null, rounds: null });
+});
+
+test("reply quotes the whole message and aims at its member author, keeping chips already set", async () => {
+  const { replyTo } = await import("../src/app/teams/team-chat-model.mjs");
+  const msg = { id: "m1", author: "Quant", bot_id: C };
+  const first = replyTo({ quotes: [], chips: [A] }, msg, members);
+  assert.deepEqual(first.chips, [A, C]);
+  assert.deepEqual(first.quotes, [{ message_id: "m1", author: "Quant", excerpt: "" }]);
+  assert.equal(first.full, false);
+  const again = replyTo(first, msg, members);
+  assert.deepEqual(again.chips, [A, C], "no repeat");
+  assert.equal(again.quotes.length, 1);
+  // the quote reaches the wire as quote_ids and the aim as mentions
+  const built = buildSend({ text: "同意", quotes: first.quotes, chips: first.chips, members, mode: "chat", rounds: 1, requestId: "r" });
+  assert.deepEqual([built.payload.quote_ids, built.payload.mentions, built.payload.text], [["m1"], [A, C], "同意"]);
+  // the owner's line, or a removed member's, only adds the quote
+  assert.deepEqual(replyTo({ quotes: [], chips: [] }, { id: "u1", author: "我", bot_id: null }, members).chips, []);
+  assert.deepEqual(replyTo({ quotes: [], chips: [] }, { id: "g1", author: "已移除", bot_id: "gone" }, members).chips, []);
+  // at the quote limit the aim is still set and the caller is told
+  let many = [];
+  for (let i = 0; i < QUOTE_LIMIT; i += 1) many = addQuote(many, { message_id: `m${i}`, author: "x", excerpt: "" }).quotes;
+  const full = replyTo({ quotes: many, chips: [] }, { id: "late", author: "Quant", bot_id: C }, members);
+  assert.deepEqual([full.full, full.quotes.length, full.chips], [true, QUOTE_LIMIT, [C]]);
+});
+
+test("a quoted preview is one line, cut on a whole character", async () => {
+  const { preview } = await import("../src/app/teams/team-chat-model.mjs");
+  assert.equal(preview("  第一行\n\n 第二行  "), "第一行 第二行");
+  assert.equal(preview("字".repeat(100), 80), `${"字".repeat(80)}…`);
+  assert.equal(preview("😀".repeat(100), 10), `${"😀".repeat(10)}…`);
+  assert.equal(preview(null), "");
+});
+
+test("consecutive lines of one speaker are grouped; a gap, another speaker or a system note breaks the group", async () => {
+  const { sameSpeaker } = await import("../src/app/teams/team-chat-model.mjs");
+  const at = minutes => new Date(Date.UTC(2026, 11, 30, 8, minutes)).toISOString();
+  const line = (id, minutes, kind = "report") => ({ kind, bot_id: id, created_at: at(minutes) });
+  assert.equal(sameSpeaker(line(A, 0), line(A, 2)), true);
+  assert.equal(sameSpeaker(line(A, 0), line(A, 9)), false, "a long pause");
+  assert.equal(sameSpeaker(line(A, 0), line(B, 1)), false);
+  assert.equal(sameSpeaker(line(A, 0), line(null, 1, "user")), false);
+  assert.equal(sameSpeaker(line(null, 0, "user"), line(null, 1, "user")), true);
+  assert.equal(sameSpeaker(line(A, 0), line(A, 1, "system")), false);
+  assert.equal(sameSpeaker(null, line(A, 1)), false);
+  assert.equal(sameSpeaker(line(A, 5), line(A, 1)), false, "out of order");
+  assert.equal(sameSpeaker({ kind: "report", bot_id: A, created_at: "bad" }, line(A, 1)), false);
+});
+
+test("member activity: listening, typing and researching from the run's live jobs; the strongest wins; nothing once the run is not live", async () => {
+  const { memberActivity } = await import("../src/app/teams/team-chat-model.mjs");
+  const run = (status, tasks) => ({ status, tasks });
+  const job = (bot_id, status, activity) => ({ bot_id, status, ...(activity ? { activity } : {}) });
+  assert.deepEqual(memberActivity(null, members), []);
+  assert.deepEqual(memberActivity(run("running", [job(C, "running", "typing"), job(A, "queued", "listening"), job(B, "running", "researching")]), members), [
+    { bot_id: A, activity: "listening" }, { bot_id: B, activity: "researching" }, { bot_id: C, activity: "typing" },
+  ], "in the room's member order, no leader first");
+  assert.deepEqual(memberActivity(run("running", [job(A, "running", "listening"), job(A, "running", "researching"), job(A, "running", "typing")]), members), [{ bot_id: A, activity: "researching" }]);
+  assert.deepEqual(memberActivity(run("running", [job(A, "complete", "typing"), job(B, "failed", "typing"), job(C, "stopped", "typing")]), members), []);
+  for (const status of ["paused", "stopped", "complete", "partial", "failed"]) assert.deepEqual(memberActivity(run(status, [job(A, "running", "typing")]), members), [], status);
+  // an older server sends no activity: a running job is typing, a queued one shows nothing; an unknown word is not trusted
+  assert.deepEqual(memberActivity(run("running", [job(A, "running"), job(B, "queued")]), members), [{ bot_id: A, activity: "typing" }]);
+  assert.deepEqual(memberActivity(run("queued", [job(A, "running", "dancing")]), members), [{ bot_id: A, activity: "typing" }]);
+  assert.deepEqual(memberActivity(run("running", [job("stranger", "running", "typing")]), members), []);
+});
+
+const chatSource = () => readFileSync(new URL("../src/app/teams/TeamChat.tsx", import.meta.url), "utf8");
+
+test("TeamChat: no default report, host or progress clutter; the status bar only speaks of paused, partial or failed", () => {
+  const source = chatSource();
+  assert.match(source, /report: ""/, "a conversational reply has no label");
+  assert.doesNotMatch(source, /t\("主持"\)/);
+  assert.doesNotMatch(source, /host_id|person\.host/);
+  assert.doesNotMatch(source, /t\("轮次"\)|t\("任务"\)|计划与进度/);
+  assert.match(source, /NOTABLE_STATUS[^\n]*paused[^\n]*partial[^\n]*failed/);
+});
+
+test("TeamChat: the composer is chat by default, never from the room's saved mode, and the task modes sit behind 更多", () => {
+  const source = chatSource();
+  assert.doesNotMatch(source, /room\.mode/);
+  assert.match(source, /sendSettings\(\{ mode: draft\.mode,/);
+  assert.match(source, /data-testid="team-more"[^>]*aria-expanded=\{more\}/);
+  assert.match(source, /\{more && <div id="team-more-panel"[\s\S]*?data-testid="team-mode"/);
+  assert.match(source, /\["chat", \.\.\.EXPLICIT_MODES\]/);
+  // after a successful send the draft (and its one-shot mode) is cleared and the panel closed
+  assert.match(source, /drafts\.clear\(room\.id\);[^\n]*setMore\(false\)/);
+});
+
+test("TeamChat: a prominent stop through the required onStop prop, shown while the run is live, with interjection left open", () => {
+  const source = chatSource();
+  assert.match(source, /onStop: \(\) => Promise<boolean>/);
+  assert.match(source, /\{run\.active && <div data-testid="team-activity"[\s\S]*?data-testid="team-stop"/);
+  assert.match(source, /ok = await onStop\(\)/);
+  assert.match(source, /const canSend = Boolean\(draft\.text\.trim\(\)\) && !tooLong && !sending && !busy;/, "a live run does not block sending");
+  assert.match(source, /onProgress/);
+});
+
+test("TeamChat: replies, live activity and quoted-reply jumps are wired, and every message keeps the ids TeamProgress jumps to", () => {
+  const source = chatSource();
+  assert.match(source, /data-testid="team-reply"[^\n]*actions\.current\.reply\(m\)/);
+  assert.match(source, /replyTo\(\{ quotes: draftRef\.current\.quotes, chips: draftRef\.current\.chips \}/);
+  assert.match(source, /memberActivity\(room\.run, mentionable\)/);
+  assert.match(source, /data-testid="team-activity-item" data-activity=\{item\.activity\}/);
+  assert.match(source, /data-testid="team-quoted"[^\n]*actions\.current\.jump\(q\.id\)/);
+  assert.equal((source.match(/id=\{`team-msg-\$\{m\.id\}`\}/g) ?? []).length, 2, "system and ordinary rows");
+  assert.equal((source.match(/data-message-id=\{m\.id\}/g) ?? []).length, 2);
+  assert.match(source, /getElementById\(`team-msg-\$\{id\}`\)/);
+});
+
+test("TeamChat never reads message text to decide anything: no keyword or pattern tests on a message", () => {
+  const source = chatSource();
+  assert.doesNotMatch(source, /m\.text\.(?:match|includes|test|startsWith|search)\(|\.test\(m\.text/);
+});

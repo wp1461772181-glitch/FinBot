@@ -1,7 +1,8 @@
 // Wire types of the research-group API (/agent-chat/teams).  They live beside the pure helper that validates them;
 // client.ts re-exports every one, and the components import them from "./client".
 export type Member = { bot_id: string; role: string };
-export type Mode = "host" | "parallel" | "debate" | "review" | "free";
+export type Mode = "chat" | "host" | "parallel" | "debate" | "review" | "free";
+export type JobActivity = "listening" | "typing" | "researching";
 export type ScheduleKind = "off" | "daily" | "weekly" | "filing" | "price_above" | "price_below";
 export type Schedule = { kind: ScheduleKind; symbol: string; threshold: number | null; hour: number; weekday: number; instruction: string };
 export type Config = { name: string; topic: string; host_id: string; members: Member[]; mode: Mode; rounds: number; temporary: boolean; schedule: Schedule; model?: string|null };
@@ -13,7 +14,7 @@ export type Msg = {
 };
 export type Note = { id: string; text: string; symbol: string; message_id: string | null; created_at: string };
 export type JobStatus = "queued" | "running" | "complete" | "failed" | "stopped";
-export type Job = { id: string; bot_id: string; round: number; assignment: string; status: JobStatus; error: string };
+export type Job = { id: string; bot_id: string; round: number; assignment: string; status: JobStatus; error: string; activity?: JobActivity };
 export type RunStatus = "queued" | "running" | "paused" | "stopped" | "complete" | "partial" | "failed";
 export type Run = {
   id: string; status: RunStatus; mode: Mode; rounds: number; round: number; question: string; targets: string[]; tasks: Job[];
@@ -29,6 +30,9 @@ export type TeamScope = "list" | "get" | "create" | "save" | "send" | "control" 
 
 export const MODES: Mode[];
 export const MODE_PHRASE: Record<Mode, string>;
+/** The mode of a new room: ordinary conversation. */
+export const DEFAULT_MODE: Mode;
+export const JOB_ACTIVITIES: JobActivity[];
 export const SCHEDULE_KINDS: ScheduleKind[];
 export const CONTROL_ACTIONS: Control["action"][];
 export const MEMBER_MIN: number;
