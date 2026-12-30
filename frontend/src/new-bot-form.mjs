@@ -9,12 +9,12 @@ export const PREVIEW_BOT_ID = "new-bot-preview";
  * The request body of a create.  It is what the old dialog sent for the same input (newBotFields: the trimmed name and nothing else unless a
  * template was picked, a template only pre-fills what was left blank), plus the robot avatar and the look that is on screen.
  */
-export function createFields(name, template, tools, look) {
-  return { ...newBotFields(name, template, tools), avatar: DEFAULT_AVATAR, look };
+export function createFields(name, template, look) {
+  return { ...newBotFields(name, template), avatar: DEFAULT_AVATAR, look };
 }
 
 /** The name a create would use (the typed one, else the template's); empty means the button waits. */
-export function createName(name, template, tools) { return newBotFields(name, template, tools).name; }
+export function createName(name, template) { return newBotFields(name, template).name; }
 
 /**
  * The bot the preview stands in for: nothing a rule of the personality (bot-persona 6.4) reads except the template, so the preview shows what the

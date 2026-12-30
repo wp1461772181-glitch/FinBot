@@ -30,7 +30,7 @@ from .database import SessionLocal
 DEFAULT_NAME = "助理"
 DEFAULT_TITLE = "默认助理"
 DEFAULT_DESCRIPTION = ("没有指明给谁的消息都交给我。我可以查所有公司的数据，回答研究问题；"
-                       "需要写入时先出确认卡，由你点同意才执行。")
+                       "执行操作时遵循你的账户授权。")
 MAX_BOTS = 30
 MAX_COMPANIES = 20
 DESCRIPTION_MAX = 4000
@@ -59,25 +59,19 @@ ALWAYS_ON = frozenset({"ask_user", "use_result_set", "calculate", "read_history_
                        "set_watch_preset", "set_alert_settings"})
 
 TEMPLATES = {
-    "blank": {"label": "空白", "name": "", "title": "", "description": "", "tool_scope": None},
+    "blank": {"label": "空白", "name": "", "title": "", "description": ""},
     "company_researcher": {
         "label": "公司研究员", "name": "公司研究员", "title": "盯一家公司",
         "description": ("盯住关注范围里的公司：回答它的财务、申报、新闻和预测问题，数字都要有本轮来源。"
-                        "没点名公司的问题默认问的是它；点名了别家就按点名的来。"),
-        "tool_scope": None},
+                        "没点名公司的问题默认问的是它；点名了别家就按点名的来。")},
     "news_monitor": {
         "label": "新闻监控", "name": "抓新闻", "title": "新闻监控",
         "description": ("盯关注范围里公司和主题的新闻：找新消息、说清楚来源和发布时间，只把重要的告诉我。"
-                        "新闻线索没有核实前要标明未核实。"),
-        "tool_scope": None},
+                        "新闻线索没有核实前要标明未核实。")},
     "earnings_reader": {
         "label": "财报解读", "name": "读财报", "title": "财报解读",
         "description": ("读财报和 SEC 申报：营收、利润、现金流和管理层表述，和上一期对比，"
-                        "每个数都引用原文或 XBRL 来源。"),
-        "tool_scope": ["query_sec_filings", "query_financials", "query_materials", "query_material_analysis",
-                       "search_material_analysis", "search_knowledge", "read_workspace", "query_stock_prices",
-                       "fetch_sec", "refresh_sec", "analyze", "scan_official", "recall_conversations", "read_past_conversation",
-                       "remember", "forget"]},
+                        "每个数都引用原文或 XBRL 来源。")},
 }
 
 
@@ -93,10 +87,8 @@ def selectable_tools() -> list[dict]:
 
 
 def templates() -> list[dict]:
-    known = {item["name"] for item in selectable_tools()}
-    return [{"id": key, **{k: v for k, v in value.items() if k != "tool_scope"},
-             "tool_scope": [n for n in value["tool_scope"] if n in known] if value["tool_scope"] is not None else None}
-            for key, value in TEMPLATES.items()]
+    # Templates describe a role. Only an explicit owner choice narrows the live catalog.
+    return [{"id": key, **value, "tool_scope": None} for key, value in TEMPLATES.items()]
 
 
 def _stamp(value):

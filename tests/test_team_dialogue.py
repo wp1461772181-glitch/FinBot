@@ -239,7 +239,8 @@ def test_consider_prompt_offers_research_only_when_it_is_possible(wired):
     dialogue.consider("o", make_room(), make_run(), cjob(can_research=False), make_bots())
     with_tools, without = (c["messages"][0]["content"] for c in script.calls)
     assert "- research：" in with_tools and "- research：" not in without
-    assert "可查本地资料" in script.calls[0]["messages"][1]["content"] and "不能调用外部工具" in script.calls[1]["messages"][1]["content"]
+    assert "多股报价、新闻库、公开网页搜索" in with_tools and "公开网页搜索" not in without
+    assert "可用只读研究工具" in script.calls[0]["messages"][1]["content"] and "不能调用外部工具" in script.calls[1]["messages"][1]["content"]
 
 
 def test_members_can_claim_work_but_not_force_a_mode(wired):

@@ -6,7 +6,7 @@ import { archetypeOf, derivePersona } from "../src/bot-persona.mjs";
 import { BOT_TEMPLATES } from "../tools/shots/fixtures/bots.mjs";
 
 const baseline = JSON.parse(await readFile(new URL("../tools/shots/fixtures/new-bot-bodies-baseline.json", import.meta.url), "utf8"));
-const { templates, tools } = BOT_TEMPLATES;
+const { templates } = BOT_TEMPLATES;
 const template = id => templates.find(x => x.id === id);
 const LOOK = { shape: "triangle", color: "creme" };
 
@@ -17,24 +17,24 @@ const INPUTS = {
   "name-trimmed": ["  有空格  ", null], "duplicate-name": ["AppleBot", null],
 };
 
-test("a create sends, for the same input, the old dialog's body field by field (the look aside, which was random)", () => {
+test("a create sends, for the same input, the same role and look without template restrictions", () => {
   for (const [scenario, [name, id]] of Object.entries(INPUTS)) {
-    const [sent] = baseline[scenario].bodies;
+    const [{ tool_scope: _legacyScope, ...sent }] = baseline[scenario].bodies;
     const look = scenario === "look-shape-color" ? { shape: "nuage", color: "bleu" } : LOOK;
-    assert.deepEqual(createFields(name, id ? template(id) : null, tools, look), sent, scenario);
+    assert.deepEqual(createFields(name, id ? template(id) : null, look), sent, scenario);
   }
 });
 
 test("only a name is needed: nothing else is sent but the template mark, the robot avatar and the look", () => {
-  const body = createFields("新助理", null, tools, LOOK);
+  const body = createFields("新助理", null, LOOK);
   assert.deepEqual(Object.keys(body), ["name", "template", "avatar", "look"]);
   assert.equal(body.template, "blank");
-  assert.equal(createName("   ", null, tools), "", "a blank name does not create");
+  assert.equal(createName("   ", null), "", "a blank name does not create");
 });
 
 test("a template names the bot when the name was left blank, and never overwrites a typed name", () => {
-  assert.equal(createName("", template("news_monitor"), tools), "NewsBot");
-  assert.equal(createName(" 我的 ", template("news_monitor"), tools), "我的");
+  assert.equal(createName("", template("news_monitor")), "NewsBot");
+  assert.equal(createName(" 我的 ", template("news_monitor")), "我的");
 });
 
 test("the preview's stand-in bot gets the personality its template gives, and a typed name can not change it", () => {

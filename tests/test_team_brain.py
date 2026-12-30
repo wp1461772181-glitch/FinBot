@@ -271,6 +271,57 @@ def test_invalid_tool_arguments_are_not_executed(wired):
     assert wired.tools["query_sec_filings"].calls == []
 
 
+def test_group_research_quotes_and_public_search_use_bounded_calls_and_real_citations(wired):
+    wired.tools["query_market_quote"] = FakeTool({"ok": True, "data": [
+        {"status": "unavailable", "excerpt": "missing"},
+        {"status": "ok", "symbol": "AAPL", "trading_date": "2026-12-23", "excerpt": "收盘 250"}]})
+    wired.tools["web_research"] = FakeTool({"ok": True, "data": [
+        {"url": "https://example.org/failed", "search_snippet": "snippet only", "excerpt": ""},
+        {"url": "https://localhost/a", "excerpt": "internal"},
+        {"url": "https://example.org/page", "title": "新闻", "excerpt": "真实摘录", "_evidence_text": "full body"}]})
+    script = wired(tool_call("query_market_quote", symbols=["aapl", "AAPL"], owner="ignored"),
+                   tool_call("web_research", query="Apple earnings", days_back=30, max_results=99, offset=3),
+                   json.dumps({"text": "收盘 250 [1]，新闻 [2]"}))
+    out = brain.speak("o", make_room(), make_run(), job(), make_bots())
+    assert wired.tools["query_market_quote"].calls == [{"symbols": ["AAPL"]}]
+    assert wired.tools["web_research"].calls == [{"query": "Apple earnings", "days_back": 30, "max_results": 3}]
+    assert [r["excerpt"] for r in out["sources"]] == ["收盘 250", "真实摘录"]
+    assert out["sources"][1]["url"] == "https://example.org/page"
+    assert all(s not in prompt(script.calls[-1]) for s in ("snippet only", "internal", "full body"))
+
+
+def test_news_is_read_only_and_limited_to_authorized_members(wired, monkeypatch):
+    from app import fin_news_engine
+    calls = []
+
+    def search(**kw):
+        calls.append(kw)
+        return {"ok": True, "data": [{"title": "新闻", "url": "https://example.org/", "excerpt": "动态",
+                                      "source_id": "private-config", "time_inferred": True, "published_at": "2099-01-01"}]}
+
+    monkeypatch.setattr(fin_news_engine, "search_configured_news", search)
+    bots = make_bots(**{B: {"tool_scope": ["search_configured_news", "query_portfolio", "record_trade"]}})
+    script = wired(tool_call("web_research", query="Apple"),
+                   tool_call("search_configured_news", query="AAPL", refresh_first=True, source_ids=["private"]),
+                   json.dumps({"text": "动态 [1]"}))
+    out = brain.speak("o", make_room(), make_run(), job(), bots)
+    assert [s["function"]["name"] for s in script.calls[0]["schemas"]] == ["search_configured_news"]
+    assert calls == [{"query": "AAPL", "refresh_first": False, "limit": 5}]
+    assert out["sources"][0]["title"] == "新闻"
+    assert "private-config" not in prompt(script.calls[-1])
+    assert "权限范围" in prompt(script.calls[-1])
+
+
+def test_group_only_offers_public_research():
+    assert set(brain._allowed_tools({})) == set(brain._SCHEMAS) == {
+        "query_stock_prices", "query_financials", "query_sec_filings", "query_market_quote",
+        "search_configured_news", "web_research"}
+    for args in ({"symbols": []}, {"symbols": ["AAPL"] * 6}, {"symbols": ["x/"]}):
+        assert brain._tool_args("query_market_quote", args) is None
+    for q in ("https://example.org", "a@example.org", " ", "x" * 181):
+        assert brain._tool_args("web_research", {"query": q}) is None
+
+
 def test_private_tools_are_never_offered_or_run(wired):
     wired.tools["query_portfolio"] = FakeTool({"ok": True, "data": [{"x": 1}]})
     script = wired(tool_call("query_portfolio", symbol="AAPL"), json.dumps({"text": "好"}))

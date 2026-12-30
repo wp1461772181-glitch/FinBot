@@ -17,12 +17,11 @@ test("the default bot sits alone on top; groups follow, ungrouped first; pinned,
   assert.ok(botSections([bot("gone", { hidden: true })], { showHidden: true }).groups[0].bots.length === 1);
 });
 
-test("a template only fills the form: every field is editable and unknown tools are dropped", () => {
-  const tools = [{ name: "web_research" }, { name: "search_knowledge" }];
-  const draft = botDraft({ id: "news_monitor", name: "抓新闻", title: "新闻监控", description: "盯新闻", tool_scope: ["web_research", "renamed_tool"] }, tools);
-  assert.deepEqual(draft, { name: "抓新闻", title: "新闻监控", description: "盯新闻", tool_scope: ["web_research"], template: "news_monitor", focus: { companies: [], theme: null }, model: null });
-  assert.equal(botDraft(null, tools).template, "blank");
-  assert.equal(botDraft({ id: "blank", tool_scope: null }, tools).tool_scope, null, "a blank bot gets every tool");
+test("a template only fills the role, ignoring even legacy tool restrictions", () => {
+  const draft = botDraft({ id: "news_monitor", name: "抓新闻", title: "新闻监控", description: "盯新闻", tool_scope: ["web_research", "renamed_tool"] });
+  assert.deepEqual(draft, { name: "抓新闻", title: "新闻监控", description: "盯新闻", tool_scope: null, template: "news_monitor", focus: { companies: [], theme: null }, model: null });
+  assert.equal(botDraft(null).template, "blank");
+  assert.equal(botDraft({ id: "blank", tool_scope: null }).tool_scope, null, "a blank bot gets every tool");
 });
 
 test("tool scope only narrows: turning one off lists the rest, turning all back on gives every tool (null)", () => {
@@ -55,13 +54,12 @@ test("a catalog model shows configured or missing, never its key; a bot without 
 });
 
 test("a new bot is a name only; a template just pre-fills what was left blank", () => {
-  const tools = [{ name: "web_research" }, { name: "remember" }];
   const news = { id: "news_monitor", name: "抓新闻", title: "新闻监控", description: "盯新闻", tool_scope: ["web_research", "gone_tool"] };
-  assert.deepEqual(newBotFields("  小助手 ", null, tools), { name: "小助手", template: "blank" });
-  assert.deepEqual(newBotFields("小助手", { id: "blank", name: "", title: "", description: "", tool_scope: null }, tools), { name: "小助手", template: "blank" });
-  assert.deepEqual(newBotFields("", news, tools), { name: "抓新闻", template: "news_monitor", title: "新闻监控", description: "盯新闻", tool_scope: ["web_research"] });
+  assert.deepEqual(newBotFields("  小助手 ", null), { name: "小助手", template: "blank" });
+  assert.deepEqual(newBotFields("小助手", { id: "blank", name: "", title: "", description: "", tool_scope: null }), { name: "小助手", template: "blank" });
+  assert.deepEqual(newBotFields("", news), { name: "抓新闻", template: "news_monitor", title: "新闻监控", description: "盯新闻" });
   // The owner's own name wins; nothing about focus, model, skills or the daily cap is ever sent.
-  const fields = newBotFields("我的新闻", { ...news, tool_scope: null }, tools);
+  const fields = newBotFields("我的新闻", { ...news, tool_scope: null });
   assert.equal(fields.name, "我的新闻");
   for (const key of ["tool_scope", "focus", "model", "skills", "daily_notify_cap"]) assert.ok(!(key in fields), key);
 });

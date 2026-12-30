@@ -16,7 +16,7 @@ Rules this module keeps:
   which messages exist for a round (nothing of the same round from other members); this module only renders them.
 * Everything a user, a member or a tool wrote is untrusted data, fenced in ``<<<资料 ...>>>`` / ``<<<结束>>>``
   blocks whose marker characters are neutralised inside the text.
-* A member may research with three read-only tools (saved prices, XBRL financials, saved SEC filings), only when the
+* A member may research with read-only market, filings, news and web tools, only when the
   bot's tool scope allows them, with small caps and timeouts.  A ``Source`` is built from what a tool really returned
   and only cited ones are kept, renumbered in order of first use.  A summary cites the sources of the reports.
 * No writes anywhere.  Model calls are tagged ``model_usage.purpose("team", job="team_<stage>")``.
@@ -44,7 +44,13 @@ MAX_QUOTES = 10               # quoted messages shown to every member (the API a
 QUOTE_CHARS = 800             # characters of one quoted message
 MAX_TOOL_ARGS_CHARS = 4000
 
-TOOL_NAMES = ("query_stock_prices", "query_financials", "query_sec_filings")
+_TOOL_LABELS = {
+    "query_stock_prices": "历史行情", "query_financials": "财务数据", "query_sec_filings": "SEC 申报",
+    "query_market_quote": "多股报价", "search_configured_news": "新闻库", "web_research": "公开网页搜索",
+}
+TOOL_NAMES = tuple(_TOOL_LABELS)
+_RESEARCH_RULES = ("只查公开市场信息。新闻优先查新闻库。联网只发公开公司名、代码和主题关键词，"
+                   "不可外发群聊原文、个人信息或笔记。注明行情日期，不要把收盘价当实时价。")
 SUMMARY_SECTIONS = ("共识", "分歧", "未决假设", "下一步建议")
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -352,10 +358,11 @@ def plan(owner: str, room: dict, run: dict, bots: dict) -> dict[str, str]:
 
 # --- research tools ---------------------------------------------------------------------------------------------
 
-def _schema(name: str, description: str, properties: dict) -> dict:
-    properties = {"symbol": {"type": "string", "description": "股票代码，如 AAPL"}, **properties}
+def _schema(name: str, description: str, properties: dict, required: str = "symbol") -> dict:
+    if required == "symbol":
+        properties = {"symbol": {"type": "string", "description": "股票代码，如 AAPL"}, **properties}
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": properties, "required": ["symbol"], "additionalProperties": False}}}
+        "type": "object", "properties": properties, "required": [required], "additionalProperties": False}}}
 
 
 _METRICS = ("revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income", "operating_cash_flow",
@@ -371,6 +378,12 @@ _SCHEMAS = {
     "query_sec_filings": _schema("query_sec_filings", "读取已保存的 SEC 申报文件摘录（10-K、10-Q、8-K）。",
                                  {"form": {"type": "string", "enum": ["10-K", "10-Q", "8-K"]}, "latest": {"type": "boolean"},
                                   "filed_year": {"type": "integer"}, "limit": {"type": "integer", "description": "1-3"}}),
+    "query_market_quote": _schema("query_market_quote", "查询最多 5 个美股代码的可用收盘价和涨跌幅，优先本地数据，缺失时联网。",
+                                  {"symbols": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5}}, "symbols"),
+    "search_configured_news": _schema("search_configured_news", "按公司名、代码或主题搜索已收录新闻，不刷新新闻源。",
+                                      {"query": {"type": "string"}}, "query"),
+    "web_research": _schema("web_research", "用公开关键词联网搜索，返回网页正文摘录。不要传网址或私人内容。",
+                            {"query": {"type": "string"}, "days_back": {"type": "integer", "description": "最近 1-365 天"}}, "query"),
 }
 
 
@@ -378,7 +391,15 @@ def _allowed_tools(bot: dict) -> list[str]:
     scope = bot.get("tool_scope")
     if scope is None:
         return list(TOOL_NAMES)
-    return [name for name in TOOL_NAMES if isinstance(scope, (list, tuple, set, frozenset)) and name in scope]
+    if not isinstance(scope, (list, tuple, set, frozenset)):
+        return []
+    from .agent_tool_catalog import expand_legacy
+    names = expand_legacy(n for n in scope if isinstance(n, str))
+    return [name for name in TOOL_NAMES if name in names]
+
+
+def _research_labels(allowed: list) -> str:
+    return "、".join(_TOOL_LABELS[name] for name in allowed)
 
 
 def _int(value, low: int, high: int, default=None):
@@ -395,6 +416,24 @@ def _tool_args(name: str, args) -> dict | None:
     """Only whitelisted, range-checked arguments reach a tool; anything else is dropped."""
     if not isinstance(args, dict):
         return None
+    if name == "query_market_quote":
+        symbols = args.get("symbols")
+        if not isinstance(symbols, list) or not 1 <= len(symbols) <= 5:
+            return None
+        if not all(isinstance(v, str) and _SYMBOL.fullmatch(v.strip()) for v in symbols):
+            return None
+        return {"symbols": list(dict.fromkeys(v.strip().upper() for v in symbols))}
+    if name in ("search_configured_news", "web_research"):
+        query = args.get("query")
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
+            return None
+        query = query.strip()
+        if name == "search_configured_news":
+            return {"query": query, "limit": 5, "refresh_first": False}
+        if re.search(r"[:/\\@#?=&\x00-\x1f]", query):
+            return None
+        days = _int(args.get("days_back"), 1, 365)
+        return {"query": query, "max_results": 3, **({"days_back": days} if days else {})}
     symbol = str(args.get("symbol") or "").strip().upper()
     if not _SYMBOL.fullmatch(symbol):
         return None
@@ -463,6 +502,25 @@ def _evidence_from(name: str, result) -> list[dict]:
             title = f"{row.get('symbol', '')} {row.get('form', '')} {str(row.get('filed_at') or '')[:10]}".strip()
             url = _url(row.get("content_source_url")) or _url(row.get("source_url"))
             found.append({"title": _text_of(title, 200), "url": url, "excerpt": _text_of(row["excerpt"], 500)})
+    elif name == "query_market_quote":
+        for row in rows[:5]:
+            if row.get("status") == "ok" and row.get("excerpt") and row.get("trading_date"):
+                title = f"{row.get('symbol', '')} 收盘行情 {row['trading_date']}"
+                found.append({"title": _text_of(title, 200), "url": "", "excerpt": _text_of(row["excerpt"], 500)})
+    elif name in ("search_configured_news", "web_research"):
+        from .agent_web_research import validate_public_url
+        for row in rows[:MAX_EVIDENCE_PER_CALL]:
+            # Never promote search snippets or unreadable pages to cited evidence.
+            if not row.get("excerpt") or row.get("fetch_error") or row.get("match") == "none":
+                continue
+            url = _url(row.get("url"))
+            try:
+                validate_public_url(url)
+            except ValueError:
+                continue
+            date = "" if row.get("time_inferred") else str(row.get("published_at") or "")[:10]
+            title = f"{date} {row.get('title') or url}".strip()
+            found.append({"title": _text_of(title, 200), "url": url, "excerpt": _text_of(row["excerpt"], 500)})
     return found[:MAX_EVIDENCE_PER_CALL]
 
 
@@ -482,6 +540,19 @@ def _call_args(function: dict):
         return None
 
 
+async def _read_tool(name: str, clean: dict):
+    if name == "search_configured_news":
+        from .fin_news_engine import search_configured_news
+        return await asyncio.to_thread(search_configured_news, **clean)
+    tool = _registry()[name]
+    if name in ("query_market_quote", "web_research"):
+        return await tool.ainvoke(clean)  # no automatic retries for external calls
+    try:
+        return await tool.ainvoke(clean)
+    except Exception:  # A pooled DB connection from an earlier event loop may need one retry.
+        return await tool.ainvoke(clean)
+
+
 async def _use_tool(bot: dict, call: dict, evidence: list[dict]) -> str:
     """Run one model-requested tool read; add its evidence; return the tool message the model sees."""
     function = call.get("function") if isinstance(call, dict) and isinstance(call.get("function"), dict) else {}
@@ -489,22 +560,14 @@ async def _use_tool(bot: dict, call: dict, evidence: list[dict]) -> str:
     if name not in _allowed_tools(bot):
         return "该工具不在你的权限范围内，未执行。"
     clean = _tool_args(name, _call_args(function))
-    tool = _registry().get(name)
-    if clean is None or tool is None:
+    if clean is None:
         return "参数无效，未执行。"
-    result = None
     try:
-        async with asyncio.timeout(TOOL_TIMEOUT):
-            # The tools read through one process-wide async DB pool.  Each team call runs in its own event loop, so a pooled
-            # connection left by an earlier loop can fail once; the failure drops it from the pool and one retry gets a new one.
-            for attempt in range(2):
-                try:
-                    result = await tool.ainvoke(clean)
-                    break
-                except Exception:  # noqa: BLE001
-                    if attempt:
-                        raise
-    except Exception:  # noqa: BLE001 - a failed read is reported as "no data", never with its error text
+        async with asyncio.timeout({"web_research": 60, "query_market_quote": 32}.get(name, TOOL_TIMEOUT)):
+            result = await _read_tool(name, clean)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            return _fence("工具结果", {"工具": name}, "读取失败，没有可引用的数据。")
+    except Exception:  # noqa: BLE001 - never expose provider errors or configuration
         return _fence("工具结果", {"工具": name}, "读取失败或超时，没有可引用的数据。")
     items, lines = _evidence_from(name, result), []
     for item in items:
@@ -596,7 +659,7 @@ def speak(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
               f"{_stage_rule(mode, int(job.get('round') or 1), int(total))}\n"
               "论据要求：用清晰的中文直接回答用户的问题和分配的任务；数字和事实只能来自本次工具返回的资料或群里已有的消息，需要时用 [n] 编号引用工具资料（n 是工具结果里的编号），"
               "并区分事实、推断和计算，不要编造数据或来源；只在影响结论的关键处标明具体缺口，不必处处写“未核实”。"
-              + ("你可以调用只读工具查询已保存的价格、财务数据和 SEC 申报。" if allowed else "你没有可用的研究工具，只能依据群里的内容作答。")
+              + (f"可用只读工具：{_research_labels(allowed)}。{_RESEARCH_RULES}" if allowed else "你没有可用的研究工具，只能依据群里的内容作答。")
               + "\n只输出一个 JSON 对象：{\"text\": \"你的发言（中文）\", \"mentions\": [\"需要追问的成员名\"]}；"
               "mentions 只能填本群其他成员，不需要追问时给空数组。")
     user = (f"你被分配的任务：\n{_fence('任务', {}, _clean(job.get('assignment'), MAX_ASSIGNMENT_CHARS) or DEFAULT_ASSIGNMENT)}\n"

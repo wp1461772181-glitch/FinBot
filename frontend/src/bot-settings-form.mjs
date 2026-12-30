@@ -94,12 +94,12 @@ export function withFocusSymbols(draft, symbols) {
 export const withFocusTheme = (draft, theme) => ({ ...draft, focus: { ...draft.focus, theme: theme || null } });
 
 // --- 工具: groups ---------------------------------------------------------------------------------------------------------------
-/** The tool list's `level` has no network value (read, reversible, costly, card, client, notify, skill): the two read-level tools that go out to the web are named here. */
-const WEB_TOOLS = new Set(["web_research", "search_configured_news", "search_x"]);
+/** The tool list's `level` has no network value (read, reversible, costly, card, client, notify, skill): the read-level tools that go out to the web are named here. */
+const WEB_TOOLS = new Set(["web_research", "search_configured_news", "search_x", "query_market_quote"]);
 export const TOOL_GROUPS = [
   { id: "read", label: "读取类" },
   { id: "web", label: "联网类" },
-  { id: "write", label: "写入类 · 需确认" },
+  { id: "write", label: "写入类" },
   { id: "other", label: "对话与通知" },
 ];
 export function toolGroup(tool) {

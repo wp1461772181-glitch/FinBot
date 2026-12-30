@@ -168,7 +168,7 @@ def _decision_obj(content) -> dict | None:
 
 
 def _consider_system(bot: dict, role: str, initial: bool, can_research: bool) -> str:
-    research = ("- research：要负责任地回答，必须先查已保存的价格、财务或 SEC 资料，而你现在没有这些数据。\n"
+    research = (f"- research：回答需要具体数据，而你现在没有这些数据。你可查：{brain._research_labels(brain._allowed_tools(bot))}。\n"
                 if can_research else "")
     collaboration = (
         "这里是长期群聊，用户可能只是想听不同意见。没有必须完成的目标，不必达成一致或总结。"
@@ -226,7 +226,7 @@ def _consider_user(room: dict, run: dict, job: dict, bot_id: str, present: dict,
     flags = [f"这是用户新发言之后的第一次判断：{'是' if initial else '否（别人刚发了言，或你之前选择了等待，请重新判断）'}"]
     if direct:
         flags.append("用户直接叫了你，你需要回答，所以选 speak。")
-    flags.append("可查本地资料。" if can_research else "不能调用外部工具，后台工作须使用群内已有资料。")
+    flags.append("可用只读研究工具。" if can_research else "不能调用外部工具，后台工作须使用群内已有资料。")
     if job.get("reconsider"):
         flags.append("原事项已被认领，请考虑未认领的其他事项，若无则沉默。")
     flags.append(_work_context(room))
@@ -341,7 +341,7 @@ def _chat_system(bot: dict, role: str, activity: str, direct: bool, allowed: lis
         gate = ("如果你没有新东西可说、别人已经说到位、或者这事与你无关，就保持沉默：pass 设为 true，text 留空。沉默是正常的。"
                 "如果用户明确只让另一位成员回答，也保持沉默。\n")
     if allowed:
-        research = ("如果必须先查已保存的价格、财务或 SEC 资料才能负责任地回答，把 research 设为 true、text 留空，"
+        research = (f"如果需要先查资料（{brain._research_labels(allowed)}）才能负责任地回答，把 research 设为 true、text 留空，"
                     "系统会让你查完再说；能直接聊的不要查。\n")
     else:
         research = "你没有研究工具，research 填 false。\n"
@@ -349,7 +349,7 @@ def _chat_system(bot: dict, role: str, activity: str, direct: bool, allowed: lis
            "\"reply_to\": \"你在回应的消息 id\", \"pass\": false, \"research\": false}。mentions 只能填本群其他成员，不需要时给空数组。")
     if activity == "researching":
         gate = "你正在完成已经认领的后台研究，请直接交付有依据的发现和不确定之处。保留来源编号，不要只说准备做什么，不能再转派。"
-        research = ("可用只读工具查询已保存的行情、财务和 SEC 数据，引用时标记 [n]。" if allowed
+        research = (f"可用只读工具：{brain._research_labels(allowed)}。{brain._RESEARCH_RULES}引用时标记 [n]。" if allowed
                     else "只能基于群里提供的材料分析，别声称查过新数据。")
         research += "篇幅以原委托为准，pass 和 research 都填 false。"
     return persona + style + gate + research + out

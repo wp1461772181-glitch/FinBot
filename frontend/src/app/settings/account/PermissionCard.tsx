@@ -10,7 +10,7 @@ import { SettingsCard } from "../SettingsCard";
 const WHAT: Record<PermissionMode, string> = {
   ask: "每一个会写东西的操作都先放进确认卡，你点了才执行，连记一条偏好也一样。",
   default: "查资料、拉取官方公开资料（SEC 原文、价格历史）、记偏好、加减研究队列直接做；把网页存进资料库、记交易、改计划、建例行任务、改设置，以及发起预测、删除这类花钱或不可撤销的，放进确认卡等你点。",
-  full: "删除以外的操作都直接做，不弹确认卡；做完在回答里逐条告诉你做了什么、怎么撤销。",
+  full: "通常直接执行，完成后告诉你做了什么、怎么撤销。以下保护仍然有效。",
 };
 
 /**
@@ -39,7 +39,7 @@ export function PermissionCard() {
       setSaving(false);
     }
   }
-  return <SettingsCard id="account-permission" title={t("权限")} description={t("它可以替你做多少事、哪些要先问你。")} testid="account-permission">
+  return <SettingsCard id="account-permission" title={t("权限")} description={t("所有 Bot 共用这项操作授权。群聊只开放只读研究工具。")} testid="account-permission">
     {read.error != null && <ErrorBar error={read.error} onRetry={() => void read.reload()} retrying={read.loading} />}
     {mode && <>
       <Segmented<PermissionMode> name="settings-permission" testid="permission-choice" legend={<span className="sr-only">{t("权限")}</span>} value={mode}
