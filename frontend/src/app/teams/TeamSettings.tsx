@@ -14,8 +14,8 @@ import type { Bot } from "../../api/bots";
 import { useLocale } from "../../i18n";
 import { modeLabel, type Config, type Mode, type Room } from "./client";
 import {
-  LIMITS, MODE_KEYS, SCHEDULE_KINDS, SCHEDULE_LABELS, TEMPLATES, WEEKDAY_LABELS, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig,
-  memberState, modeHint, needsAck, removeMember, resolveHost, setHost, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
+  LIMITS, MEMO_TEXT, MODE_KEYS, PEER_NOTE, SCHEDULE_KINDS, SCHEDULE_LABELS, TEMPLATES, WEEKDAY_LABELS, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig,
+  memberState, modeHint, needsAck, removeMember, resolveHost, setHost, setMemo, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
   type Draft, type Problem, type ScheduleKind,
 } from "./team-settings.mjs";
 
@@ -60,8 +60,9 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
   const [saving, setSaving] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(initial.schedule.kind !== "off");
   const [advancedOpen, setAdvancedOpen] = useState(advancedUsed(initial));
+  const [memoOpen, setMemoOpen] = useState<ReadonlySet<string>>(() => new Set());
   const problemsBox = useRef<HTMLDivElement | null>(null);
-  if (shown !== identity) { setShown(identity); setDraft(initial); setModel(room?.model ?? seed?.model ?? null); setAttempted(false); setAck(false); setScheduleOpen(initial.schedule.kind !== "off"); setAdvancedOpen(advancedUsed(initial)); }
+  if (shown !== identity) { setShown(identity); setDraft(initial); setModel(room?.model ?? seed?.model ?? null); setAttempted(false); setAck(false); setScheduleOpen(initial.schedule.kind !== "off"); setAdvancedOpen(advancedUsed(initial)); setMemoOpen(new Set()); }
 
   const labels = useMemo(() => botLabels(bots), [bots]);
   const known = useMemo(() => new Set(bots.map(bot => bot.id)), [bots]);
@@ -91,7 +92,9 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
     if (saved) onClose();
   }
 
-  const roleProblems = (botId: string) => visible.filter(problem => problem.bot_id === botId);
+  const roleProblems = (botId: string) => visible.filter(problem => problem.bot_id === botId && problem.field !== "memo");
+  const memoProblems = (botId: string) => visible.filter(problem => problem.bot_id === botId && problem.field === "memo");
+  const toggleMemo = (botId: string, open: boolean) => setMemoOpen(prev => { const next = new Set(prev); if (open) next.add(botId); else next.delete(botId); return next; });
   const nameId = `${ids}-name`, topicId = `${ids}-topic`, instructionId = `${ids}-instruction`, symbolId = `${ids}-symbol`, thresholdId = `${ids}-threshold`;
   const schedule = draft.schedule;
   const priced = schedule.kind === "price_above" || schedule.kind === "price_below";
@@ -132,9 +135,12 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
             <h3 className="m-0 text-small font-medium text-ink">{t("成员")}</h3>
             <span data-testid="team-member-count" className="font-mono text-caption text-muted-foreground">{draft.members.length}/{LIMITS.membersMax}</span>
           </div>
-          <p className="m-0 text-caption text-muted-foreground">{t("选 2 到 6 个自己的 bot，可以给每位写一句角色。群里没有固定的领队：@某位成员或回复他的消息，他先回应；@所有人则依次发言。成员也可以选择不说话。")}</p>
+          <p className="m-0 text-caption text-muted-foreground">{t("选择 2 到 6 位成员。@ 或回复某位成员时，由他先答。@所有人会让大家依次回答。")}</p>
+          <p data-testid="team-peer-note" className="m-0 text-caption text-muted-foreground">
+            {t(PEER_NOTE.chat)} {t(PEER_NOTE.cost)} {t(PEER_NOTE.chair)}
+          </p>
           {bots.length === 0 && removed.length === 0 && <p data-testid="team-no-bots" className="m-0 rounded-md border border-line bg-sunken p-3 text-small text-ink-2">{t("还没有可用的 bot。先到 bot 页面创建，再来组建小组。")}</p>}
-          <ul className="m-0 flex max-h-[22rem] list-none flex-col gap-1.5 overflow-y-auto p-0">
+          <ul className={`m-0 flex list-none flex-col gap-1.5 p-0 ${memoOpen.size ? "" : "md:max-h-[22rem] md:overflow-y-auto"}`}>
             {removed.map(member => <li key={member.bot_id} data-testid="team-member-removed" data-bot-id={member.bot_id} className="flex min-w-0 flex-col gap-1.5 rounded-md border border-danger bg-surface p-2.5">
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="min-w-0 text-small text-ink [overflow-wrap:anywhere]">{label(member.bot_id)} · {t("已被移除")}</span>
@@ -159,6 +165,24 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
                   <Input aria-label={`${label(bot.id)} · ${t("角色")}`} data-testid={`team-role-${bot.id}`} value={member.role} disabled={locked} placeholder={t("角色，例如：风险官，专门找反例")} autoComplete="off"
                     aria-invalid={roleProblems(bot.id).length > 0} className="max-md:h-11" onChange={event => update(setRole(draft, bot.id, event.target.value))} />
                   {roleProblems(bot.id).map(problem => <p key={problem.message} className="m-0 text-caption text-danger">{t(problem.message)}</p>)}
+                  <Collapsible open={memoOpen.has(bot.id)} onOpenChange={open => toggleMemo(bot.id, open)} data-testid={`team-memo-fold-${bot.id}`} className="flex min-w-0 flex-col gap-1.5">
+                    <CollapsibleTrigger data-testid={`team-memo-toggle-${bot.id}`} className="group/fold flex min-h-11 w-full items-center gap-1.5 rounded-sm text-left text-caption text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
+                      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-data-[state=open]/fold:rotate-90 motion-reduce:transition-none" />
+                      {t(MEMO_TEXT.label)}
+                      {(member.memo ?? "").trim() !== "" && <span data-testid={`team-memo-state-${bot.id}`} className={`ml-auto font-mono ${memoProblems(bot.id).length > 0 ? "text-danger" : ""}`}>{size((member.memo ?? "").trim())}/{LIMITS.memo}</span>}
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <Textarea aria-label={`${label(bot.id)} · ${t(MEMO_TEXT.label)}`} data-testid={`team-memo-${bot.id}`} rows={4} value={member.memo ?? ""} disabled={locked} placeholder={t(MEMO_TEXT.placeholder)}
+                          aria-invalid={memoProblems(bot.id).length > 0} aria-describedby={`${checkId}-memo-note`} onChange={event => update(setMemo(draft, bot.id, event.target.value))} />
+                        <div id={`${checkId}-memo-note`} className="flex min-w-0 flex-col gap-1">
+                          <p className="m-0 text-caption text-muted-foreground">{t(MEMO_TEXT.hint)}</p>
+                          <p data-testid="team-memo-warning" className="m-0 text-caption text-ink-2">{t(MEMO_TEXT.warning)}</p>
+                        </div>
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
+                  {memoProblems(bot.id).map(problem => <p key={problem.message} className="m-0 text-caption text-danger">{t(problem.message)}</p>)}
                 </div>}
               </li>;
             })}
@@ -203,7 +227,7 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
                   </Field>
                   : <div data-testid="team-rounds-note" data-hint={modeHint(draft.mode)} className="flex min-w-0 flex-col gap-1.5">
                     <span className="text-small font-medium text-ink">{modeHint(draft.mode) === "chat" ? t("群聊") : t("运行阶段")}</span>
-                    <p className="m-0 text-caption text-muted-foreground">{modeHint(draft.mode) === "chat" ? t("群聊没有轮数：谁接话由对话本身决定，没有话说的成员可以不发言。")
+                    <p className="m-0 text-caption text-muted-foreground">{modeHint(draft.mode) === "chat" ? t("群聊没有轮数，也没有领队：每位成员用自己的模型、角色和群里的记忆自行判断要不要接话，没有话说就不发言；大家都沉默或没有待处理的事时就停下。")
                       : draft.mode === "host" ? t("主持人先分工，成员各自完成一个工作阶段后，由主持人总结。不需要设置轮数。") : t("成员并行完成一个工作阶段后，由主持人总结。不需要设置轮数。")}</p>
                   </div>}
               </div>

@@ -66,6 +66,7 @@ class _Body(BaseModel):
 class MemberIn(_Body):
     bot_id: str
     role: str = Field("", max_length=240)
+    memo: str | None = Field(None, max_length=store.MAX_MEMO)   # owner notes for this member in this room; missing keeps, "" clears
 
     @field_validator("bot_id")
     @classmethod
@@ -113,7 +114,7 @@ class TeamConfig(_Body):
         return value
     name: str = Field(min_length=1, max_length=60)
     topic: str = Field("", max_length=1000)
-    host_id: str
+    host_id: str | None = None      # omitted: the first member (legacy host workflows only); a given one must be a member
     members: list[MemberIn] = Field(min_length=2, max_length=6)
     mode: Mode = "chat"
     rounds: StrictInt = Field(store.DEFAULT_ROUNDS, ge=1, le=3)
@@ -122,22 +123,29 @@ class TeamConfig(_Body):
 
     @field_validator("host_id")
     @classmethod
-    def _canonical_host(cls, value: str) -> str:
-        return _uuid(value)
+    def _canonical_host(cls, value: str | None) -> str | None:
+        return None if value is None else _uuid(value)
 
     @model_validator(mode="after")
     def _consistent(self):
         ids = [member.bot_id for member in self.members]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate_member")
-        if self.host_id not in ids:
+        if self.host_id is not None and self.host_id not in ids:
             raise ValueError("host_not_member")
         if self.temporary and self.schedule.kind != "off":
             raise ValueError("temporary_team_cannot_schedule")
         return self
 
     def config(self) -> dict:
-        return self.model_dump(mode="json")
+        config = self.model_dump(mode="json", exclude={"members"})
+        config["members"] = []
+        for member in self.members:
+            item = {"bot_id": member.bot_id, "role": member.role}
+            if member.memo is not None:        # a missing memo stays missing so a PATCH can tell "keep" from "clear"
+                item["memo"] = member.memo
+            config["members"].append(item)
+        return config
 
 
 class TeamPatch(TeamConfig):
@@ -241,8 +249,12 @@ def _patch(owner: str, team_id: str, body: TeamPatch) -> dict:
         if _is_active(room):
             raise store.TeamError("team_busy", 409)
         schedule_changed = room.get("schedule") != config["schedule"]
+        members = store.carry_memos(room.get("members"), config)["members"]     # a member sent without memo keeps its own, by bot_id
+        ids = [member["bot_id"] for member in members]
+        host_id = config["host_id"] or (room.get("host_id") if room.get("host_id") in ids else ids[0])
         for key in CONFIG_KEYS:
             room[key] = copy.deepcopy(config[key])
+        room["members"], room["host_id"] = members, host_id
         if schedule_changed:
             room["_trigger"] = {}
             room["last_trigger_at"] = None

@@ -54,9 +54,12 @@ export function sameSpeaker(
   msg: { kind: string; bot_id: string | null; created_at: string } | null | undefined,
   gapMs?: number,
 ): boolean;
-export function memberActivity(
-  run: { status: string; tasks: ReadonlyArray<{ bot_id: string; status: string; activity?: string | null }> } | null | undefined,
+export type ActivityGroup = { activity: "researching" | "typing"; ids: string[]; shown: string[]; more: number };
+export type ActivitySummary = { live: boolean; paused: boolean; groups: ActivityGroup[]; listening: number };
+export function activitySummary(
+  run: { status: string; round?: number; tasks: ReadonlyArray<{ bot_id: string; status: string; round?: number; activity?: string | null }> } | null | undefined,
   members: ReadonlyArray<{ id: string }>,
-): Array<{ bot_id: string; activity: Activity }>;
+  options?: { max?: number },
+): ActivitySummary;
 export function groupModelName(room: unknown): string;
 export function accentFor(members: ReadonlyArray<{ id: string }>, botId: string | null): string;

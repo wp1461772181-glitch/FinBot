@@ -567,3 +567,150 @@ def test_public_run_keeps_job_activity_and_still_strips_private_keys(api, owner)
         job = got["run"]["tasks"][0]
         assert job["activity"] == "typing" and job["reply_to"] == "m1" and job["direct"] is True
         assert _private_keys(got) == []
+
+
+# ---------------------------------------------------------------- member memo and optional host_id
+
+
+def _memo_config(ids, memos=None, **change):
+    config = _config(ids, **change)
+    for member in config["members"]:
+        if member["bot_id"] in (memos or {}):
+            member["memo"] = memos[member["bot_id"]]
+    return config
+
+
+def _put(api, person, room, config):
+    return api.patch(f"{BASE}/{room['id']}", json={**config, "version": room["version"]}, headers=person["headers"])
+
+
+def test_memo_round_trips_on_create_and_get_and_is_trimmed(api, owner):
+    ids = _bots(owner)
+    got = api.post(BASE, json=_memo_config(ids, {ids[0]: "  偏好自由现金流估值  ", ids[2]: "关注供应链"}), headers=owner["headers"])
+    assert got.status_code == 200, got.text
+    room = got.json()
+    assert [m.get("memo") for m in room["members"]] == ["偏好自由现金流估值", None, "关注供应链"]
+    assert "memo" not in room["members"][1]
+    fetched = api.get(f"{BASE}/{room['id']}", headers=owner["headers"]).json()
+    assert fetched["members"] == room["members"]
+
+
+def test_empty_memo_is_left_out_and_legacy_members_keep_their_shape(api, owner):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_memo_config(ids, {ids[0]: "   ", ids[1]: ""}), headers=owner["headers"]).json()
+    assert room["members"] == [{"bot_id": b, "role": f"角色{n}"} for n, b in enumerate(ids)]
+    plain = _make(api, owner)
+    assert all(set(m) == {"bot_id", "role"} for m in plain["members"])
+
+
+def test_memo_is_not_in_the_list(api, owner):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_memo_config(ids, {ids[0]: "只在群内可见"}), headers=owner["headers"]).json()
+    listed = api.get(BASE, headers=owner["headers"]).json()["teams"]
+    assert [t["id"] for t in listed] == [room["id"]]
+    assert all("memo" not in m for m in listed[0]["members"])
+    assert "只在群内可见" not in str(listed)
+    assert api.get(f"{BASE}/{room['id']}", headers=owner["headers"]).json()["members"][0]["memo"] == "只在群内可见"
+
+
+def test_memo_limit_and_type_are_validated(api, owner):
+    ids = _bots(owner)
+    ok = api.post(BASE, json=_memo_config(ids, {ids[0]: " " + "备" * 1200 + " "}), headers=owner["headers"])
+    assert ok.status_code == 200 and len(ok.json()["members"][0]["memo"]) == 1200
+    before = len(api.get(BASE, headers=owner["headers"]).json()["teams"])
+    for bad in ("备" * 1201, 5, ["x"], {"a": 1}):
+        got = api.post(BASE, json=_memo_config(ids, {ids[0]: bad}), headers=owner["headers"])
+        assert got.status_code == 422, bad
+    assert len(api.get(BASE, headers=owner["headers"]).json()["teams"]) == before
+
+
+def test_patch_without_memo_keeps_the_previous_one_by_bot_id(api, owner):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_memo_config(ids, {ids[0]: "甲", ids[1]: "乙"}), headers=owner["headers"]).json()
+    got = _put(api, owner, room, _config(ids, name="改名"))             # no memo keys at all
+    assert got.status_code == 200, got.text
+    kept = got.json()
+    assert kept["name"] == "改名" and [m.get("memo") for m in kept["members"]] == ["甲", "乙", None]
+    assert api.get(f"{BASE}/{room['id']}", headers=owner["headers"]).json()["members"] == kept["members"]
+
+
+def test_patch_with_null_memo_keeps_and_empty_memo_clears(api, owner):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_memo_config(ids, {ids[0]: "甲", ids[1]: "乙"}), headers=owner["headers"]).json()
+    kept = _put(api, owner, room, _memo_config(ids, {ids[0]: None, ids[1]: "新乙"})).json()
+    assert [m.get("memo") for m in kept["members"]] == ["甲", "新乙", None]
+    cleared = _put(api, owner, kept, _memo_config(ids, {ids[0]: ""})).json()
+    assert [m.get("memo") for m in cleared["members"]] == [None, "新乙", None]
+    assert "memo" not in cleared["members"][0]
+    again = _put(api, owner, cleared, _config(ids)).json()
+    assert [m.get("memo") for m in again["members"]] == [None, "新乙", None]
+
+
+def test_patch_memo_does_not_transfer_to_other_ids(api, owner):
+    ids = _bots(owner, 4)
+    room = api.post(BASE, json=_memo_config(ids[:3], {ids[0]: "甲"}), headers=owner["headers"]).json()
+    reordered = _put(api, owner, room, _config([ids[2], ids[1], ids[0]])).json()
+    assert [(m["bot_id"], m.get("memo")) for m in reordered["members"]] == [(ids[2], None), (ids[1], None), (ids[0], "甲")]
+    replaced = _put(api, owner, reordered, _config([ids[3], ids[1], ids[2]])).json()
+    assert all("memo" not in m for m in replaced["members"])
+    back = _put(api, owner, replaced, _config([ids[0], ids[1], ids[2]])).json()
+    assert all("memo" not in m for m in back["members"])        # a removed member's memo is gone, not parked
+
+
+def test_patch_still_checks_version_busy_and_owner_with_memos(api, owner, other, spy):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_memo_config(ids, {ids[0]: "甲"}), headers=owner["headers"]).json()
+    stale = api.patch(f"{BASE}/{room['id']}", json={**_config(ids), "version": room["version"] + 5}, headers=owner["headers"])
+    assert stale.status_code == 409 and stale.json()["detail"] == "stale_version"
+    _bots(other)
+    theirs = _put(api, other, room, _memo_config(other["bots"], {other["bots"][0]: "偷看"}))
+    assert theirs.status_code == 404
+    assert api.get(f"{BASE}/{room['id']}", headers=owner["headers"]).json()["members"][0]["memo"] == "甲"
+    asked = _ask(api, owner, room)
+    assert asked.status_code == 200
+    busy = _put(api, owner, asked.json(), _config(ids))
+    assert busy.status_code == 409 and busy.json()["detail"] == "team_busy"
+
+
+def test_memo_in_a_temporary_room(api, owner):
+    ids = _bots(owner)
+    got = api.post(BASE, json=_memo_config(ids, {ids[1]: "临时"}, temporary=True), headers=owner["headers"])
+    assert got.status_code == 200, got.text
+    named = got
+    assert named.json()["temporary"] is True and named.json()["members"][1]["memo"] == "临时"
+    patched = _put(api, owner, named.json(), _config(ids, temporary=True, topic="新主题"))
+    assert patched.status_code == 200 and patched.json()["members"][1]["memo"] == "临时"
+
+
+def test_host_id_can_be_omitted_and_defaults_to_the_first_member(api, owner):
+    ids = _bots(owner)
+    for omitted in ("missing", None):
+        body = _config(ids, mode="chat")
+        del body["host_id"]
+        if omitted is None:
+            body["host_id"] = None
+        got = api.post(BASE, json=body, headers=owner["headers"])
+        assert got.status_code == 200, got.text
+        assert got.json()["host_id"] == ids[0] and got.json()["mode"] == "chat"
+
+
+def test_explicit_bad_host_is_still_refused(api, owner):
+    ids = _bots(owner, 4)
+    for bad in (ids[3], str(uuid.uuid4()), "nope", "", 7):
+        got = api.post(BASE, json=_config(ids[:3], host_id=bad), headers=owner["headers"])
+        assert got.status_code == 422, bad
+    assert api.get(BASE, headers=owner["headers"]).json() == {"teams": []}
+
+
+def test_patch_without_host_id_keeps_the_current_host_while_it_is_a_member(api, owner):
+    ids = _bots(owner)
+    room = api.post(BASE, json=_config(ids, host_id=ids[1]), headers=owner["headers"]).json()
+    assert room["host_id"] == ids[1]
+    body = _config(ids, name="改名")
+    del body["host_id"]
+    kept = _put(api, owner, room, body).json()
+    assert kept["host_id"] == ids[1]
+    body = _config([ids[2], ids[0]], name="改名二")
+    del body["host_id"]
+    moved = _put(api, owner, kept, body).json()
+    assert moved["host_id"] == ids[2]

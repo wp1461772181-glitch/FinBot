@@ -300,21 +300,43 @@ test("consecutive lines of one speaker are grouped; a gap, another speaker or a 
   assert.equal(sameSpeaker({ kind: "report", bot_id: A, created_at: "bad" }, line(A, 1)), false);
 });
 
-test("member activity: listening, typing and researching from the run's live jobs; the strongest wins; nothing once the run is not live", async () => {
-  const { memberActivity } = await import("../src/app/teams/team-chat-model.mjs");
-  const run = (status, tasks) => ({ status, tasks });
-  const job = (bot_id, status, activity) => ({ bot_id, status, ...(activity ? { activity } : {}) });
-  assert.deepEqual(memberActivity(null, members), []);
-  assert.deepEqual(memberActivity(run("running", [job(C, "running", "typing"), job(A, "queued", "listening"), job(B, "running", "researching")]), members), [
-    { bot_id: A, activity: "listening" }, { bot_id: B, activity: "researching" }, { bot_id: C, activity: "typing" },
-  ], "in the room's member order, no leader first");
-  assert.deepEqual(memberActivity(run("running", [job(A, "running", "listening"), job(A, "running", "researching"), job(A, "running", "typing")]), members), [{ bot_id: A, activity: "researching" }]);
-  assert.deepEqual(memberActivity(run("running", [job(A, "complete", "typing"), job(B, "failed", "typing"), job(C, "stopped", "typing")]), members), []);
-  for (const status of ["paused", "stopped", "complete", "partial", "failed"]) assert.deepEqual(memberActivity(run(status, [job(A, "running", "typing")]), members), [], status);
+test("activity summary: names only who types or researches, counts the listeners, never names a next speaker", async () => {
+  const { activitySummary } = await import("../src/app/teams/team-chat-model.mjs");
+  const run = (status, tasks, extra = {}) => ({ status, tasks, ...extra });
+  const job = (bot_id, status, activity, extra = {}) => ({ bot_id, status, ...(activity ? { activity } : {}), ...extra });
+  const quiet = { live: false, paused: false, groups: [], listening: 0 };
+  assert.deepEqual(activitySummary(null, members), quiet);
+  assert.deepEqual(activitySummary(run("running", [job(C, "running", "typing"), job(A, "queued", "listening"), job(B, "running", "researching")]), members), {
+    live: true, paused: false, listening: 1,
+    groups: [{ activity: "researching", ids: [B], shown: [B], more: 0 }, { activity: "typing", ids: [C], shown: [C], more: 0 }],
+  }, "researching first, listeners only counted, no leader first");
+  // the strongest job of a member wins, and a speaker is not also counted as a listener
+  const mixed = activitySummary(run("running", [job(A, "running", "listening"), job(A, "running", "researching"), job(A, "running", "typing")]), members);
+  assert.deepEqual([mixed.groups.map(g => [g.activity, g.ids]), mixed.listening], [[["researching", [A]]], 0]);
+  // ended jobs are invisible; so is a run that is not live; a paused one only says it is paused
+  assert.deepEqual(activitySummary(run("running", [job(A, "complete", "typing"), job(B, "failed", "typing"), job(C, "stopped", "listening")]), members), { ...quiet, live: true });
+  for (const status of ["stopped", "complete", "partial", "failed"]) assert.deepEqual(activitySummary(run(status, [job(A, "running", "typing")]), members), quiet, status);
+  assert.deepEqual(activitySummary(run("paused", [job(A, "running", "typing")]), members), { ...quiet, paused: true });
+  // a draft that has not started is not a turn: nobody is shown as "next"
+  assert.deepEqual(activitySummary(run("running", [job(A, "queued", "typing"), job(B, "queued", "researching"), job(C, "queued")]), members), { ...quiet, live: true });
+  // a job of an earlier round and a job of someone who is not a member are stale
+  assert.deepEqual(activitySummary(run("running", [job(A, "running", "typing", { round: 1 }), job(B, "running", "typing", { round: 2 })], { round: 2 }), members).groups.map(g => g.ids), [[B]]);
+  assert.deepEqual(activitySummary(run("running", [job("stranger", "running", "typing"), job("stranger", "queued", "listening")]), members), { ...quiet, live: true });
   // an older server sends no activity: a running job is typing, a queued one shows nothing; an unknown word is not trusted
-  assert.deepEqual(memberActivity(run("running", [job(A, "running"), job(B, "queued")]), members), [{ bot_id: A, activity: "typing" }]);
-  assert.deepEqual(memberActivity(run("queued", [job(A, "running", "dancing")]), members), [{ bot_id: A, activity: "typing" }]);
-  assert.deepEqual(memberActivity(run("running", [job("stranger", "running", "typing")]), members), []);
+  const older = activitySummary(run("running", [job(A, "running"), job(B, "queued")]), members);
+  assert.deepEqual([older.groups.map(g => [g.activity, g.ids]), older.listening], [[["typing", [A]]], 0]);
+  assert.deepEqual(activitySummary(run("queued", [job(A, "running", "dancing")]), members).groups.map(g => g.activity), ["typing"]);
+});
+
+test("activity summary: many writers at once are listed in member order up to the cap and the rest counted", async () => {
+  const { activitySummary } = await import("../src/app/teams/team-chat-model.mjs");
+  const many = [A, B, C, "d", "e"].map(id => ({ id }));
+  const tasks = ["e", C, "d", B, A].map(bot_id => ({ bot_id, status: "running", activity: "typing" }));
+  const [group] = activitySummary({ status: "running", tasks }, many).groups;
+  assert.deepEqual(group.ids, [A, B, C, "d", "e"], "the room's member order, not the order the jobs started");
+  assert.deepEqual([group.shown, group.more], [[A, B, C], 2]);
+  assert.deepEqual(activitySummary({ status: "running", tasks }, many, { max: 1 }).groups[0].shown, [A]);
+  assert.deepEqual(activitySummary({ status: "running", tasks }, many, { max: 0 }).groups[0].shown, [A], "a cap below one still shows one name");
 });
 
 const chatSource = () => readFileSync(new URL("../src/app/teams/TeamChat.tsx", import.meta.url), "utf8");
@@ -352,12 +374,25 @@ test("TeamChat: replies, live activity and quoted-reply jumps are wired, and eve
   const source = chatSource();
   assert.match(source, /data-testid="team-reply"[^\n]*actions\.current\.reply\(m\)/);
   assert.match(source, /replyTo\(\{ quotes: draftRef\.current\.quotes, chips: draftRef\.current\.chips \}/);
-  assert.match(source, /memberActivity\(room\.run, mentionable\)/);
-  assert.match(source, /data-testid="team-activity-item" data-activity=\{item\.activity\}/);
+  assert.match(source, /activitySummary\(room\.run, mentionable\)/);
+  assert.doesNotMatch(source, /memberActivity/);
+  assert.match(source, /data-testid="team-activity-item" data-activity=\{group\.activity\}/);
+  assert.match(source, /data-testid="team-activity-listening" data-activity="listening"/);
   assert.match(source, /data-testid="team-quoted"[^\n]*actions\.current\.jump\(q\.id\)/);
   assert.equal((source.match(/id=\{`team-msg-\$\{m\.id\}`\}/g) ?? []).length, 2, "system and ordinary rows");
   assert.equal((source.match(/data-message-id=\{m\.id\}/g) ?? []).length, 2);
   assert.match(source, /getElementById\(`team-msg-\$\{id\}`\)/);
+});
+
+test("TeamChat: one status row, no leader copy, the empty help says every member decides and a coordinator is only temporary", () => {
+  const source = chatSource();
+  assert.equal((source.match(/data-testid="team-activity"/g) ?? []).length, 1, "one status row, not two indicators");
+  assert.match(source, /\{run\.active && <div data-testid="team-activity"/);
+  assert.match(source, /t\("直接发言，每位成员会各自看情况决定是否加入。用 @名字 点名，对方会先回答。"\)/);
+  assert.match(source, /data-testid="team-chat-help"[^\n]*t\("没有固定的主持人。需要分工时，直接说出来，例如“请某某牵头整理”，只在这件事上临时协调。"\)/);
+  assert.doesNotMatch(source, /大家会像群聊一样接话|下一位|轮到|nextSpeaker|next_speaker/);
+  assert.doesNotMatch(source, /\.memo\b|\bmemo:/, "the owner-only member memo never shows in the chat");
+  assert.match(source, /data-testid="team-stop"/, "stop stays");
 });
 
 test("TeamChat never reads message text to decide anything: no keyword or pattern tests on a message", () => {

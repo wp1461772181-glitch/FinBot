@@ -474,3 +474,121 @@ def test_concurrent_creates_get_unique_ids_and_the_owner_stays_out_of_the_stored
     with SessionLocal() as db:
         row = db.get(store.Team, uuid.UUID(results[0]))
         assert row.owner_hash == owner and owner not in str(row.head) and owner not in str(row.body)
+
+
+# ---------------------------------------------------------------- member memo and default host
+
+
+def _with_memos(ids, **memos):
+    cfg = config(ids=ids)
+    for member in cfg["members"]:
+        if member["bot_id"] in memos:
+            member["memo"] = memos[member["bot_id"]]
+    return cfg
+
+
+def test_memo_is_trimmed_stored_and_round_trips_in_the_full_room(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "  偏好自由现金流估值  "}))
+    assert room["members"][0]["memo"] == "偏好自由现金流估值"
+    assert store.get(owner, room["id"])["members"][0]["memo"] == "偏好自由现金流估值"
+    assert store.public(store.get(owner, room["id"]))["members"][0]["memo"] == "偏好自由现金流估值"
+
+
+def test_empty_memo_is_omitted_to_keep_the_legacy_shape(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "   ", ids[1]: ""}))
+    assert all("memo" not in m for m in room["members"])
+    assert room["members"] == [{"bot_id": i, "role": f"角色{n}"} for n, i in enumerate(ids)]
+    assert all("memo" not in m for m in store.public(room)["members"])
+
+
+def test_memo_is_not_in_the_summary_shape(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "私人笔记"}))
+    assert all("memo" not in m for m in store.public(room, summary=True)["members"])
+    assert all("memo" not in m for m in store.public(store.rooms(owner, summary=True)[0], summary=True)["members"])
+    assert store.public(room)["members"][0]["memo"] == "私人笔记"
+
+
+def test_memo_limit_is_1200_characters_after_trimming(owner):
+    ids = bot_ids()
+    assert store.MAX_MEMO == 1200
+    ok = store.create(owner, _with_memos(ids, **{ids[0]: "  " + "备" * 1200 + "  "}))
+    assert len(ok["members"][0]["memo"]) == 1200
+    assert code_of(store.create, owner, _with_memos(ids, **{ids[0]: "备" * 1201})).code == "invalid_memo"
+    assert code_of(store.create, owner, _with_memos(ids, **{ids[0]: 5})).code == "invalid_memo"
+    assert len(store.rooms(owner)) == 1
+
+
+def test_memo_survives_edit_and_is_checked_again_there(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[1]: "关注供应链"}))
+    renamed = store.edit(owner, room["id"], lambda r: r.update(name="改名"))
+    assert renamed["members"][1]["memo"] == "关注供应链"
+    too_long = lambda r: r["members"][0].update(memo="x" * 1201)
+    assert code_of(store.edit, owner, room["id"], too_long).code == "invalid_memo"
+    assert store.get(owner, room["id"])["members"][1]["memo"] == "关注供应链"
+
+
+def test_apply_config_keeps_a_missing_memo_by_bot_id_and_clears_an_explicit_empty_one(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "甲", ids[1]: "乙"}))
+    patch = config(ids=ids, name="新名字")                       # no memo keys at all
+    saved = store.edit(owner, room["id"], lambda r: store.apply_config(r, {**patch, "version": 1}))
+    assert [m.get("memo") for m in saved["members"]] == ["甲", "乙", None]
+    patch["members"][0]["memo"] = ""                             # explicit empty clears; the other stays
+    saved = store.edit(owner, room["id"], lambda r: store.apply_config(r, {**patch, "version": 2}))
+    assert [m.get("memo") for m in saved["members"]] == [None, "乙", None]
+    assert "memo" not in saved["members"][0]
+
+
+def test_memo_does_not_move_to_another_bot(owner):
+    ids = bot_ids(3)
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "甲"}))
+    swapped = [ids[2], ids[1], ids[0]]
+    patch = config(ids=swapped)
+    saved = store.edit(owner, room["id"], lambda r: store.apply_config(r, {**patch, "version": 1}))
+    assert [(m["bot_id"], m.get("memo")) for m in saved["members"]] == [(ids[2], None), (ids[1], None), (ids[0], "甲")]
+    other = bot_ids(1)[0]
+    replaced = config(ids=[other, ids[1], ids[2]])
+    saved = store.edit(owner, room["id"], lambda r: store.apply_config(r, {**replaced, "version": 2}))
+    assert all("memo" not in m for m in saved["members"])
+
+
+def test_carry_memos_does_not_mutate_its_input_and_ignores_malformed_members():
+    old = [{"bot_id": "a", "role": "", "memo": "keep"}]
+    new = {"members": [{"bot_id": "a"}, "junk", {"bot_id": "b"}]}
+    merged = store.carry_memos(old, new)
+    assert merged["members"][0]["memo"] == "keep" and merged["members"][1] == "junk" and "memo" not in merged["members"][2]
+    assert new["members"][0] == {"bot_id": "a"}
+    assert store.carry_memos(old, {"members": None}) == {"members": None}
+
+
+def test_memo_works_in_a_temporary_room(owner):
+    ids = bot_ids()
+    room = store.create(owner, {**_with_memos(ids, **{ids[0]: "临时备注"}), "temporary": True})
+    assert room["temporary"] is True and store.get(owner, room["id"])["members"][0]["memo"] == "临时备注"
+
+
+def test_memo_is_per_owner_room(owner):
+    ids = bot_ids()
+    room = store.create(owner, _with_memos(ids, **{ids[0]: "只给我"}))
+    assert code_of(store.get, "owner-someone-else", room["id"]).status == 404
+
+
+def test_omitted_host_defaults_to_the_first_member(owner):
+    ids = bot_ids()
+    for omitted in ("missing", None):
+        cfg = config(ids=ids)
+        del cfg["host_id"]
+        if omitted is None:
+            cfg["host_id"] = None
+        assert store.create(owner, cfg)["host_id"] == ids[0]
+
+
+def test_explicitly_wrong_host_is_still_refused(owner):
+    ids = bot_ids()
+    for bad in (str(uuid.uuid4()), "not-a-uuid", "", 5):
+        assert code_of(store.create, owner, config(ids=ids, host_id=bad)).code == "invalid_host"
+    assert store.rooms(owner) == []

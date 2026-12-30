@@ -1,6 +1,7 @@
 // Wire types of the research-group API (/agent-chat/teams).  They live beside the pure helper that validates them;
 // client.ts re-exports every one, and the components import them from "./client".
-export type Member = { bot_id: string; role: string };
+/** `memo` is the owner's 专业备忘 (at most MEMO_MAX characters); absent for an old group, "" clears a saved one. */
+export type Member = { bot_id: string; role: string; memo?: string };
 export type Mode = "chat" | "host" | "parallel" | "debate" | "review" | "free";
 export type JobActivity = "listening" | "typing" | "researching";
 export type ScheduleKind = "off" | "daily" | "weekly" | "filing" | "price_above" | "price_below";
@@ -17,6 +18,7 @@ export type JobStatus = "queued" | "running" | "complete" | "failed" | "stopped"
 export type Job = { id: string; bot_id: string; round: number; assignment: string; status: JobStatus; error: string; activity?: JobActivity };
 export type RunStatus = "queued" | "running" | "paused" | "stopped" | "complete" | "partial" | "failed";
 export type Run = {
+  coordinator_id?: string;
   id: string; status: RunStatus; mode: Mode; rounds: number; round: number; question: string; targets: string[]; tasks: Job[];
   created_at: string; updated_at: string; error: string; calls: number;
 };
@@ -39,6 +41,7 @@ export const MEMBER_MIN: number;
 export const MEMBER_MAX: number;
 export const ROUNDS_MIN: number;
 export const ROUNDS_MAX: number;
+export const MEMO_MAX: number;
 
 export function isUuid(value: unknown): value is string;
 /** A copy of the value without any key that starts with "_" (private engine keys), at every depth. */

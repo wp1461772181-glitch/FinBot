@@ -179,7 +179,9 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
                   <span className="size-1.5 shrink-0 rounded-full bg-brand motion-safe:animate-pulse" aria-hidden="true" /><span className="text-ink">{row.name}</span>{t(row.phrase)}…
                 </li>)}
               </ul>
-              : <p data-testid="team-chat-idle" aria-live="polite" className="m-0 text-small text-ink-2">{run.status === "paused" ? t("已暂停，继续后成员会接着聊。") : t("现在没有人在发言。")}</p>}
+              : chat.listening > 0
+                ? <p data-testid="team-chat-listening" aria-live="polite" className="m-0 text-small text-ink-2">{chat.listening} {t("位成员在听，各自决定是否发言。")}</p>
+                : <p data-testid="team-chat-idle" aria-live="polite" className="m-0 text-small text-ink-2">{run.status === "paused" ? t("已暂停，继续后成员会接着聊。") : t("现在没有人在发言。")}</p>}
             {runError}
             {controls}
             {chat.failures.length > 0 && <ul data-testid="team-chat-failures" className="m-0 flex list-none flex-col gap-2 p-0">

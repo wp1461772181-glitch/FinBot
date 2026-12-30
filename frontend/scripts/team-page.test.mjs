@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ACTIVE_POLL_MS, GRACE_READS, IDLE_POLL_MS, LIST_IDLE_POLL_MS, LIST_POLL_MS, TEMPLATES, acceptRoom, activityPhrase, baselineSeen, cloneSeed, isChat, isStoppable, isUnread,
+  ACTIVE_POLL_MS, MANY_PHRASE, GRACE_READS, IDLE_POLL_MS, LIST_IDLE_POLL_MS, LIST_POLL_MS, TEMPLATES, acceptRoom, activityPhrase, baselineSeen, cloneSeed, isChat, isStoppable, isUnread,
   knownMembers, lastMessage, listDelay, liveActivity, markSeen, mergeList, oneLine, parseSeen, patchList, pollDelay, retryDelay, roomSignature, rowPreview, runBadge,
   serializeSeen, singleFlight, stopBody, summarize, syncStatus, teamParam, teamPath, templateReady, templateSeed, triggerLabel, usableBots,
 } from "../src/app/teams/team-page-model.mjs";
@@ -239,23 +239,35 @@ test("the run badge follows the run status", () => {
 
 const job = (id, bot_id, status, activity) => ({ id, bot_id, round: 1, assignment: "", status, error: "", ...(activity ? { activity } : {}) });
 
-test("who is doing what: the writer first, then the researcher, then a listener; nothing when no run works", () => {
+test("who is doing what: the writer first, then the researcher; listeners and unstarted jobs are never named; nothing when no run works", () => {
   assert.equal(liveActivity(room()), null);
   assert.equal(liveActivity(room({ run: run("complete", { tasks: [job("a", "b1", "complete")] }) })), null);
   const live = room({ mode: "chat", run: run("running", { mode: "chat", tasks: [job("a", "b1", "running", "listening"), job("b", "b2", "running", "researching")] }) });
-  assert.deepEqual(liveActivity(live), { botId: "b2", activity: "researching" });
+  assert.deepEqual(liveActivity(live), { botId: "b2", activity: "researching", others: 0 }, "a listener is not named");
   live.run.tasks.push(job("c", "gone", "running", "typing"));
-  assert.deepEqual(liveActivity(live), { botId: "gone", activity: "typing" });
-  // a finished job is not "doing" anything
-  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat", tasks: [job("a", "b1", "complete", "typing"), job("b", "b2", "queued", "listening")] }) })), { botId: "b2", activity: "listening" });
+  assert.deepEqual(liveActivity(live), { botId: "gone", activity: "typing", others: 1 });
+  // a finished job is not "doing" anything, and a queued listener is not named: nobody is "next"
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat", tasks: [job("a", "b1", "complete", "typing"), job("b", "b2", "queued", "listening")] }) })), { botId: null, activity: "listening", others: 0 });
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat", tasks: [job("a", "b1", "queued", "typing")] }) })), { botId: null, activity: "listening", others: 0 });
 });
 
-test("an explicit-mode job without an activity is working; a run without a job is listening in chat and working elsewhere", () => {
-  assert.deepEqual(liveActivity(room({ run: run("running", { tasks: [job("a", "b1", "running")] }) })), { botId: "b1", activity: "working" });
-  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat" }) })), { botId: null, activity: "listening" });
-  assert.deepEqual(liveActivity(room({ run: run("queued", { mode: "debate" }) })), { botId: null, activity: "working" });
+test("several members writing at once: the first is named and the others counted; an earlier round's job is stale", () => {
+  const tasks = [job("a", "b1", "running", "typing"), job("b", "b2", "running", "typing"), job("c", "b2", "running", "researching"), job("d", "b3", "running", "researching")];
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat", tasks }) })), { botId: "b1", activity: "typing", others: 2 }, "b2 has two jobs but counts once");
+  const old = { ...job("x", "b9", "running", "typing"), round: 1 };
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat", round: 2, tasks: [old] }) })), { botId: null, activity: "listening", others: 0 });
+  assert.equal(activityPhrase({ botId: "b1", activity: "typing", others: 2 }), MANY_PHRASE);
+  assert.equal(MANY_PHRASE, "{name} 等 {n} 位正在发言");
+  assert.equal(activityPhrase({ botId: "b1", activity: "typing", others: 0 }), "{name} 正在输入");
+});
+
+test("an explicit-mode job without an activity is working; a run without a running job is listening in chat and working elsewhere", () => {
+  assert.deepEqual(liveActivity(room({ run: run("running", { tasks: [job("a", "b1", "running")] }) })), { botId: "b1", activity: "working", others: 0 });
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "chat" }) })), { botId: null, activity: "listening", others: 0 });
+  assert.deepEqual(liveActivity(room({ run: run("queued", { mode: "debate" }) })), { botId: null, activity: "working", others: 0 });
+  assert.deepEqual(liveActivity(room({ run: run("running", { mode: "host", tasks: [job("a", "b1", "queued")] }) })), { botId: null, activity: "working", others: 0 }, "a planned job is not shown as who works");
   // an activity the page does not know is shown as plain work
-  assert.deepEqual(liveActivity(room({ run: run("running", { tasks: [job("a", "b1", "running", "dancing")] }) })), { botId: "b1", activity: "working" });
+  assert.deepEqual(liveActivity(room({ run: run("running", { tasks: [job("a", "b1", "running", "dancing")] }) })), { botId: "b1", activity: "working", others: 0 });
 });
 
 test("each activity has a Chinese phrase with the bot's name; with no bot named the phrase has no name", () => {

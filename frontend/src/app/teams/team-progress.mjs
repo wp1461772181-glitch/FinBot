@@ -35,7 +35,6 @@ export const ACTIVITY_STATES = {
   typing: { kind: "progress", phrase: "正在输入" },
   researching: { kind: "progress", phrase: "正在查资料" },
 };
-const QUEUED_CHAT_STATE = { kind: "neutral", phrase: "待发言" };
 const JOB_STATUSES = Object.keys(JOB_STATES);
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
@@ -113,13 +112,33 @@ export function jobActivity(job) {
   return value === "listening" || value === "researching" ? value : "typing";
 }
 
-/** In a conversation a member is shown as typing or researching while a job of theirs runs; listening jobs are internal and never show. */
+/** Whether a run is working now (queued or running).  A paused or ended run has nobody typing, whatever its jobs still say. */
+function isWorking(run) {
+  return run?.status === "queued" || run?.status === "running";
+}
+
+/** A job from a round before the run's current one: its state is old news and is never shown as live. */
+function isStale(job, run) {
+  return typeof job?.round === "number" && typeof run?.round === "number" && job.round < run.round;
+}
+
+/**
+ * The jobs of a working run that say something live about its members: queued or running, from the current round.  A finished job is invisible.
+ * Every member decides for itself, so several jobs of different members run at once, and no job names who "goes next".
+ */
+function liveJobs(run) {
+  if (!isWorking(run)) return [];
+  return list(run.tasks).filter((job) => (job?.status === "running" || job?.status === "queued") && !isStale(job, run));
+}
+
+/**
+ * In a conversation a member is shown as typing or researching only while a running job of theirs writes or researches.  A listening job (their own
+ * decision) and a job that has not started never show per member: waiting is not a turn, and nobody is named as "next".
+ */
 function chatMember(run, botId) {
-  const jobs = list(run?.tasks).filter((job) => job?.bot_id === botId && jobActivity(job) !== "listening");
-  const running = jobs.filter((job) => job.status === "running");
+  const running = liveJobs(run).filter((job) => job.bot_id === botId && job.status === "running" && jobActivity(job) !== "listening");
   const top = running.find((job) => jobActivity(job) === "researching") ?? running[0] ?? null;
   if (top) return { status: "running", activity: jobActivity(top), ...ACTIVITY_STATES[jobActivity(top)] };
-  if (jobs.some((job) => job.status === "queued")) return { status: "queued", activity: "", ...QUEUED_CHAT_STATE };
   return { status: "idle", activity: "", ...IDLE_STATE };
 }
 
@@ -134,7 +153,7 @@ export function memberRows(room, bots) {
     const jobs = list(run?.tasks).filter((job) => job?.bot_id === member.bot_id && job.round === run.round);
     const top = jobs.reduce((best, job) => (!best || (rank[job.status] ?? 0) > (rank[best.status] ?? 0) ? job : best), null);
     const state = top ? jobState(top.status) : IDLE_STATE;
-    return { bot_id: member.bot_id, name: botName(member.bot_id, bots, room), role: text(member.role), host: member.bot_id === room.host_id, status: top ? top.status : "idle", kind: state.kind, phrase: state.phrase };
+    return { bot_id: member.bot_id, name: botName(member.bot_id, bots, room), role: text(member.role), host: member.bot_id === (run?.coordinator_id || room.host_id), status: top ? top.status : "idle", kind: state.kind, phrase: state.phrase };
   });
 }
 
@@ -161,20 +180,31 @@ export function stageRows(room, bots) {
 }
 
 /**
- * What the panel shows of a conversation: who is typing or researching right now (each member once, researching first), and every failed job, so a failure is
- * never hidden.  Listening jobs are internal and never show unless they failed.  Empty outside a conversation.
+ * What the panel shows of a conversation: who is typing or researching right now (each member once, researching first), how many other members are only
+ * listening (each deciding for themselves; a number, never names), and every failed job, so a failure is never hidden.  Nothing is "live" unless the run
+ * is queued or running, and a job from an earlier round or one that has ended is skipped.  Empty outside a conversation.
  */
 export function chatView(room, bots) {
-  if (!isChatRoom(room)) return { chat: false, activity: [], failures: [] };
-  const jobs = list(room?.run?.tasks);
+  if (!isChatRoom(room)) return { chat: false, activity: [], listening: 0, failures: [] };
+  const run = room?.run;
   const seen = new Map();
-  for (const job of jobs) {
-    if (job?.status !== "running" || jobActivity(job) === "listening") continue;
+  const readers = new Set();
+  const members = new Set(list(room?.members).map((member) => member?.bot_id));
+  for (const job of liveJobs(run)) {
     const activity = jobActivity(job);
+    if (activity === "listening") {
+      if (members.has(job.bot_id)) readers.add(job.bot_id);
+      continue;
+    }
+    if (job.status !== "running") continue;
     if (!seen.has(job.bot_id) || activity === "researching") seen.set(job.bot_id, { bot_id: job.bot_id, name: botName(job.bot_id, bots, room), activity, phrase: ACTIVITY_STATES[activity].phrase });
   }
-  const activity = [...seen.values()].sort((a, b) => (a.activity === b.activity ? 0 : a.activity === "researching" ? -1 : 1));
-  return { chat: true, activity, failures: jobs.filter((job) => job?.status === "failed").map((job) => jobRow(job, room, bots)) };
+  const order = list(room?.members).map((member) => member?.bot_id);
+  const place = (row) => { const at = order.indexOf(row.bot_id); return at < 0 ? order.length : at; };
+  const rank = (row) => (row.activity === "researching" ? 0 : 1);
+  const activity = [...seen.values()].sort((a, b) => rank(a) - rank(b) || place(a) - place(b));
+  const listening = [...readers].filter((id) => !seen.has(id)).length;
+  return { chat: true, activity, listening, failures: list(run?.tasks).filter((job) => job?.status === "failed").map((job) => jobRow(job, room, bots)) };
 }
 
 /** The names of the bots working right now (running jobs), or, when none runs, those next in line. */

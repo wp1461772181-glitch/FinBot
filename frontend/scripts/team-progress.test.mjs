@@ -180,14 +180,14 @@ test("chat members: nobody hosts, typing and researching show, listening stays h
     ["小风", false, "running", "researching", "正在查资料"],
   ]);
   const queued = memberRows(room(chatRun([act("a", A, "queued", "typing")]), { mode: "chat" }), bots3);
-  assert.equal(queued[0].phrase, "待发言");
+  assert.deepEqual([queued[0].status, queued[0].phrase], ["idle", "待命"], "a draft that has not started is not a turn; nobody is shown as next");
   assert.deepEqual(memberRows(room(null, { mode: "chat" }), bots3).map((m) => [m.host, m.status]), [[false, "idle"], [false, "idle"], [false, "idle"]]);
 });
 
 test("explicit modes keep the host mark and per-round states, even in a room whose default is chat", () => {
   const r = room(run("running", [job("a", A, 1, "running")], { mode: "host" }), { mode: "chat" });
   assert.deepEqual(memberRows(r, bots3).map((m) => [m.host, m.status]), [[true, "running"], [false, "idle"], [false, "idle"]]);
-  assert.deepEqual(chatView(r, bots3), { chat: false, activity: [], failures: [] });
+  assert.deepEqual(chatView(r, bots3), { chat: false, activity: [], listening: 0, failures: [] });
 });
 
 test("chat view: who is typing or researching once each (researching first), failures always visible, listening hidden", () => {
@@ -206,7 +206,57 @@ test("chat view: who is typing or researching once each (researching first), fai
   assert.deepEqual(view.failures.map((row) => [row.id, row.name, row.status]), [["e", "小财", "failed"], ["f", "小主", "failed"]]);
   assert.equal(view.failures[0].error.title, "响应超时");
   assert.equal(view.failures[1].error.title, "未能完成，原因未记录");
-  assert.deepEqual(chatView(room(null, { mode: "chat" }), bots3), { chat: true, activity: [], failures: [] });
+  assert.deepEqual(chatView(room(null, { mode: "chat" }), bots3), { chat: true, activity: [], listening: 0, failures: [] });
+});
+
+test("chat view: listeners are a count, not names; speakers are not counted twice; stale, queued-draft and ended jobs are skipped", () => {
+  const r = room(chatRun([
+    act("a", A, "running", "listening"),
+    act("b", B, "queued", "listening"),
+    act("c", C, "running", "typing"),
+    act("d", C, "running", "listening"),
+    act("e", A, "complete", "listening"),
+  ]), { mode: "chat" });
+  const view = chatView(r, bots3);
+  assert.deepEqual([view.activity.map((row) => row.name), view.listening], [["小风"], 2]);
+  // a queued draft is not "typing", an earlier round's job is stale, and a stopped or paused run shows nothing live
+  const stale = room(chatRun([act("a", A, "running", "typing", { round: 1 }), act("b", B, "queued", "typing"), act("c", C, "running", "listening", { round: 1 })], { round: 2 }), { mode: "chat" });
+  assert.deepEqual(chatView(stale, bots3), { chat: true, activity: [], listening: 0, failures: [] });
+  for (const status of ["paused", "stopped", "complete", "failed"]) {
+    const over = chatView(room(run(status, [act("a", A, "running", "typing"), act("b", B, "running", "listening")], { mode: "chat" }), { mode: "chat" }), bots3);
+    assert.deepEqual([status, over.activity, over.listening], [status, [], 0]);
+  }
+  // a listener that is not (or no longer) a member is not counted
+  assert.equal(chatView(room(chatRun([act("a", "gone", "running", "listening")]), { mode: "chat" }), bots3).listening, 0);
+});
+
+test("chat view: several members write or research at once and are all named, with no order implying a turn", () => {
+  const r = room(chatRun([act("a", C, "running", "typing"), act("b", A, "running", "typing"), act("c", B, "running", "researching")]), { mode: "chat" });
+  assert.deepEqual(chatView(r, bots3).activity.map((row) => [row.name, row.activity]), [["小财", "researching"], ["小主", "typing"], ["小风", "typing"]], "researching first, then the room's member order (not the order jobs started)");
+});
+
+test("a failed member job stays visible with its retry data, even when its run is paused or its round is old", () => {
+  const r = room(run("paused", [act("a", B, "failed", "typing", { error: "429 rate limit", round: 1 })], { mode: "chat", round: 2 }), { mode: "chat" });
+  const view = chatView(r, bots3);
+  assert.deepEqual(view.failures.map((row) => [row.id, row.status, row.error.title]), [["a", "failed", "模型请求过于频繁"]]);
+  assert.deepEqual(alternates(r, bots3, { bot_id: B }).map((row) => row.bot_id), [A, C]);
+});
+
+test("the member rows never carry a member's owner-only memo", () => {
+  const r = room(chatRun([]), { mode: "chat", members: [{ bot_id: A, role: "主持", memo: "只有群主可见" }, { bot_id: B, role: "财务", memo: "x" }] });
+  for (const row of memberRows(r, bots3)) assert.deepEqual(Object.keys(row).filter((key) => /memo/i.test(key) || String(row[key]).includes("只有群主可见")), []);
+});
+
+test("TeamProgress: the listening line replaces the idle line, one status area, no next-speaker wording in a conversation", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/app/teams/TeamProgress.tsx", import.meta.url), "utf8");
+  assert.match(source, /data-testid="team-chat-listening"/);
+  assert.match(source, /chat\.listening > 0/);
+  assert.match(source, /data-testid="team-chat-idle"/);
+  assert.match(source, /data-testid=\{`team-job-retry-\$\{job\.id\}`\}/, "retry is kept");
+  assert.match(source, /data-testid="team-run-stop"|ctl\("team-run-stop"/, "stop is kept");
+  assert.equal((source.match(/team-chat-activity"/g) ?? []).length, 1, "one activity list");
+  assert.doesNotMatch(source, /\.memo\b/);
 });
 
 test("chat keeps the run controls: pause, resume, stop, summarize come from the same rules", () => {
@@ -321,4 +371,12 @@ test("jump: the scroll is tried again after the drawer has had time to close", (
   scheduled.forEach((item) => item.work());
   assert.deepEqual(tried, [0, 1]);
   assert.ok(JUMP_DELAYS[0] > 0 && JUMP_DELAYS[1] > JUMP_DELAYS[0]);
+});
+
+test("a delegated chair appears on that workflow without changing the room default", () => {
+  const room = { mode: "chat", members: [{bot_id: "a"}, {bot_id: "b"}], host_id: "a",
+    run: { mode: "host", status: "running", coordinator_id: "b", tasks: [] } };
+  assert.deepEqual(memberRows(room, []).map(row => row.host), [false, true]);
+  room.run.mode = "chat";
+  assert.deepEqual(memberRows(room, []).map(row => row.host), [false, false]);
 });

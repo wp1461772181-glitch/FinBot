@@ -12,6 +12,8 @@ export const MEMBER_MIN = 2;
 export const MEMBER_MAX = 6;
 export const ROUNDS_MIN = 1;
 export const ROUNDS_MAX = 3;
+/** Most characters (code points, as the server counts them) of a member's 专业备忘. */
+export const MEMO_MAX = 1200;
 const ROUNDS_DEFAULT = 2;
 const HOUR_DEFAULT = 9;
 const MSG_KINDS = ["user", "plan", "report", "challenge", "summary", "system"];
@@ -88,11 +90,21 @@ function readRun(raw) {
     id: raw.id, status: pick(RUN_STATUSES, raw.status, "failed"), mode: pick(MODES, raw.mode, "host"), rounds: whole(raw.rounds, ROUNDS_DEFAULT), round: whole(raw.round, 1),
     question: text(raw.question), targets: strings(raw.targets), tasks: rows(raw.tasks, readJob), created_at: text(raw.created_at), updated_at: text(raw.updated_at),
     error: text(raw.error), calls: whole(raw.calls, 0),
+    ...(isUuid(raw.coordinator_id) ? { coordinator_id: raw.coordinator_id } : {}),
   };
 }
 
+// memo is the owner's per-member 专业备忘: kept when the server sends a string (even ""), absent for the old shape.
 function readMember(raw) {
-  return isObject(raw) && typeof raw.bot_id === "string" ? { bot_id: raw.bot_id, role: text(raw.role) } : null;
+  if (!isObject(raw) || typeof raw.bot_id !== "string") return null;
+  return typeof raw.memo === "string" ? { bot_id: raw.bot_id, role: text(raw.role), memo: raw.memo } : { bot_id: raw.bot_id, role: text(raw.role) };
+}
+
+/** A member as the server takes it: text trimmed; memo only when the member carries one, and "" is kept because it clears a saved memo. */
+function cleanMember(member) {
+  const clean = { bot_id: member.bot_id, role: member.role.trim() };
+  if (typeof member.memo === "string") clean.memo = member.memo.trim();
+  return clean;
 }
 
 export function normalizeRoom(payload) {
@@ -120,7 +132,7 @@ export function cleanConfig(config) {
   return {
     ..."model" in config ? {model: config.model == null ? null : String(config.model).trim()||null} : {},
     name: config.name.trim(), topic: config.topic.trim(), host_id: config.host_id, mode: config.mode, rounds: config.rounds, temporary,
-    members: config.members.map((member) => ({ bot_id: member.bot_id, role: member.role.trim() })), schedule,
+    members: config.members.map(cleanMember), schedule,
   };
 }
 
@@ -141,6 +153,8 @@ export function configProblem(config) {
   const members = Array.isArray(config.members) ? config.members : [];
   if (members.length < MEMBER_MIN || members.length > MEMBER_MAX) return `群组需要 ${MEMBER_MIN} 到 ${MEMBER_MAX} 位成员（含主持人）。`;
   if (!members.every((member) => isObject(member) && isUuid(member.bot_id) && typeof member.role === "string")) return "成员信息无效，请重新选择。";
+  if (members.some((member) => member.memo !== undefined && typeof member.memo !== "string")) return "成员信息无效，请重新选择。";
+  if (members.some((member) => typeof member.memo === "string" && [...member.memo.trim()].length > MEMO_MAX)) return `专业备忘最多 ${MEMO_MAX} 个字。`;
   if (new Set(members.map((member) => member.bot_id.toLowerCase())).size !== members.length) return "同一个 bot 不能重复加入。";
   if (!members.some((member) => member.bot_id === config.host_id)) return "请从成员里选一位主持人。";
   if (!MODES.includes(config.mode)) return "讨论方式无效，请重新选择。";

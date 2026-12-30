@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MODES, MODE_PHRASE, DEFAULT_MODE, JOB_ACTIVITIES, cleanConfig, configProblem, controlProblem, defaultConfig, isUuid, noteProblem, normalizeRoom, normalizeRooms, sendProblem, stripPrivate, teamErrorMessage,
+  MODES, MODE_PHRASE, DEFAULT_MODE, JOB_ACTIVITIES, MEMO_MAX, cleanConfig, configProblem, controlProblem, defaultConfig, isUuid, noteProblem, normalizeRoom, normalizeRooms, sendProblem, stripPrivate, teamErrorMessage,
 } from "../src/app/teams/team-wire.mjs";
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -191,4 +191,28 @@ test("failures become Chinese sentences that never echo the server", () => {
   assert.match(teamErrorMessage(503, "list"), /暂时不可用/);
   assert.equal(teamErrorMessage(418, "note"), "笔记操作失败，请重试。");
   for (const status of [undefined, 401, 404, 409, 422, 500, 418]) assert.doesNotMatch(teamErrorMessage(status, "send"), /Traceback|detail|SQL|undefined/);
+});
+
+test("a member's 专业备忘 is read only when the server sends text; the old shape stays without the key", () => {
+  assert.equal(MEMO_MAX, 1200);
+  const cleaned = normalizeRoom(room({ members: [{ bot_id: id(1), role: "a", memo: "备忘" }, { bot_id: id(2), role: "b" }, { bot_id: id(3), role: "c", memo: "" }, { bot_id: id(4), role: "d", memo: 5 }] }));
+  assert.deepEqual(cleaned.members, [{ bot_id: id(1), role: "a", memo: "备忘" }, { bot_id: id(2), role: "b" }, { bot_id: id(3), role: "c", memo: "" }, { bot_id: id(4), role: "d" }]);
+  assert.equal("memo" in cleaned.members[1], false);
+});
+
+test("cleanConfig trims the memo, keeps an explicit empty one to clear it and leaves it out when the member has none", () => {
+  const sent = cleanConfig(config({ members: [{ bot_id: id(1), role: " a ", memo: "  先看现金流  " }, { bot_id: id(2), role: "b", memo: "   " }, { bot_id: id(3), role: "c" }] }));
+  assert.deepEqual(sent.members, [{ bot_id: id(1), role: "a", memo: "先看现金流" }, { bot_id: id(2), role: "b", memo: "" }, { bot_id: id(3), role: "c" }]);
+  assert.equal("memo" in sent.members[2], false);
+  assert.deepEqual(cleanConfig(config()).members, [{ bot_id: id(1), role: "主持" }, { bot_id: id(2), role: "基本面" }]);
+});
+
+test("configProblem checks the memo: text only, at most 1200 characters once trimmed", () => {
+  const withMemo = (memo) => config({ members: [{ bot_id: id(1), role: "a", memo }, { bot_id: id(2), role: "b" }] });
+  assert.equal(configProblem(withMemo("好".repeat(MEMO_MAX))), null);
+  assert.equal(configProblem(withMemo(`  ${"好".repeat(MEMO_MAX)}  `)), null);
+  assert.equal(configProblem(withMemo("")), null);
+  assert.match(configProblem(withMemo("😀".repeat(MEMO_MAX + 1))), /1200/);
+  assert.match(configProblem(withMemo(7)), /成员信息无效/);
+  assert.equal(configProblem(config()), null);
 });

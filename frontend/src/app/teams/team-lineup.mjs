@@ -71,9 +71,9 @@ export function suggestHint(missing) {
 
 /** The note under the model Select, per `modelNote`. */
 export const MODEL_NOTES = Object.freeze({
-  override: "本群组的每位成员都会用这个模型，按它的价格计费；只对本群组生效，不会改动助手自己的模型设置。",
-  many: "这些助手各自用了多种不同的模型。每次讨论可能包含多次模型调用，例如决定谁发言、成员回答和调研，可能分别计费。需要时可在此统一选一个，只对本群组生效。",
-  none: "不选时，每位成员沿用自己的模型；选了只对本群组生效。",
+  override: "本群组的每位成员都会用这个模型，按它的价格计费，包括判断要不要发言、发言和调研；只对本群组生效，不会改动助手自己的模型设置。",
+  many: "这些助手各自用了多种不同的模型。每位符合条件的成员都会用自己的模型判断要不要发言，发言、调研和重新判断还会产生额外调用，可能分别按不同价格计费。需要时可在此统一选一个，只对本群组生效。",
+  none: "不选时，每位成员沿用自己的模型来判断和发言；选了只对本群组生效。",
 });
 
 /** The exact request body of POST /agent-chat/team-suggestion: the host, the topic and the group model, nothing else. */

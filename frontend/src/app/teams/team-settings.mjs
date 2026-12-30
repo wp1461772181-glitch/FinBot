@@ -3,7 +3,20 @@
 // A group chats by default (mode "chat"); the other modes, rounds and the primary member (host_id, which the API still needs) are advanced settings
 // for automation and explicit tasks.  Nothing here reads the DOM, the network or the clock.
 
-export const LIMITS = Object.freeze({ name: 60, topic: 1000, role: 240, instruction: 500, membersMin: 2, membersMax: 6, roundsMin: 1, roundsMax: 3, symbol: 16 });
+export const LIMITS = Object.freeze({ name: 60, topic: 1000, role: 240, memo: 1200, instruction: 500, membersMin: 2, membersMax: 6, roundsMin: 1, roundsMax: 3, symbol: 16 });
+
+/** The 专业备忘 of a member (owner-written, different from the role) and how a group talks: Chinese keys, wrapped with t() by the component. */
+export const MEMO_TEXT = Object.freeze({
+  label: "专业备忘",
+  hint: "角色和共享笔记全群可见。备忘只给这位成员参考。",
+  warning: "成员可能在群里公开提及备忘内容，请只写可以分享的信息。",
+  placeholder: "例如，重点核对回款周期和实际账期的差异。",
+});
+export const PEER_NOTE = Object.freeze({
+  chat: "群聊没有常驻的领队。成员各自决定要不要接话，默认用自己的模型，也可指定群组模型。",
+  cost: "判断、发言、查资料和重新判断都会消耗额度。每轮有调用上限。",
+  chair: "明确委托某位成员后，他可以临时主持这次任务。",
+});
 /** "chat" is the group's ordinary conversation and the default; the other five are the explicit task modes (automation, or a one-off pick in the composer). */
 export const MODE_KEYS = Object.freeze(["chat", "host", "parallel", "debate", "review", "free"]);
 export const TASK_MODE_KEYS = Object.freeze(["host", "parallel", "debate", "review", "free"]);
@@ -44,10 +57,16 @@ export function advancedUsed(draft) {
   return draft.mode !== DEFAULT_MODE || (draft.members.length > 0 && resolveHost(draft) !== draft.members[0].bot_id);
 }
 
-/** A suggested lineup onto the draft: the typed name stays, the members are replaced, and the primary member is kept while it is still in. */
+/** A suggested lineup onto the draft: the typed name stays, the members are replaced, and the primary member is kept while it is still in.  A member already in the draft keeps its 专业备忘 (matched by id). */
 export function applyLineup(draft, name, members) {
-  const next = { ...draft, name: draft.name.trim() ? draft.name : name, members };
+  const next = { ...draft, name: draft.name.trim() ? draft.name : name, members: carryMemos(members, draft.members) };
   return { ...next, host_id: resolveHost(next) };
+}
+
+/** The members with the 专业备忘 of the same bot in `previous` (a memo a member already has is not overwritten; a suggested one is dropped, only the owner writes it). */
+function carryMemos(members, previous) {
+  const memos = new Map(previous.filter(member => typeof member.memo === "string").map(member => [member.bot_id, member.memo]));
+  return members.map(member => memos.has(member.bot_id) ? { bot_id: member.bot_id, role: member.role, memo: memos.get(member.bot_id) } : { bot_id: member.bot_id, role: member.role });
 }
 
 function clampInt(value, low, high, fallback) {
@@ -59,7 +78,8 @@ function clampInt(value, low, high, fallback) {
 export function draftFromConfig(config) {
   const source = config ?? {};
   const members = Array.isArray(source.members) ? source.members.filter(member => member && typeof member.bot_id === "string")
-    .map(member => ({ bot_id: member.bot_id, role: typeof member.role === "string" ? member.role : "" })) : [];
+    .map(member => typeof member.memo === "string" ? { bot_id: member.bot_id, role: typeof member.role === "string" ? member.role : "", memo: member.memo }
+      : { bot_id: member.bot_id, role: typeof member.role === "string" ? member.role : "" }) : [];
   const temporary = source.temporary === true;
   const schedule = source.schedule ?? {};
   const kind = SCHEDULE_KINDS.includes(schedule.kind) && !temporary ? schedule.kind : "off";
@@ -102,7 +122,7 @@ export function configFromDraft(draft) {
     name: draft.name.trim(),
     topic: draft.topic.trim(),
     host_id: resolveHost(draft),
-    members: draft.members.map(member => ({ bot_id: member.bot_id, role: member.role.trim() })),
+    members: draft.members.map(member => typeof member.memo === "string" ? { bot_id: member.bot_id, role: member.role.trim(), memo: member.memo.trim() } : { bot_id: member.bot_id, role: member.role.trim() }),
     mode: draft.mode,
     rounds: clampInt(draft.rounds, LIMITS.roundsMin, LIMITS.roundsMax, 2),
     temporary: draft.temporary,
@@ -117,7 +137,11 @@ export function configFromDraft(draft) {
   };
 }
 
-export function draftChanged(a, b) { return JSON.stringify(configFromDraft(a)) !== JSON.stringify(configFromDraft(b)); }
+/** Whether the draft differs from the base as the server would see it; an empty memo and no memo are the same (nothing was saved), but clearing a saved one is a change. */
+export function draftChanged(a, b) {
+  const plain = draft => JSON.stringify({ ...configFromDraft(draft), members: configFromDraft(draft).members.map(({ memo, ...member }) => memo ? { ...member, memo } : member) });
+  return plain(a) !== plain(b);
+}
 
 /** How a member's bot stands in the owner's list: usable, hidden (still usable) or removed (gone: it cannot stay in the group). */
 export function memberState(botId, bots) {
@@ -155,6 +179,11 @@ export function setHost(draft, botId) {
 
 export function setRole(draft, botId, role) {
   return { ...draft, members: draft.members.map(member => member.bot_id === botId ? { ...member, role } : member) };
+}
+
+/** Writes a member's 专业备忘 (an empty text stays "" so that a saved one is cleared on save). */
+export function setMemo(draft, botId, memo) {
+  return { ...draft, members: draft.members.map(member => member.bot_id === botId ? { ...member, memo } : member) };
 }
 
 /** A scratch room has no triggers: turning it on clears the schedule. */
@@ -202,7 +231,11 @@ export function applyTemplate(template, draft, bots, translate = text => text) {
     ...draft,
     name: draft.name.trim() ? draft.name : translate(template.name),
     topic: draft.topic.trim() ? draft.topic : translate(template.topic),
-    members: ids.map((id, at) => ({ bot_id: id, role: translate(template.roles[at]) })),
+    members: ids.map((id, at) => {
+      const memo = draft.members.find(member => member.bot_id === id)?.memo;
+      const role = translate(template.roles[at]);
+      return typeof memo === "string" ? { bot_id: id, role, memo } : { bot_id: id, role };
+    }),
     host_id: ids.includes(draft.host_id) ? draft.host_id : (ids[0] ?? ""),
     schedule: blankSchedule(),
   };
@@ -224,6 +257,7 @@ export function validateDraft(draft, bots) {
   draft.members.forEach((member, index) => {
     if (memberState(member.bot_id, bots) === "removed") add("member", "这位成员的 bot 已被移除，请先把它从小组中去掉。", { index, bot_id: member.bot_id });
     if (size(member.role.trim()) > LIMITS.role) add("role", "角色说明最多 240 个字。", { index, bot_id: member.bot_id });
+    if (typeof member.memo === "string" && size(member.memo.trim()) > LIMITS.memo) add("memo", "专业备忘最多 1200 个字。", { index, bot_id: member.bot_id });
   });
 
   if (!MODE_KEYS.includes(draft.mode)) add("mode", "讨论方式无效。");
