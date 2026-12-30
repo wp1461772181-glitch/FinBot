@@ -12,10 +12,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { StatefulButton } from "@/components/state/StatefulButton";
 import type { Bot } from "../../api/bots";
 import { useLocale } from "../../i18n";
-import { modeLabel, type Config, type Mode, type Room } from "./client";
+import { type Config, type Room } from "./client";
 import {
-  LIMITS, MEMO_TEXT, MODE_KEYS, PEER_NOTE, SCHEDULE_KINDS, SCHEDULE_LABELS, TEMPLATES, WEEKDAY_LABELS, advancedUsed, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig,
-  memberState, modeHint, needsAck, removeMember, resolveHost, setHost, setMemo, setMode, setRole, setSchedule, setTemporary, size, toggleMember, usesRounds, validateDraft,
+  LIMITS, MEMO_TEXT, PEER_NOTE, SCHEDULE_KINDS, SCHEDULE_LABELS, TEMPLATES, WEEKDAY_LABELS, applyLineup, applyTemplate, blankDraft, botLabels, configFromDraft, draftChanged, draftFromConfig,
+  memberState, needsAck, removeMember, resolveHost, setMemo, setRole, setSchedule, setTemporary, size, toggleMember, validateDraft,
   type Draft, type Problem, type ScheduleKind,
 } from "./team-settings.mjs";
 
@@ -39,7 +39,7 @@ function Field({ id, label, hint, problems, count, children, className = "" }: {
 
 /**
  * 小组设置: create a group (a name, 2 to 6 of the owner's bots with an optional role each, and the group's model) or edit one.  A group chats by default and has
- * no leader; the discussion mode, rounds and the primary member (the API's host_id, filled in automatically) sit under 高级设置 and only apply to automation and
+ * members respond to the conversation. The legacy host_id only helps suggest a lineup and
  * explicit tasks.  A schedule is closed and off by default, only for a permanent room, and says what it costs before it is turned on.  It owns its dialog; version
  * conflicts and failures are the parent's: onSave answers false and the dialog stays open.
  */
@@ -59,10 +59,9 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
   const [ack, setAck] = useState(false);
   const [saving, setSaving] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(initial.schedule.kind !== "off");
-  const [advancedOpen, setAdvancedOpen] = useState(advancedUsed(initial));
   const [memoOpen, setMemoOpen] = useState<ReadonlySet<string>>(() => new Set());
   const problemsBox = useRef<HTMLDivElement | null>(null);
-  if (shown !== identity) { setShown(identity); setDraft(initial); setModel(room?.model ?? seed?.model ?? null); setAttempted(false); setAck(false); setScheduleOpen(initial.schedule.kind !== "off"); setAdvancedOpen(advancedUsed(initial)); setMemoOpen(new Set()); }
+  if (shown !== identity) { setShown(identity); setDraft(initial); setModel(room?.model ?? seed?.model ?? null); setAttempted(false); setAck(false); setScheduleOpen(initial.schedule.kind !== "off"); setMemoOpen(new Set()); }
 
   const labels = useMemo(() => botLabels(bots), [bots]);
   const known = useMemo(() => new Set(bots.map(bot => bot.id)), [bots]);
@@ -135,7 +134,7 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
             <h3 className="m-0 text-small font-medium text-ink">{t("成员")}</h3>
             <span data-testid="team-member-count" className="font-mono text-caption text-muted-foreground">{draft.members.length}/{LIMITS.membersMax}</span>
           </div>
-          <p className="m-0 text-caption text-muted-foreground">{t("选择 2 到 6 位成员。@ 或回复某位成员时，由他先答。@所有人会让大家依次回答。")}</p>
+          <p className="m-0 text-caption text-muted-foreground">{t("选择 2 到 6 位成员。用 @ 或回复指定成员，也可以直接告诉大家想听哪些意见。")}</p>
           <p data-testid="team-peer-note" className="m-0 text-caption text-muted-foreground">
             {t(PEER_NOTE.chat)} {t(PEER_NOTE.cost)} {t(PEER_NOTE.chair)}
           </p>
@@ -202,49 +201,6 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
           />
         </fieldset>
 
-        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} data-testid="team-advanced" className="flex min-w-0 flex-col gap-2 rounded-md border border-line bg-surface p-3">
-          <CollapsibleTrigger data-testid="team-advanced-toggle" className="group/fold flex min-h-11 w-full items-center gap-1.5 rounded-sm text-left text-small font-medium text-ink outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
-            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/fold:rotate-90 motion-reduce:transition-none" />
-            {t("高级设置")}
-            <span data-testid="team-advanced-state" className="ml-auto text-caption font-normal text-muted-foreground">{t(modeLabel(draft.mode))}</span>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <div className="flex min-w-0 flex-col gap-4 pt-2">
-              <p data-testid="team-mode-scope" className="m-0 text-caption text-muted-foreground">{t("这里的设置只用于定时、触发和你在输入框里明确选的一次性任务。平时在群里发消息，一律按群聊进行。")}</p>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field id={`${ids}-mode`} label={t("自动任务的讨论方式")} problems={on("mode")}>
-                  <Select value={draft.mode} disabled={locked} onValueChange={value => { const mode = MODE_KEYS.find((item: Mode) => item === value); if (mode) update(setMode(draft, mode)); }}>
-                    <SelectTrigger id={`${ids}-mode`} aria-labelledby={`${ids}-mode-label`} data-testid="team-mode" className={triggerClass}><SelectValue /></SelectTrigger>
-                    <SelectContent>{MODE_KEYS.map((mode: Mode) => <SelectItem key={mode} value={mode}>{t(modeLabel(mode))}</SelectItem>)}</SelectContent>
-                  </Select>
-                </Field>
-                {usesRounds(draft.mode)
-                  ? <Field id={`${ids}-rounds`} label={t("最多几轮")} hint={t("轮数越多，模型调用和费用越高。")} problems={on("rounds")}>
-                    <Select value={String(draft.rounds)} disabled={locked} onValueChange={value => update({ ...draft, rounds: Number(value) })}>
-                      <SelectTrigger id={`${ids}-rounds`} aria-labelledby={`${ids}-rounds-label`} data-testid="team-rounds" className={triggerClass}><SelectValue /></SelectTrigger>
-                      <SelectContent>{ROUND_LABELS.map((text, at) => <SelectItem key={text} value={String(at + 1)}>{t(text)}</SelectItem>)}</SelectContent>
-                    </Select>
-                  </Field>
-                  : <div data-testid="team-rounds-note" data-hint={modeHint(draft.mode)} className="flex min-w-0 flex-col gap-1.5">
-                    <span className="text-small font-medium text-ink">{modeHint(draft.mode) === "chat" ? t("群聊") : t("运行阶段")}</span>
-                    <p className="m-0 text-caption text-muted-foreground">{modeHint(draft.mode) === "chat" ? t("群聊没有轮数，也没有领队：每位成员用自己的模型、角色和群里的记忆自行判断要不要接话，没有话说就不发言；大家都沉默或没有待处理的事时就停下。")
-                      : draft.mode === "host" ? t("主持人先分工，成员各自完成一个工作阶段后，由主持人总结。不需要设置轮数。") : t("成员并行完成一个工作阶段后，由主持人总结。不需要设置轮数。")}</p>
-                  </div>}
-              </div>
-              <div data-testid="team-primary" className="flex min-w-0 flex-col gap-1.5">
-                <span className="text-small font-medium text-ink">{t("首选成员")}</span>
-                <p className="m-0 text-caption text-muted-foreground">{t("接口需要一位默认成员，已自动选第一位，群聊用不到。只有主持、辩论等明确任务和“让 AI 推荐阵容”会用到他。")}</p>
-                {draft.members.length === 0 ? <p className="m-0 text-caption text-muted-foreground">{t("先选择成员。")}</p> : <div className="flex flex-wrap gap-1.5">
-                  {draft.members.filter(member => known.has(member.bot_id)).map(member => {
-                    const isPrimary = primary === member.bot_id;
-                    return <Button key={member.bot_id} type="button" variant={isPrimary ? "default" : "outline"} size="sm" aria-pressed={isPrimary} data-testid={`team-host-${member.bot_id}`} disabled={locked} className="max-md:h-11"
-                      onClick={() => update(setHost(draft, member.bot_id))}>{label(member.bot_id)}</Button>;
-                  })}
-                </div>}
-              </div>
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
 
         <section aria-label={t("临时小组")} className="flex min-w-0 items-start justify-between gap-3 rounded-md border border-line bg-surface p-3">
           <div className="flex min-w-0 flex-col gap-0.5">
@@ -270,7 +226,6 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
                 </Select>
               </Field>
               {schedule.kind !== "off" && <>
-                <p data-testid="team-schedule-mode" className="m-0 text-caption text-muted-foreground">{t("定时和触发的运行使用“高级设置”里的讨论方式：")}{t(modeLabel(draft.mode))}</p>
                 {timed && <div className="grid gap-4 sm:grid-cols-2">
                   {schedule.kind === "weekly" && <Field id={`${ids}-weekday`} label={t("星期")} problems={on("weekday")}>
                     <Select value={String(schedule.weekday)} disabled={locked} onValueChange={value => patchSchedule({ weekday: Number(value) })}>
@@ -305,7 +260,7 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
                   <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
                   <div className="flex min-w-0 flex-col gap-1.5 text-small text-ink-2">
                     <p className="m-0 font-medium text-ink">{t("定时和触发会重复调用模型，每次运行都会产生费用，直到你把它关闭。")}</p>
-                    <p data-testid="team-schedule-cost" className="m-0">{t("实际请求次数取决于任务分配、工具调用、轮数和重试，无法提前精确估算，费用可能高于预期。")}</p>
+                    <p data-testid="team-schedule-cost" className="m-0">{t("每次触发后，成员会各自判断是否接话或认领研究。模型和工具调用会产生费用。")}</p>
                     <p className="m-0">{t("运行只使用本小组的消息、共享资料和来源，不会读取成员 bot 的私聊、档案、持仓、交易或凭据，也不会向小组之外发送通知。")}</p>
                     {askAck && <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-ink md:min-h-0">
                       <Checkbox data-testid="team-schedule-ack" checked={ack} disabled={locked} className="mt-0.5" onCheckedChange={checked => setAck(checked === true)} />

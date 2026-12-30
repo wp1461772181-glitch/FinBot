@@ -262,7 +262,7 @@ def _one(owner: str, team_id: str, now: datetime, done: dict) -> None:
         if new_event is None and new_state == (locked.get("_trigger") or {}):
             return
         if new_event is not None:
-            engine.enqueue(locked, instruction_text(locked, new_event), [], [], locked["mode"], locked["rounds"], store.uid())
+            engine.enqueue(locked, instruction_text(locked, new_event), [], [], "chat", 1, store.uid())
             locked["last_trigger_at"] = _iso(now)
             fired.append(new_event)
         locked["_trigger"] = new_state

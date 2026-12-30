@@ -291,7 +291,7 @@ def test_message_enqueues_commits_then_kicks_and_hides_private_state(api, owner,
     got = _ask(api, owner, room, "  NVDA 怎么看？  ", mentions=[owner["bots"][1].upper()], mode="parallel", rounds=3, request_id=request_id)
     assert got.status_code == 200
     body = got.json()
-    assert spy.enqueued == [("NVDA 怎么看？", [owner["bots"][1]], [], "parallel", 3, request_id)]
+    assert spy.enqueued == [("NVDA 怎么看？", [owner["bots"][1]], [], "chat", 1, request_id)]
     assert spy.kicks == [(owner["hash"], room["id"])]
     assert body["run"]["status"] == "queued" and body["messages"][0]["text"] == "NVDA 怎么看？" and _private_keys(body) == []
     assert store.get(owner["hash"], room["id"])["run"]["_secret"] == "engine-only"       # kept on the server, never sent
@@ -540,15 +540,15 @@ def test_message_without_mode_or_rounds_is_a_chat_with_default_rounds(api, owner
     request_id = str(uuid.uuid4())
     got = api.post(f"{BASE}/{room['id']}/messages", json={"text": "早上好", "request_id": request_id}, headers=owner["headers"])
     assert got.status_code == 200, got.text
-    assert spy.enqueued == [("早上好", [], [], "chat", 2, request_id)]
+    assert spy.enqueued == [("早上好", [], [], "chat", 1, request_id)]
     assert got.json()["run"]["mode"] == "chat"
 
 
 @pytest.mark.parametrize("mode", ["chat", "host", "parallel", "debate", "review", "free"])
-def test_message_passes_every_mode_through_to_the_engine(api, owner, spy, mode):
+def test_message_accepts_legacy_modes_but_always_chats(api, owner, spy, mode):
     room = _make(api, owner)
     assert _ask(api, owner, room, mode=mode, rounds=1).status_code == 200
-    assert spy.enqueued[0][3:5] == (mode, 1)
+    assert spy.enqueued[0][3:5] == ("chat", 1)
     assert _ask(api, owner, room, mode="chaos").status_code == 422
 
 

@@ -8,10 +8,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { StatusBadge } from "@/components/StatusBadge";
 import type { Bot } from "../../api/bots";
 import { formatDateTime, useLocale } from "../../i18n";
-import { modeLabel, type Control, type NoteInput, type Room } from "./client";
+import { type Control, type NoteInput, type Room } from "./client";
 import {
-  NOTE_KINDS, NOTE_MAX, SYMBOL_MAX, SYMBOL_PATTERN, alternates, chatView, controlBody, filterNotes, highlightParts, historyAuthors, liveNames, memberRows, noteDraft, noteOrigin,
-  progressCounts, runActions, runState, scheduleView, searchHistory, settleJump, splitLinks, stageRows, type StageJob,
+  NOTE_KINDS, NOTE_MAX, SYMBOL_MAX, SYMBOL_PATTERN, alternates, chatView, controlBody, filterNotes, highlightParts, historyAuthors, memberRows, noteDraft, noteOrigin,
+  runActions, runState, scheduleView, searchHistory, settleJump, splitLinks, stageRows, type StageJob,
 } from "./team-progress.mjs";
 
 const SECTION = "flex min-w-0 flex-col gap-3 rounded-md border border-line bg-surface p-3";
@@ -65,11 +65,17 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
   const [missing, setMissing] = useState<string | null>(null);
 
   const run = room.run;
+  const research = run?.tasks.filter(job => job.background) ?? [];
+  // Keep recent findings navigable after a new conversation starts.
+  const known = new Set(research.map(job => job.id));
+  const previous = room.messages.filter(m => m.task_id && m.task_title && !known.has(m.task_id)).slice(-8);
+  const origins = new Map(room.messages.map((m, i) => [m.id, i]));
+  research.sort((a, b) => (origins.get(b.origin_id ?? "") ?? 0) - (origins.get(a.origin_id ?? "") ?? 0)
+    || (a.slot ?? 0) - (b.slot ?? 0));
+  const hasWork = research.some(j => j.status === "running" || j.status === "queued");
   const locked = busy || pending !== null;
-  const counts = progressCounts(run);
   const actions = runActions(run);
   const state = run ? runState(run.status) : null;
-  const live = liveNames(room, bots);
   const members = memberRows(room, bots);
   const stages = stageRows(room, bots);
   const chat = chatView(room, bots);
@@ -128,8 +134,8 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
   const controls = run && <div className="flex flex-wrap gap-2">
     {actions.pause && ctl("team-run-pause", "暂停", <Pause aria-hidden="true" />, "pause")}
     {actions.resume && ctl("team-run-resume", "继续", <Play aria-hidden="true" />, "resume")}
-    {actions.summarize && ctl("team-run-summarize", "提前总结", <FileText aria-hidden="true" />, "summarize")}
-    {actions.stop && ctl("team-run-stop", "停止", <Square aria-hidden="true" />, "stop", "destructive")}
+    {!chat.chat && actions.summarize && ctl("team-run-summarize", "提前总结", <FileText aria-hidden="true" />, "summarize")}
+    {actions.stop && ctl("team-run-stop", hasWork ? "停止全部" : "停止", <Square aria-hidden="true" />, "stop", "destructive")}
   </div>;
 
   const runError = run?.error ? <p role="alert" data-testid="team-run-error" className="m-0 rounded-sm border border-line border-l-4 border-l-danger bg-surface px-2 py-1.5 text-small text-ink-2 [overflow-wrap:anywhere]">{t("研讨未能完成")}：{run.error}</p> : null;
@@ -156,12 +162,42 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
     <header data-testid="team-detail-head" className="flex min-w-0 items-start justify-between gap-2">
       <div className="flex min-w-0 flex-col gap-0.5">
         <h2 className="m-0 text-title-s text-ink">{t("群详情")}</h2>
-        <p data-testid="team-detail-name" className="m-0 truncate text-small text-ink-2">{room.name}</p>
+        <p data-testid="team-detail-name" className="m-0 truncate text-title-s text-ink">{room.name}</p>
         {room.topic && <p data-testid="team-detail-topic" className="m-0 line-clamp-2 text-caption text-muted-foreground [overflow-wrap:anywhere]">{room.topic}</p>}
-        <p className="m-0 text-caption text-muted-foreground"><span data-testid="team-detail-members">{members.length} {t("位成员")}</span> · <span data-testid="team-detail-mode">{t("默认模式")}：{t(modeLabel(room.mode))}</span></p>
+        <p className="m-0 text-caption text-muted-foreground"><span data-testid="team-detail-members">{members.length} {t("位成员")}</span></p>
       </div>
       <Button type="button" size="sm" variant="outline" data-testid="team-settings-open" onClick={onSettings}><Settings aria-hidden="true" />{t("群设置")}</Button>
     </header>
+
+    {run && (research.length > 0 || previous.length > 0) && <section className={SECTION} data-testid="team-research">
+      <h3 className={HEADING}>{t("后台研究")}</h3>
+      <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
+        {research.map(job => {
+          const name = members.find(m => m.bot_id === job.bot_id)?.name ?? t("已移除的成员");
+          const active = job.status === "running" || job.status === "queued";
+          const label = job.status === "complete" ? "已回群" : job.status === "stopped" ? "已停止"
+            : job.status === "failed" ? "失败" : job.status === "running" ? "正在研究" : "排队中";
+          return <li key={job.id} className="flex min-w-0 flex-col gap-1 py-2" data-testid="team-work-item" data-status={job.status}>
+            <div className="flex items-center justify-between gap-2 text-caption">
+              <strong className="truncate text-ink">{name}</strong>
+              <span className={cn("shrink-0", active ? "text-brand" : "text-muted-foreground")}>{t(label)}</span>
+            </div>
+            <p className="m-0 text-small text-ink-2 [overflow-wrap:anywhere]">{job.slot ? job.slot + ". " : ""}{job.assignment}</p>
+            <div className="flex flex-wrap gap-x-3">
+              {job.origin_id && <Button size="xs" variant="link" type="button" className="px-0" onClick={() => goTo(job.origin_id!)}>{t("查看原问题")}</Button>}
+              {job.result_id && <Button size="xs" variant="link" type="button" className="px-0" data-testid="team-work-result" onClick={() => goTo(job.result_id!)}>{t("查看结果")}</Button>}
+              {active && <Button size="xs" type="button" variant="link" className="px-0 text-danger" data-testid="team-work-cancel" disabled={locked}
+                onClick={() => control(job.id, "cancel_task", {task_id:job.id})}>{t("停止此项")}</Button>}
+            </div>
+          </li>;
+        })}
+      </ul>
+      {previous.length > 0 && <details>
+        <summary className="cursor-pointer text-caption text-muted-foreground">{t("近期研究结果")} · {previous.length}</summary>
+        {previous.reverse().map(m => <button key={m.id} type="button" data-testid="team-previous-result" onClick={() => goTo(m.id)}
+          className="block w-full truncate py-2 text-left text-small text-ink-2 hover:text-brand">{m.author} · {m.task_title}</button>)}
+      </details>}
+    </section>}
 
     <section aria-labelledby="team-run-title" data-testid="team-run" data-status={run?.status ?? "none"} data-chat={chat.chat ? "true" : undefined} className={SECTION}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -172,7 +208,6 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
         ? <p data-testid="team-run-empty" className="m-0 text-small text-ink-2">{chat.chat ? t("还没有人发言。在群里发消息，或 @ 某位成员，开始聊天。") : t("还没有研讨。在聊天里提出问题后，每位成员的进展会显示在这里。")}</p>
         : chat.chat
           ? <>
-            <span data-testid="team-run-mode" className="sr-only">{t(modeLabel(run.mode))}</span>
             {chat.activity.length > 0
               ? <ul data-testid="team-chat-activity" aria-live="polite" className="m-0 flex list-none flex-col gap-1 p-0">
                 {chat.activity.map((row) => <li key={row.bot_id} data-testid={`team-chat-activity-${row.bot_id}`} data-activity={row.activity} className="flex min-w-0 items-center gap-1.5 text-small text-ink-2 [overflow-wrap:anywhere]">
@@ -182,6 +217,10 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
               : chat.listening > 0
                 ? <p data-testid="team-chat-listening" aria-live="polite" className="m-0 text-small text-ink-2">{chat.listening} {t("位成员在听，各自决定是否发言。")}</p>
                 : <p data-testid="team-chat-idle" aria-live="polite" className="m-0 text-small text-ink-2">{run.status === "paused" ? t("已暂停，继续后成员会接着聊。") : t("现在没有人在发言。")}</p>}
+            {run.window_calls !== undefined && <p data-testid="team-usage" className="m-0 text-caption text-muted-foreground">
+              {t("本次判断、发言及研究次数")} · {run.window_calls}
+            </p>}
+            {run.pause_reason && <p className="m-0 text-small text-ink-2">{run.pause_reason === "repetition" ? t("讨论出现重复，已暂停。可在详情里继续。") : t("连续调用较多，已暂停。可在详情里继续。")}</p>}
             {runError}
             {controls}
             {chat.failures.length > 0 && <ul data-testid="team-chat-failures" className="m-0 flex list-none flex-col gap-2 p-0">
@@ -195,21 +234,10 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
             </ul>}
           </>
           : <>
-            <p data-testid="team-run-question" className="m-0 line-clamp-3 text-small text-ink [overflow-wrap:anywhere]">{run.question}</p>
-            <dl className="m-0 grid grid-cols-3 gap-2 text-center">
-              {([[t("模式"), t(modeLabel(run.mode)), "team-run-mode"], [t("轮次"), `${Math.min(Math.max(run.round, 1), run.rounds)}/${run.rounds}`, "team-run-round"], [t("派发次数"), String(run.calls), "team-run-calls"]] as const).map(([label, value, id]) =>
-                <div key={id} title={id === "team-run-calls" ? t("按任务派发统计（计划、发言、总结），不是模型请求的精确次数；读取资料和重试可能产生更多请求，不代表费用。") : undefined} className="min-w-0 rounded-sm bg-sunken px-1 py-1.5"><dt className="text-caption text-muted-foreground">{label}</dt><dd data-testid={id} className="m-0 truncate text-small tabular-nums text-ink">{value}</dd></div>)}
-            </dl>
-            <p data-testid="team-run-calls-hint" className="m-0 text-caption text-muted-foreground">{t("派发次数按任务统计（计划、发言、总结）。读取资料和重试可能产生更多模型请求，不代表费用。")}</p>
-            <div className="flex flex-col gap-1">
-              <div role="progressbar" aria-label={t("任务进度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={counts.percent} data-testid="team-run-bar" className="h-1.5 overflow-hidden rounded-full bg-sunken">
-                <div className="h-full bg-brand transition-[width] motion-reduce:transition-none" style={{ width: `${counts.percent}%` }} />
-              </div>
-              <p data-testid="team-run-live" className="m-0 text-caption text-muted-foreground [overflow-wrap:anywhere]">
-                {t("已完成")} {counts.complete}/{counts.total}{counts.failed > 0 && <> · {t("失败")} {counts.failed}</>}
-                {live.names.length > 0 && <> · {live.running ? t("正在发言：") : t("下一位：")}{live.names.join("、")}</>}
-              </p>
-            </div>
+            {run.window_calls !== undefined && <p data-testid="team-usage" className="m-0 text-caption text-muted-foreground">
+              {t("本次判断、发言及研究次数")} · {run.window_calls}
+            </p>}
+            {run.pause_reason && <p className="m-0 text-small text-ink-2">{run.pause_reason === "repetition" ? t("讨论出现重复，已暂停。可在详情里继续。") : t("连续调用较多，已暂停。可在详情里继续。")}</p>}
             {runError}
             {controls}
           </>}

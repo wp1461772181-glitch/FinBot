@@ -133,7 +133,7 @@ def test_consider_runs_on_the_deciding_members_own_model_and_sees_the_real_timel
     script = wired(verdict("speak", "m1"))
     room = make_room(recall="上周讨论过 iPhone 需求偏弱")
     result = dialogue.consider("owner", room, make_run(), cjob(), make_bots())
-    assert result == {"action": "speak", "reply_to": "m1", "intent": "chat", "coordinator_id": ""}
+    assert result == {"action": "speak", "reply_to": "m1"}
     assert wired.resolved == ["model-b"]                        # the member's own model, not the host's
     call = script.calls[0]
     assert call["tags"]["job"] == "team_consider" and call["schemas"] == []
@@ -211,7 +211,7 @@ def test_consider_prompt_asks_for_a_stop_and_for_a_single_addressee_to_mean_sile
 def test_consider_returns_pass_and_wait_with_an_empty_reply_target(wired):
     wired(verdict("pass", "m1"), verdict("wait", "m1"))
     assert dialogue.consider("o", make_room(), make_run(), cjob(), make_bots()) == \
-        {"action": "pass", "reply_to": "", "intent": "chat", "coordinator_id": ""}
+        {"action": "pass", "reply_to": ""}
     assert dialogue.consider("o", make_room(), make_run(), cjob(), make_bots())["action"] == "wait"
 
 
@@ -239,50 +239,22 @@ def test_consider_prompt_offers_research_only_when_it_is_possible(wired):
     dialogue.consider("o", make_room(), make_run(), cjob(can_research=False), make_bots())
     with_tools, without = (c["messages"][0]["content"] for c in script.calls)
     assert "- research：" in with_tools and "- research：" not in without
-    assert "你可以先查资料" in script.calls[0]["messages"][1]["content"] and "你不能先查资料" in script.calls[1]["messages"][1]["content"]
+    assert "可查本地资料" in script.calls[0]["messages"][1]["content"] and "不能调用外部工具" in script.calls[1]["messages"][1]["content"]
 
 
-def test_consider_initial_job_reports_the_users_explicit_workflow(wired):
-    script = wired(verdict("speak", "m1", "debate"))
-    room = make_room([user("m1", "请大家正式辩论一下")])
+def test_members_can_claim_work_but_not_force_a_mode(wired):
+    script = wired(json.dumps({"action": "research", "slot": 2, "task": "回款", "intent": "host", "bot_id": C}))
+    room = make_room()
+    room["work"] = [{"id": "one", "slot": 1, "assignment": "毛利率"}]
     result = dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())
-    assert result == {"action": "speak", "reply_to": "m1", "intent": "debate", "coordinator_id": ""}
-    system = script.calls[0]["messages"][0]["content"]
-    assert "不是你自己想怎么聊" in system and "拿不准就填 chat" in system
-    assert "第一次判断：是" in script.calls[0]["messages"][1]["content"]
+    assert result == {"action": "research", "reply_to": "m1", "slot": 2, "task": "回款"}
+    assert "毛利率" in prompt(script.calls[0])
+    assert "coordinator_id" not in prompt(script.calls[0])
 
 
-def test_consider_non_initial_job_can_only_be_chat(wired):
-    script = wired(verdict("speak", "m1", "debate", A))
-    result = dialogue.consider("o", make_room([user("m1", "请大家正式辩论一下")]), make_run(), cjob(initial=False), make_bots())
-    assert result["intent"] == "chat" and result["coordinator_id"] == ""
-    assert '一律填 "chat"' in script.calls[0]["messages"][0]["content"] and "- host=" not in script.calls[0]["messages"][0]["content"]
-
-
-def test_consider_unknown_intent_is_chat(wired):
-    wired(verdict("speak", "m1", "freestyle"))
-    assert dialogue.consider("o", make_room(), make_run(), cjob(initial=True), make_bots())["intent"] == "chat"
-
-
-def test_consider_coordinator_must_be_named_by_the_user(wired):
-    room = make_room([user("m1", "请风控丙来主持，大家分头研究")])
-    wired(verdict("speak", "m1", "host", C))
-    assert dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())["coordinator_id"] == C      # name in the text
-    wired(verdict("speak", "m1", "host", "@风控丙"))
-    assert dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())["coordinator_id"] == C      # a name is resolved
-    wired(verdict("speak", "m1", "host", A))
-    assert dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())["coordinator_id"] == ""     # nobody named A
-    wired(verdict("speak", "m1", "host", "ghost"))
-    assert dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())["coordinator_id"] == ""
-    wired(verdict("speak", "m1", "chat", C))
-    assert dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())["coordinator_id"] == ""     # no workflow, no chair
-
-
-def test_consider_coordinator_by_at_mention_is_kept(wired):
-    room = make_room([user("m1", "@分析师乙 你来统筹，其他人各自评审", mentions=[B])])
-    wired(verdict("speak", "m1", "review", B))
-    result = dialogue.consider("o", room, make_run(), cjob(C, initial=True), make_bots())
-    assert result["intent"] == "review" and result["coordinator_id"] == B
+def test_explicit_independent_opinion_is_only_for_this_speaker(wired):
+    wired(json.dumps({"action": "speak", "independent": True}))
+    assert dialogue.consider("o", make_room(), make_run(), cjob(), make_bots())["independent"]
 
 
 def test_consider_a_direct_job_never_passes(wired):
@@ -294,11 +266,11 @@ def test_consider_a_direct_job_never_passes(wired):
 def test_consider_retries_once_then_falls_back_on_this_members_own_terms(wired):
     script = wired("我觉得我该说", "还是不知道")
     result = dialogue.consider("o", make_room(), make_run(), cjob(initial=True), make_bots())
-    assert result == {"action": "speak", "reply_to": "m1", "intent": "chat", "coordinator_id": ""}
+    assert result == {"action": "speak", "reply_to": "m1"}
     assert len(script.calls) == 2 and "不可用" in script.calls[1]["messages"][-1]["content"]
     wired("乱七八糟", '{"action": "dance"}')
     assert dialogue.consider("o", make_room(), make_run(), cjob(initial=False), make_bots()) == \
-        {"action": "pass", "reply_to": "", "intent": "chat", "coordinator_id": ""}
+        {"action": "pass", "reply_to": ""}
 
 
 def test_consider_repairs_a_bad_first_answer(wired):

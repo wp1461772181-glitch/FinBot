@@ -9,15 +9,15 @@ export type Schedule = { kind: ScheduleKind; symbol: string; threshold: number |
 export type Config = { name: string; topic: string; host_id: string; members: Member[]; mode: Mode; rounds: number; temporary: boolean; schedule: Schedule; model?: string|null };
 export type Source = { title: string; url: string; excerpt: string };
 export type MsgKind = "user" | "plan" | "report" | "challenge" | "summary" | "system";
-export type Msg = {
+export type Msg = { task_id?: string; task_title?: string;
   id: string; run_id: string | null; kind: MsgKind; bot_id: string | null; author: string; text: string; created_at: string;
   mentions: string[]; quote_ids: string[]; sources: Source[];
 };
 export type Note = { id: string; text: string; symbol: string; message_id: string | null; created_at: string };
 export type JobStatus = "queued" | "running" | "complete" | "failed" | "stopped";
-export type Job = { id: string; bot_id: string; round: number; assignment: string; status: JobStatus; error: string; activity?: JobActivity };
+export type Job = { background?: boolean; slot?: number; origin_id?: string; result_id?: string; id: string; bot_id: string; round: number; assignment: string; status: JobStatus; error: string; activity?: JobActivity };
 export type RunStatus = "queued" | "running" | "paused" | "stopped" | "complete" | "partial" | "failed";
-export type Run = {
+export type Run = { pause_reason?: string; window_calls?: number;
   coordinator_id?: string;
   id: string; status: RunStatus; mode: Mode; rounds: number; round: number; question: string; targets: string[]; tasks: Job[];
   created_at: string; updated_at: string; error: string; calls: number;
@@ -26,7 +26,7 @@ export type Room = Config & {
   id: string; version: number; created_at: string; updated_at: string; messages: Msg[]; notes: Note[]; run: Run | null; last_trigger_at: string | null;
 };
 export type Send = { text: string; mentions: string[]; quote_ids: string[]; mode: Mode; rounds: number; request_id: string };
-export type Control = { action: "pause" | "resume" | "stop" | "retry" | "summarize"; run_id: string; task_id?: string; bot_id?: string };
+export type Control = { action: "pause" | "resume" | "stop" | "retry" | "summarize" | "cancel_task"; run_id: string; task_id?: string; bot_id?: string };
 export type NoteInput = { text: string; symbol: string; message_id: string | null };
 export type TeamScope = "list" | "get" | "create" | "save" | "send" | "control" | "note";
 

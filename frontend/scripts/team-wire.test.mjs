@@ -216,3 +216,20 @@ test("configProblem checks the memo: text only, at most 1200 characters once tri
   assert.match(configProblem(withMemo(7)), /成员信息无效/);
   assert.equal(configProblem(config()), null);
 });
+
+
+test("background work stays attached to its question and result across a room refresh", () => {
+  const task = { id:id(2), bot_id:id(1), background:true, slot:2, origin_id:id(3), result_id:id(4), _question:"private", status:"complete" };
+  const data = room({run:{id:id(7), mode:"chat", status:"paused", pause_reason:"usage", window_calls:192, tasks:[task]},
+    messages:[{ id:id(4), kind:"report", task_id:id(2), task_title:"核对", text:"完成" }]});
+  const r = normalizeRoom(data);
+  assert.equal(r.run.tasks[0].origin_id, id(3));
+  assert.equal(r.run.tasks[0].result_id, r.messages[0].id);
+  assert.equal(r.messages[0].task_title, "核对");
+  assert.equal(r.messages[0].task_id, r.run.tasks[0].id);
+  assert.equal(r.run.pause_reason, "usage");
+  assert.equal(r.run.window_calls, 192);
+  assert.ok(!("_question" in r.run.tasks[0]));
+  assert.equal(controlProblem({action:"cancel_task",run_id:id(7),task_id:id(2)}), null);
+  assert.ok(controlProblem({action:"cancel_task",run_id:id(7)}));
+});

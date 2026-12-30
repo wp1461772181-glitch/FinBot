@@ -349,8 +349,8 @@ test("the memo and peer-decision notes: warn about public mention, separate from
   assert.match(PEER_NOTE.chat, /群组模型/);
   assert.match(PEER_NOTE.cost, /发言/);
   assert.match(PEER_NOTE.cost, /查资料/);
-  assert.match(PEER_NOTE.cost, /重新判断/);
-  assert.match(PEER_NOTE.cost, /上限/);
+  assert.match(PEER_NOTE.cost, /可手动继续/);
+  assert.match(PEER_NOTE.cost, /暂停/);
   assert.match(PEER_NOTE.chair, /明确委托/);
   assert.match(PEER_NOTE.chair, /临时/);
   for (const text of [PEER_NOTE.chat, PEER_NOTE.cost, MEMO_TEXT.hint]) assert.doesNotMatch(text, /隐藏|决定谁发言|主席/);

@@ -14,7 +14,7 @@ export const MEMO_TEXT = Object.freeze({
 });
 export const PEER_NOTE = Object.freeze({
   chat: "群聊没有常驻的领队。成员各自决定要不要接话，默认用自己的模型，也可指定群组模型。",
-  cost: "判断、发言、查资料和重新判断都会消耗额度。每轮有调用上限。",
+  cost: "判断、发言和查资料都会消耗额度。连续调用过多或反复说相同的话时会暂停，可手动继续。",
   chair: "明确委托某位成员后，他可以临时主持这次任务。",
 });
 /** "chat" is the group's ordinary conversation and the default; the other five are the explicit task modes (automation, or a one-off pick in the composer). */

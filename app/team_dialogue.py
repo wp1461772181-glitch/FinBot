@@ -1,37 +1,4 @@
-"""Conversation brain of the investment-research group (投研群组 5.6, mode ``chat``).
-
-Two synchronous entry points, called from the engine's background worker threads:
-
-* ``consider(owner, room, run, job, bots)`` -> {"action", "reply_to", "intent", "coordinator_id"}: ONE member decides for
-  itself whether to speak now (``speak`` / ``pass`` / ``wait`` / ``research``)
-* ``respond(owner, room, run, job, bots)``  -> {"text", "mentions", "sources", "reply_to", "pass", "research"}: one member's turn
-
-Rules this module keeps (the model wrappers, persona card, usage tags, tool and citation helpers all come from
-``team_brain``; nothing is copied or changed there):
-
-* There is no leader and no central "who speaks next" model.  ``consider`` runs on the deciding member's OWN model with
-  its own persona card, its own (already filtered) room recall and the real shared timeline.  The member only decides
-  about itself: the prompt never asks it to pick, rank or compare anybody else.  Every semantic choice (is there
-  anything new to add, did the user ask somebody else, did the user ask for an explicit workflow) is the model's; there
-  is no keyword detection here.  Code only validates the answer against structure: the allowed action and intent sets,
-  real message ids, real member ids.
-* ``intent`` is the member's reading of what the USER explicitly asked for, never of its own wishes.  It can only be
-  non-``chat`` when ``job["initial"]`` is true (the first decision after a new user message).  ``coordinator_id`` is
-  only kept when the user named (@-ed, or wrote the name of) that member.  The engine counts the votes.
-* A decision that cannot be parsed after one retry falls back to something that depends on this member alone: ``speak``
-  when the job is initial or direct (``respond`` may still stay silent), otherwise ``pass``.  A provider error is raised.
-* ``respond`` uses only the speaking bot's own model and persona.  The prompt holds the room's recall string
-  (``room["recall"]``, already filtered by the engine), shared notes, the visible timeline with quoted text, author
-  and roles.  Never a private chat, portfolio or another room.  Everything written by a person or a tool is fenced as
-  untrusted data (``team_brain._fence``).  The engine hands ``respond`` a fresh snapshot, so a draft is never kept: if the
-  timeline changed the member re-reads it, and may revise or drop what it wanted to say.
-* A turn is a short, spontaneous chat message, not a report.  The member may stay silent (``pass``) unless the job is
-  ``direct`` (the user @-ed or replied to it).  The member may ask for research (``research``); the engine then calls
-  ``respond`` again with ``job["activity"] == "researching"``, and only then are the read-only tools offered.
-* Parsing is defensive: a plain-text answer is a valid reply and is kept; a JSON-looking answer that cannot be used is
-  never posted as text.
-* No database writes, no locks.
-"""
+"""独立成员只决定自己的行动，按群内自然语言协作。"""
 from __future__ import annotations
 
 import json
@@ -41,7 +8,6 @@ from . import team_brain as brain
 from .team_brain import TeamBrainError
 
 ACTIONS = ("speak", "pass", "wait", "research")
-INTENTS = ("chat", "host", "parallel", "debate", "review", "summary")
 TIMELINE_MESSAGES = 30        # newest visible messages shown to the model
 TIMELINE_CHARS = 14000
 QUOTES_PER_MESSAGE = 3
@@ -185,28 +151,12 @@ def _named_by_user(room: dict, run: dict, present: dict) -> set[str]:
     return {b for b in named if b in present}
 
 
-def _member_id(token, present: dict, bots: dict) -> str:
-    """A real member id from an id or a unique member name (with or without ``@``); empty when it is neither."""
-    token = str(token or "").strip()
-    if token in present:
-        return token
-    wanted = token.lstrip("@").strip().casefold()
-    hits = [b for b in present if wanted and str(bots[b].get("name") or "").strip().casefold() == wanted]
-    return hits[0] if len(hits) == 1 else ""
-
-
-def _chair(token, intent: str, room: dict, run: dict, present: dict, bots: dict) -> str:
-    """The temporary coordinator the model named: only for an explicit workflow, and only when the USER named that
-    member (an @ mention, or the member's name written in the user's message)."""
-    bot_id = _member_id(token, present, bots) if intent != "chat" else ""
-    if not bot_id:
-        return ""
-    if bot_id in _named_by_user(room, run, present):
-        return bot_id
-    latest = _last_user(room)
-    said = brain._clean((latest or {}).get("text") if latest else run.get("question"), USER_FULL_CHARS).casefold()
-    name = str(bots[bot_id].get("name") or "").strip().casefold()
-    return bot_id if name and name in said else ""
+def _work_context(room: dict) -> str:
+    jobs = room.get("work") or []
+    note = "最近出现了重复发言。请检查是否有新的事实或分歧，没新内容可以直接沉默。\n" if room.get("repeat_warning") else ""
+    if not jobs:
+        return note
+    return note + brain._fence("已认领的后台研究，按成员 id 区分", {}, json.dumps(jobs, ensure_ascii=False))
 
 
 def _decision_obj(content) -> dict | None:
@@ -220,19 +170,24 @@ def _decision_obj(content) -> dict | None:
 def _consider_system(bot: dict, role: str, initial: bool, can_research: bool) -> str:
     research = ("- research：要负责任地回答，必须先查已保存的价格、财务或 SEC 资料，而你现在没有这些数据。\n"
                 if can_research else "")
-    intent = (
-        "- 这是用户新发言之后的第一次判断，所以要同时填 intent：只看用户在最新发言里是否明确要求了某种工作方式，"
-        "不是你自己想怎么聊。host=用户要求由一位成员主持调度并总结，parallel=用户要求成员分头独立研究，"
-        "review=用户要求互相评审（或各自独立评审同一份材料），debate=用户要求正式辩论，summary=用户要求整理总结。"
-        "普通提问、“大家怎么看”、讨论都填 chat；拿不准就填 chat。只有用户明确点名了某位成员来主持或统筹时，"
-        "coordinator_id 才填那位成员的 id（必须来自成员名单），否则留空。\n" if initial else
-        "- intent 一律填 \"chat\"，coordinator_id 留空。\n")
+    collaboration = (
+        "这里是长期群聊，用户可能只是想听不同意见。没有必须完成的目标，不必达成一致或总结。"
+        "结合上下文理解临时要求、对象、分工和结束条件。用户要辩论就直接质疑对方的具体论点；"
+        "要求每个人都谈谈或先各自独立判断时，选 speak 并加 independent:true，独立表态一次即可。"
+        "要求总结时按对话原意直接总结；已有合适总结时不用重复。\n"
+        "用户明确要分工或需要深入研究时可以选 research，附 task（一句话写你自己认领的具体工作）。"
+        "若是分工，slot 填该事项在用户清单或分工方案里的序号，从 1 开始，其他时候省略。"
+        "结合自己的专业和群里其他人的角色选最合适的空缺，已有认领的不要重复做；同一事项已有成员认领、完成或取消后，不要再发起相同工作。"
+        "如分工不清，可以先 speak 提议分法并 @ 相应成员，收到提议可自行认领、协商或补位。"
+        "只建议别人做什么，不能替别人认领。已认领的工作由后台执行，你仍能参与其他话题。"
+        "普通闲聊别擅自开任务。新消息不自动取消已认领工作。"
+        "仅当最新用户消息明确要求取消你自己正在做的特定工作，可在 pass 时附 cancel_task（任务 id）。\n")
     return (
         f"你是投研群组里的成员。你的设定：{brain._card(bot, role)}。{brain._RULES}\n{HISTORY_NOTE}\n"
         "群里没有领导，也没有人替你决定该谁说话。现在只由你自己判断：读完最新的群聊，你此刻要不要说话。"
         "你只为自己做决定，不要替别人选择，不要比较或排序其他成员；其他成员此刻也各自独立判断。"
         "这只是快速判断，不要写发言内容，不要调用工具。\n"
-        "只输出一个 JSON 对象：{\"action\": \"speak\", \"reply_to\": \"消息id\", \"intent\": \"chat\", \"coordinator_id\": \"\"}。\n"
+        '只输出 JSON 对象，例如 {"action":"speak","reply_to":"消息id"}，按需添加 task、slot、independent、cancel_task。\n'
         "action 的含义：\n"
         "- speak：从你自己的角色、关注点和记忆出发，你有值得现在说的话：别人还没提到的新角度、有依据的反驳或质疑、"
         "对别人观点的回应（包括别人对你的批评、提问或点名）、需要 @ 某位成员追问、对自己或别人说法的补充或修正。"
@@ -241,11 +196,11 @@ def _consider_system(bot: dict, role: str, initial: bool, can_research: bool) ->
         "用户表示不用再聊、停下来时选 pass；用户明确只让另一位成员回答、没有叫你时也选 pass；"
         "别人刚说的只是礼貌或收尾时，不要为了接话而接话。\n"
         "- wait：你可能有话要说，但想先看到别人（比如被问到的成员）说完再说；之后群里有新消息时你会再判断一次。\n"
-        + research + intent +
+        + research + collaboration +
         "判断依据是用户最新的发言、群里最新的一条发言，以及下面带 id 的真实对话和你自己的回忆，凭对语义的理解，不要按关键词机械判断。")
 
 
-def _consider_user(room: dict, run: dict, bot_id: str, present: dict, bots: dict, initial: bool, direct: bool,
+def _consider_user(room: dict, run: dict, job: dict, bot_id: str, present: dict, bots: dict, initial: bool, direct: bool,
                    can_research: bool) -> str:
     visible = brain._visible(room)
     latest = _last_user(room)
@@ -271,14 +226,17 @@ def _consider_user(room: dict, run: dict, bot_id: str, present: dict, bots: dict
     flags = [f"这是用户新发言之后的第一次判断：{'是' if initial else '否（别人刚发了言，或你之前选择了等待，请重新判断）'}"]
     if direct:
         flags.append("用户直接叫了你，你需要回答，所以选 speak。")
-    flags.append(f"你{'可以' if can_research else '不能'}先查资料。")
+    flags.append("可查本地资料。" if can_research else "不能调用外部工具，后台工作须使用群内已有资料。")
+    if job.get("reconsider"):
+        flags.append("原事项已被认领，请考虑未认领的其他事项，若无则沉默。")
+    flags.append(_work_context(room))
     return (f"你自己：id={bot_id} 名字：{brain._line(bots[bot_id].get('name'), 60)}\n其他成员：\n{others}\n"
             f"{named_line}\n{latest_line}\n{last_line}\n{mine_line}\n" + "\n".join(flags) +
             f"\n\n{_context(room, run, [], recall_chars=DECIDE_RECALL_CHARS)}")
 
 
 def consider(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
-    """One member's own decision: {"action": speak|pass|wait|research, "reply_to", "intent", "coordinator_id"}."""
+    """One member’s own response or work claim."""
     job = job if isinstance(job, dict) else {}
     bot_id = job.get("bot_id")
     bot = brain._bot(bots, bot_id)
@@ -292,23 +250,24 @@ def consider(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
     ids = {m["id"] for m in visible}
     last_id = visible[-1]["id"] if visible else ""
     messages = [{"role": "system", "content": _consider_system(bot, present[bot_id], initial, can_research)},
-                {"role": "user", "content": _consider_user(room, run, bot_id, present, bots, initial, direct, can_research)}]
+                {"role": "user", "content": _consider_user(room, run, job, bot_id, present, bots, initial, direct, can_research)}]
     stats = {"calls": 0}
 
     def judge(obj) -> tuple[dict | None, str]:
         action = str((obj or {}).get("action") or "").strip().lower()
         if action not in ACTIONS:
             return None, "action 只能是：" + "、".join(ACTIONS)
-        if action == "research" and not can_research:
+        if action == "research" and not can_research and not obj.get("task"):
             action = "speak"                           # nothing to research with: say what you can
-        if direct and action in ("pass", "wait"):
+        if direct and action in ("pass", "wait") and not obj.get("cancel_task"):
             action = "speak"                           # the user asked this member by name
         reply_to = obj.get("reply_to") if isinstance(obj.get("reply_to"), str) and obj.get("reply_to") in ids else ""
         reply_to = (reply_to or last_id) if action in ("speak", "research") else ""
-        intent = str(obj.get("intent") or "chat").strip().lower()
-        intent = intent if initial and intent in INTENTS else "chat"
-        coordinator = _chair(obj.get("coordinator_id"), intent, room, run, present, bots)
-        return {"action": action, "reply_to": reply_to, "intent": intent, "coordinator_id": coordinator}, ""
+        choice = {"action": action, "reply_to": reply_to}
+        for key in ("task", "slot", "independent", "cancel_task"):
+            if key in obj:
+                choice[key] = obj[key]
+        return choice, ""
 
     async def go():
         for _attempt in range(MAX_DECISION_RETRIES + 1):
@@ -319,8 +278,7 @@ def consider(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
             messages.append({"role": "assistant", "content": brain._clean(reply.get("content"), 1000)})
             messages.append({"role": "user", "content": f"上面的输出不可用（{complaint}）。请只输出符合要求的 JSON 对象。"})
         # Unusable twice: this member's own fallback.  respond() may still decide to stay silent.
-        return {"action": "speak" if initial or direct else "pass", "reply_to": last_id if initial or direct else "",
-                "intent": "chat", "coordinator_id": ""}
+        return {"action": "speak" if initial or direct else "pass", "reply_to": last_id if initial or direct else ""}
 
     return brain._run(go, owner, bot_id, "consider")
 
@@ -364,9 +322,10 @@ def _parse_reply(content) -> dict | None:
 def _chat_system(bot: dict, role: str, activity: str, direct: bool, allowed: list) -> str:
     persona = f"你是投研群组里的成员。你的设定：{brain._card(bot, role)}。{brain._RULES}\n{HISTORY_NOTE}\n"
     style = (
-        "你正在群里和用户、其他成员自然聊天。像真人在群里说话：短（通常一到四句），口语化，直接说想法，"
-        "不要写成报告，不要小标题、编号清单、“综上所述”，不要自我介绍，不要复述别人刚说的话，"
-        "不要客套、重复感谢或为了礼貌多说一句。"
+        "这是长期交流，尊重最新话题、临时要求和点名范围。平时像在群里自然聊天，一次讲清一个要点，"
+        "不要写成报告，不要自我介绍，不要客套。允许保留分歧，用户没有要求时不主动总结。"
+        "用户要求辩论时针对具体论点展开；明确请你组织时，自行提出分工并用 @姓名 邀请相应成员；"
+        "用户要求整合、长文或总结时按他的要求给足内容。\n"
         "你可以同意、不同意、补充证据、质疑、改变看法、接别人的话、退一步重新看问题，或者收个尾；"
         "有不同看法就直说，别人在批评或反驳你时认真回应；需要某位成员的专业意见时，在话里用 @ 点名他。"
         "观点出自你自己的角色和立场，不为了凑数而发言。看清是谁在对谁说话，被引用的消息也要读。"
@@ -381,17 +340,18 @@ def _chat_system(bot: dict, role: str, activity: str, direct: bool, allowed: lis
     else:
         gate = ("如果你没有新东西可说、别人已经说到位、或者这事与你无关，就保持沉默：pass 设为 true，text 留空。沉默是正常的。"
                 "如果用户明确只让另一位成员回答，也保持沉默。\n")
-    if activity == "researching":
-        research = ("你刚才决定先查资料。现在可以调用只读工具查询已保存的价格、财务数据和 SEC 申报"
-                    if allowed else "你刚才决定先查资料，但现在没有可用的工具，只能依据群里已有的内容作答")
-        research += "，然后用一两句自然的话把发现说给大家，需要时用 [n] 引用工具结果的编号。research 填 false。\n"
-    elif allowed:
+    if allowed:
         research = ("如果必须先查已保存的价格、财务或 SEC 资料才能负责任地回答，把 research 设为 true、text 留空，"
                     "系统会让你查完再说；能直接聊的不要查。\n")
     else:
         research = "你没有研究工具，research 填 false。\n"
     out = ("只输出一个 JSON 对象：{\"text\": \"你说的话（中文，可留空）\", \"mentions\": [\"想点名接话的成员名\"], "
            "\"reply_to\": \"你在回应的消息 id\", \"pass\": false, \"research\": false}。mentions 只能填本群其他成员，不需要时给空数组。")
+    if activity == "researching":
+        gate = "你正在完成已经认领的后台研究，请直接交付有依据的发现和不确定之处。保留来源编号，不要只说准备做什么，不能再转派。"
+        research = ("可用只读工具查询已保存的行情、财务和 SEC 数据，引用时标记 [n]。" if allowed
+                    else "只能基于群里提供的材料分析，别声称查过新数据。")
+        research += "篇幅以原委托为准，pass 和 research 都填 false。"
     return persona + style + gate + research + out
 
 
@@ -411,6 +371,12 @@ def respond(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
                        for b, r in brain._members(room).items() if isinstance(bots.get(b), dict) and b != bot_id)
     target = f"你要回应的消息 id={brain._line(job_reply, 60)}（见对话里同 id 的那条）。\n" if job_reply else ""
     user = f"本群其他成员：\n{roster or '（无）'}\n{target}\n{_context(room, run, [job_reply])}"
+    if job.get("background"):
+        user += "\n这次请完成你认领的事项，结果将回复给原问题。\n" + brain._fence("本人认领的事项", {}, job["assignment"])
+    elif job.get("independent"):
+        user += "\n用户希望听到个人独立意见，直接给出你的判断。"
+    else:
+        user += "\n" + _work_context(room)
     draft = job.get("draft") or {}
     if draft:
         user += "\n查资料期间群里有新发言。请结合最新讨论，自行修订草稿或保持沉默。保留仍适用的来源编号。\n"
@@ -462,9 +428,9 @@ def respond(owner: str, room: dict, run: dict, job: dict, bots: dict) -> dict:
     if _flag(obj.get("research")) and not researching and allowed:
         return {**silent, "pass": False, "research": True}
     text = brain._clean(obj["text"], brain.MAX_REPLY_CHARS) if isinstance(obj.get("text"), str) else ""
-    if direct and not text:
+    if (direct or job.get("background")) and not text:
         raise TeamBrainError("empty_reply", "成员没有给出发言")
-    if not direct and (_flag(obj.get("pass")) or not text):
+    if not direct and not job.get("background") and (_flag(obj.get("pass")) or not text):
         return silent
     text, sources = brain._cite_sources(text, evidence)
     if not text.strip():

@@ -145,7 +145,7 @@ def test_daily_baseline_then_fires_once_per_slot(env):
     assert len(eng.enqueued) == 1
     sent = eng.enqueued[0]
     assert "关注新增风险" in sent["text"] and "每日定时" in sent["text"] and "回顾" in sent["text"]
-    assert (sent["mentions"], sent["quote_ids"], sent["mode"], sent["rounds"]) == ([], [], "debate", 2)
+    assert (sent["mentions"], sent["quote_ids"], sent["mode"], sent["rounds"]) == ([], [], "chat", 1)
     assert len(sent["request_id"]) == 36
     room = store.rooms[ROOM_ID]
     assert room["last_trigger_at"].startswith("2026-12-30T01:01") and room["_trigger"]["slot"] == "d:2026-12-30"
