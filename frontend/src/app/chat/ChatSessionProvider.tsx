@@ -7,6 +7,7 @@ import { ApiError, getChatMode } from "../../api/base";
 import { type Bot } from "../../api/bots";
 import { normalizeUnverified } from "../../chat-unverified.mjs";
 import { mergeMemorySources } from "../../memory-sources.mjs";
+import { announceWorkspace, panelRequest, parseWorkspaceView, workspaceHintForSend, type WorkspaceView } from "../../workspace-view.mjs";
 import { useLocale } from "../../i18n";
 import { chatContext } from "../../agentChatLifecycle.js";
 import { createLineStore, lineKey, loadDraft, saveDraft } from "../../chat-lines.mjs";
@@ -198,6 +199,10 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     // says what became of it (taken into the running answer, its own answer, or it stopped the answer).  A card's answer or a retry is not one.
     const interject = current.state === "sending" && !pendingRequestId && !base;
     if (!(verified||botRef.current) || loadingEarlierRef.current || !content || current.state === "testing" || (current.state === "sending" && !interject)) return;
+    // Phase 5.0: what the open live view says it shows, read once and before anything awaits.  Only a regular message of the owner's own line takes it
+    // (not an interjection, a retry, a resume or a card's answer); it is dropped again below if the bot changed while the line was syncing.
+    const hintBotId = botRef.current?.id ?? null;
+    const capturedHint = workspaceHintForSend({ personal: getChatMode() === "personal", interject, retry: Boolean(base), resume: Boolean(resume), card: Boolean(pendingRequestId), botId: hintBotId, conversationId: current.conversationId ?? null });
     setSendNote("");
     // FP13-c: a line with a turn still running on the server first pulls in what has finished (one sync at a time; a second send returns here).
     if (!interject && lines.current.get(line).background) { if (presync.current) return; presync.current = true; try { await syncBeforeSend(line); } finally { presync.current = false; } }
@@ -210,6 +215,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     if (!interject && !resume) lastRequests.current.set(line, { content, pendingRequestId, label, ...(files?.length ? { files } : {}) });
     const keptDraft = resume ? lines.current.get(line).draft : ""; saveDraft(line, keptDraft); const before = latestMessages.current; apply(line, { messages: next, draft: keptDraft, state: "sending", ...(interject ? {} : { status: "" }) });
     const turnBot = botRef.current, tested = turnBot ? { bot_id: turnBot.id } : { catalog_model: "" }, controller = new AbortController(), id = interject ? 0 : lc.begin(controller);
+    const workspaceHint = (turnBot?.id ?? null) === hintBotId && lineRef.current === line ? capturedHint : undefined;
     // This request, as the line's stop button and the sync see it.  An interjection writes no answer until the server says `separate` (or `queued`).
     const handle: StreamHandle = { key: answerKey, userKey, main: !interject, answer: !interject, dead: false, controller, conversationId: lines.current.get(line).conversationId, detachable: false };
     streams.current.add(line, handle);
@@ -219,9 +225,9 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
     const restoreFiles = () => { if (files?.length) attachmentDrafts.reuse(fileLine(turnBot), files); };      // a message that did not go out gives its files back (none doubled)
     const restoreDraft = () => { replyDrafts.restore(reply?.ticket); restoreFiles(); if (!lines.current.get(line).draft) { apply(line, { draft: content }); saveDraft(line, content); } };
     let madeFiles: Attachment[] = [];
-    let detachable = false, sawTerminal = false, answering = !interject, gotReceipt = false; let localQueue = ""; let accumulated = ""; let turnId: string|undefined; let citations: NonNullable<AgentChatMessage["citations"]> = []; let citationProtocol: string|undefined; let citationNodes: NonNullable<AgentChatMessage["citation_nodes"]> = []; let clarification:AgentChatMessage["clarification"]; let cardAt:number|undefined; let terminalStatus="complete"; let reusedSources=false; let unverified: ReturnType<typeof normalizeUnverified> = []; let memorySources: ReturnType<typeof mergeMemorySources> = []; const tools: NonNullable<AgentChatMessage["tool_trace"]> = []; let trace: FlowNode[] = []; let thinkingMs: number|undefined; const narration: string[] = []; let checklist: NonNullable<AgentChatMessage["checklist"]>|undefined; let tier: string|undefined; let paused = false, queuedAhead: number|undefined, stoppedByMessage = false; const startedAt = Date.now(); const liveFields = (): Partial<LiveMessage> => (cardAt ? { card_at: cardAt } : {}); const kernelFields = (): Partial<AgentChatMessage> => ({ ...(narration.length ? { narration: [...narration] } : {}), ...(checklist ? { checklist } : {}), ...(tier ? { tier } : {}) });
+    let detachable = false, sawTerminal = false, answering = !interject, gotReceipt = false; let localQueue = ""; let accumulated = ""; let turnId: string|undefined; let citations: NonNullable<AgentChatMessage["citations"]> = []; let citationProtocol: string|undefined; let citationNodes: NonNullable<AgentChatMessage["citation_nodes"]> = []; let clarification:AgentChatMessage["clarification"]; let cardAt:number|undefined; let terminalStatus="complete"; let reusedSources=false; let unverified: ReturnType<typeof normalizeUnverified> = []; let memorySources: ReturnType<typeof mergeMemorySources> = []; let workspaceView: WorkspaceView|undefined; let announcedPanel = ""; const tools: NonNullable<AgentChatMessage["tool_trace"]> = []; let trace: FlowNode[] = []; let thinkingMs: number|undefined; const narration: string[] = []; let checklist: NonNullable<AgentChatMessage["checklist"]>|undefined; let tier: string|undefined; let paused = false, queuedAhead: number|undefined, stoppedByMessage = false; const startedAt = Date.now(); const liveFields = (): Partial<LiveMessage> => (cardAt ? { card_at: cardAt } : {}); const kernelFields = (): Partial<AgentChatMessage> => ({ ...(narration.length ? { narration: [...narration] } : {}), ...(checklist ? { checklist } : {}), ...(tier ? { tier } : {}) });
     let toolProgress: ToolProgressMap = {}; const progressFields = (): Partial<LiveMessage> => (Object.keys(toolProgress).length ? { tool_progress: toolProgress } : {});
-    const answer = (open: boolean): AgentChatMessage => ({ role: "assistant", content: accumulated + localQueue, ...(madeFiles.length ? { files: madeFiles } : {}), turn_id:turnId, tool_trace: [...tools], citations, citation_protocol: citationProtocol, citation_nodes: citationNodes, unverified_lines: unverified, ...(memorySources.length ? { memory_sources: memorySources } : {}), clarification, trace, thinking_ms: thinkingMs, started_at: startedAt, ...kernelFields(), status:terminalStatus, reused_sources:reusedSources, ...liveFields(), ...progressFields(), client_key: answerKey, user_key: userKey, live: open, ...(paused ? { paused: true } : {}), ...(queuedAhead ? { queued_ahead: queuedAhead } : {}), ...(stoppedByMessage ? { stopped_by_message: true } : {}) });
+    const answer = (open: boolean): AgentChatMessage => ({ role: "assistant", content: accumulated + localQueue, ...(madeFiles.length ? { files: madeFiles } : {}), turn_id:turnId, tool_trace: [...tools], citations, citation_protocol: citationProtocol, citation_nodes: citationNodes, unverified_lines: unverified, ...(memorySources.length ? { memory_sources: memorySources } : {}), ...(workspaceView ? { workspace_view: workspaceView } : {}), clarification, trace, thinking_ms: thinkingMs, started_at: startedAt, ...kernelFields(), status:terminalStatus, reused_sources:reusedSources, ...liveFields(), ...progressFields(), client_key: answerKey, user_key: userKey, live: open, ...(paused ? { paused: true } : {}), ...(queuedAhead ? { queued_ahead: queuedAhead } : {}), ...(stoppedByMessage ? { stopped_by_message: true } : {}) });
     try {
       await agentChatStream(tested, content, turnBot ? null : conversationId, controller.signal, (event: AgentChatEvent) => {
         if (!alive()) return false;
@@ -261,6 +267,15 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "citations" && Array.isArray(event.data.items)) citations = event.data.items as NonNullable<AgentChatMessage["citations"]>;
         if (event.event === "unverified_lines") unverified = normalizeUnverified(event.data.items);
         if (event.event === "memory_sources") memorySources = mergeMemorySources(memorySources, event.data.items);
+        // Phase 5.0: a live view under this answer (the last one stays with the message).  It never navigates; only an explicit "panel" on the foreground, live answer asks the page to show the panel.
+        if (event.event === "workspace_view") {
+          const view = parseWorkspaceView(event.data);
+          if (view) {
+            workspaceView = view;
+            const open = panelRequest(view, { live: answering && !handle.dead, foreground: lineRef.current === line && (typeof document === "undefined" || document.visibilityState !== "hidden"), personal: getChatMode() === "personal" });
+            if (open && announcedPanel !== open) { announcedPanel = open; announceWorkspace(window, open, turnBot?.id ?? null); }
+          }
+        }
         if (event.event === "clarification") { clarification=normalizeClarification(event.data)??undefined; cardAt=clarification?Date.now():undefined; }
         if (event.event === "trace") trace = upsertNode(trace, event.data);
         if (event.event === "done") {citationProtocol=event.data.citation_protocol==="v2"?"v2":undefined;citationNodes=Array.isArray(event.data.citation_nodes)?event.data.citation_nodes as NonNullable<AgentChatMessage["citation_nodes"]>:citationNodes;terminalStatus=String(event.data.status??"complete");if(terminalStatus==="stopped"){terminalStatus="cancelled";stoppedByMessage=true;}paused=false;reusedSources=(event.data.audit as {reused_sources?:boolean}|undefined)?.reused_sources===true;const thinking=Number(event.data.thinking_ms);if(Number.isFinite(thinking))thinkingMs=thinking;}
@@ -270,7 +285,7 @@ export function AgentChatProviderRoot({ children }: { children: ReactNode }) {
         if (event.event === "error") throw new Error(String(event.data.code ?? "chat_failed"));
         if (answering) edit(m => upsertAnswer(m, userKey, answer(true)));
         return true;
-      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id),resume,quotes);
+      },pendingRequestId,label,(note)=>{ if (note === "detached") { detachable = true; handle.detachable = true; } },files?.map(file=>file.id),resume,quotes,workspaceHint);
       if (!alive()) return;
       const idle = leave();
       edit(m => answering ? upsertAnswer(m, userKey, answer(false)) : m);

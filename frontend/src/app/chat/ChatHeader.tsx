@@ -15,6 +15,7 @@ import { usePanel } from "./panel-context";
 import { usePhone } from "./use-media";
 import { getChatMode } from "../../api/base";
 import { openHistorySearch } from "./history-search-events";
+import { DeskButton, useDeskEntry } from "../desk/Desk";
 
 // The phone's two drawers (the bot switcher and 目录) are only needed once pressed: chunks of their own.
 const BotSwitcherDrawer = lazy(() => import("./BotSwitcherDrawer"));
@@ -22,7 +23,8 @@ const OutlineDrawer = lazy(() => import("./OutlineDrawer"));
 // 我的收藏 is likewise only loaded once opened.
 const BookmarkCenter = lazy(() => import("./BookmarkCenter"));
 
-const iconButton = "inline-flex size-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring lg:size-9 lg:min-w-0 [&_svg]:size-[18px]";
+// On a phone narrower than 640px the five header actions share the line with the avatar and the name (「主助手」 must stay whole at 360px): they are 36px there, 44px up to `lg`.
+const iconButton = "inline-flex size-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-ring max-sm:size-9 max-sm:min-w-9 lg:size-9 lg:min-w-0 [&_svg]:size-[18px]";
 
 /** What the header's ⓘ says (it replaces the line that used to sit above every conversation, design V5). */
 function AboutThisChat() {
@@ -48,12 +50,15 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
   // 我的收藏 (owner only): its own button from `lg` up; on a phone the header has no room for one more, so it is reached through 目录.
   const [center, setCenter] = useState(false), [centerUsed, setCenterUsed] = useState(false);
   const owner = getChatMode() === "personal";
+  // The workspace button (owner, a page with a 工作区 tab) opens the panel in one click.  Below 640px the header has no room for it beside the 面板 switch,
+  // so there it stands in for that switch: both open the same panel (the drawer has all three tabs).
+  const deskEntry = useDeskEntry();
   const openCenter = () => { setCenterUsed(true); setCenter(true); };
   const turns = chatTurnPreviews(c.messages).map(turn => ({ ...turn, turnId: c.messages[turn.userIndex]?.turn_id }));
   const companies = bot?.focus?.companies?.map(company => company.symbol).filter(Boolean) ?? [];
   const subtitle = [bot?.title, companies.join(" · ")].filter(Boolean).join(" · ");
   return (
-    <header data-testid="chat-header" className="flex shrink-0 items-center gap-3 px-4 py-2 lg:px-6">
+    <header data-testid="chat-header" className="flex shrink-0 items-center gap-3 px-4 py-2 max-sm:gap-2 max-sm:px-3 lg:px-6">
       {bot ? <>
         {/* The avatar keeps its size (BOT_AVATAR_SIZE.title, 44px or more) on every width: the text gives way first. An emoji avatar is a text box, sized here. */}
         {(() => {
@@ -62,7 +67,7 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
           // On a phone the avatar and the name are one button: 「在场头像 + bot 名 + ▾」, which opens the bot switcher.
           if (phone && c.verified) return <h1 id="chat-title" className="min-w-0 flex-1 text-title-s text-ink">
             <button type="button" data-testid="bot-switcher" aria-haspopup="dialog" aria-expanded={switcher} title={t("切换 bot")} onClick={() => { setSwitcherUsed(true); setSwitcher(true); }}
-              className="flex min-h-11 max-w-full items-center gap-3 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              className="flex min-h-11 max-w-full items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-3">
               {avatar}<span className="min-w-0 truncate">{bot.name}</span><ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             </button>
           </h1>;
@@ -75,13 +80,14 @@ export function ChatHeader({ bot, historyOpen, setHistoryOpen }: { bot?: Bot | n
         <h1 id="chat-title" className="min-w-0 flex-1 truncate text-title-m text-ink">{t("对话")}</h1>
         <button type="button" data-testid="history-toggle" className={`${iconButton} lg:hidden`} aria-expanded={historyOpen} aria-label={t("历史对话")} title={t("历史对话")} onClick={() => setHistoryOpen(x => !x)}><History aria-hidden="true" /></button>
       </>}
-      <div className="flex shrink-0 items-center gap-1">
-        {(railShouldShow(turns.length) || owner) && <button type="button" data-testid="outline-button" className={`${iconButton} w-auto gap-1.5 px-2.5 text-small max-sm:px-0${owner && turns.length > 0 && !railShouldShow(turns.length) ? "" : " lg:hidden"}`} aria-haspopup="dialog" aria-expanded={outline} onClick={() => { setOutlineUsed(true); setOutline(true); }}><ListTree aria-hidden="true" /><span className="max-sm:sr-only">{t("目录")}</span></button>}
+      <div className="flex shrink-0 items-center gap-1 max-sm:gap-0">
+        {(railShouldShow(turns.length) || owner) && <button type="button" data-testid="outline-button" className={`${iconButton} w-auto gap-1.5 whitespace-nowrap px-2.5 text-small max-sm:px-0 lg:w-auto${owner && turns.length > 0 && !railShouldShow(turns.length) ? "" : " lg:hidden"}`} aria-haspopup="dialog" aria-expanded={outline} onClick={() => { setOutlineUsed(true); setOutline(true); }}><ListTree aria-hidden="true" /><span className="max-sm:sr-only">{t("目录")}</span></button>}
         {owner && <button type="button" data-testid="bookmarks-button" className={`${iconButton} max-lg:hidden`} aria-haspopup="dialog" aria-expanded={center} aria-label={t("我的收藏")} title={t("我的收藏")} onClick={openCenter}><Bookmark aria-hidden="true" /></button>}
         <AboutThisChat />
         {getChatMode() === "personal" && <button type="button" data-testid="history-search-button" className={iconButton} aria-haspopup="dialog" aria-label={t("搜索历史对话")} title={t("搜索历史对话")} onClick={openHistorySearch}><Search aria-hidden="true" /></button>}
         {bot && <Link to={paths.chatSettings(bot.id)} data-testid="bot-settings" className={iconButton} aria-label={t("bot 设置")} title={t("bot 设置")}><Settings aria-hidden="true" /></Link>}
-        <button type="button" data-testid="side-toggle" className={`${iconButton} w-auto lg:w-auto gap-1.5 px-2.5 text-small aria-expanded:bg-accent aria-expanded:text-ink`} aria-expanded={panel.open} aria-controls="chat-panel" aria-label={panel.open ? t("收起右侧面板") : t("打开右侧面板")} title={panel.open ? t("收起右侧面板") : t("打开右侧面板")} onClick={panel.toggle}><PanelRight aria-hidden="true" /><span className="max-sm:sr-only">{t("面板")}</span></button>
+        <DeskButton className={iconButton} />
+        <button type="button" data-testid="side-toggle" className={`${iconButton} w-auto gap-1.5 whitespace-nowrap px-2.5 text-small max-sm:px-0 lg:w-auto aria-expanded:bg-accent aria-expanded:text-ink${deskEntry ? " max-sm:hidden" : ""}`} aria-expanded={panel.open} aria-controls="chat-panel" aria-label={panel.open ? t("收起右侧面板") : t("打开右侧面板")} title={panel.open ? t("收起右侧面板") : t("打开右侧面板")} onClick={panel.toggle}><PanelRight aria-hidden="true" /><span className="max-sm:sr-only">{t("面板")}</span></button>
       </div>
       {phone && switcherUsed && <OptionalChunk><Suspense fallback={null}><BotSwitcherDrawer open={switcher} onOpenChange={setSwitcher} /></Suspense></OptionalChunk>}
       {outlineUsed && <OptionalChunk><Suspense fallback={null}><OutlineDrawer turns={turns} conversationId={c.conversationId} open={outline} onOpenChange={setOutline} onOpenCenter={owner ? openCenter : undefined} /></Suspense></OptionalChunk>}

@@ -8,6 +8,7 @@ import { useLocale, colon } from "../../i18n";
 import { PANEL_KEY_STEP, PANEL_MAX, PANEL_MIN, clampPanelWidth, roundQuestion, roundSources, type PanelTab } from "../../panel-model.mjs";
 import { useChat } from "./ChatSessionProvider";
 import { usePanel } from "./panel-context";
+import { DeskPanel } from "../desk/Desk";
 import { usePhone } from "./use-media";
 import { OptionalChunk } from "../../OptionalChunk";
 
@@ -63,6 +64,8 @@ function ResizeHandle({ available }: { available: number }) {
 /** The workspace cards draw their roomier layout from this panel width on (what the old half-width setting gave them). */
 const WIDE_FROM = 520;
 const trigger = "h-10 flex-none rounded-none px-3 text-small group-data-[orientation=horizontal]/tabs:after:bottom-0 data-[state=active]:text-ink";
+/** The header button that opened the panel: the 面板 switch, or on a narrow phone the workspace button that stands in for it (the one that is on screen). */
+const panelToggle = () => Array.from(document.querySelectorAll<HTMLElement>("[data-testid=side-toggle],[data-testid=desk-toggle]")).find((el) => el.getClientRects().length > 0) ?? null;
 
 /**
  * The panel's tabs and what is in them: 来源 lists the sources of the round it shows, 过程 the steps of that round, 工作区 is the bot's data cards (the
@@ -78,7 +81,7 @@ export function PanelTabs({ workspace, wide }: { workspace?: (wide: boolean) => 
   const question = m ? roundQuestion(c.messages, panel.index) : "";
   const label = [when, question].filter(Boolean).join(" · ");
   const empty = <p className="px-1 py-6 text-small text-muted-foreground">{t("还没有回答可看。")}</p>;
-  const toggle = () => document.querySelector<HTMLElement>("[data-testid=side-toggle]");
+  const toggle = panelToggle;
   return <Tabs value={panel.tab} onValueChange={(value) => panel.chooseTab(value as PanelTab)} className="min-h-0 flex-1 gap-0">
       <div className="flex shrink-0 items-center border-b border-line pr-1">
         <TabsList variant="line" aria-label={t("右侧面板")} className="h-10 min-w-0 flex-1 justify-start gap-0 overflow-x-auto p-0 px-1 max-lg:h-11">
@@ -92,7 +95,7 @@ export function PanelTabs({ workspace, wide }: { workspace?: (wide: boolean) => 
       {(panel.tab === "sources" || panel.tab === "process") && m && label && <p data-testid="panel-round" className="shrink-0 truncate border-b border-line px-3 py-2 text-caption text-muted-foreground" title={label}>{t("这一轮")}{colon()}{label}</p>}
       <TabsContent value="sources" data-testid="sources-pane" className="min-h-0 overflow-y-auto overscroll-contain p-3">{m ? <Pane load={loadSources} m={m} i={panel.index} running={running} /> : empty}</TabsContent>
       <TabsContent value="process" data-testid="process-pane" className="min-h-0 overflow-y-auto overscroll-contain p-3">{m ? <Pane load={loadProcess} m={m} i={panel.index} running={running} /> : empty}</TabsContent>
-      {panel.tabs.includes("workspace") && <TabsContent value="workspace" data-testid="workspace-pane" className="min-h-0 overflow-y-auto overscroll-contain p-3">{workspace?.(wide)}</TabsContent>}
+      {panel.tabs.includes("workspace") && <TabsContent value="workspace" data-testid="workspace-pane" className="min-h-0 overflow-y-auto overscroll-contain p-3"><DeskPanel>{workspace?.(wide)}</DeskPanel></TabsContent>}
     </Tabs>;
 }
 
@@ -119,7 +122,7 @@ export function ContextPanel({ bot, workspace }: { bot?: { name: string } | null
   if (!panel.open) return null;
 
   const width = clampPanelWidth(panel.width, available);
-  const toggle = () => document.querySelector<HTMLElement>("[data-testid=side-toggle]");
+  const toggle = panelToggle;
   const onKeyDown = (event: ReactKeyboardEvent) => {
     // Over the thread (below xl) the panel is a sheet: Esc folds it and gives the focus back to the header's switch.
     if (event.key !== "Escape" || event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;

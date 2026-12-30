@@ -45,8 +45,9 @@ GOLDEN = {
     # 12-06: the open pull requests merged together (more_tools, thesis entry, web read-on): the values of the combined code.
     # 12-06: the system text states the turn's limits (tiers.budget_line).
     # Schema-only snapshots reviewed: only recall_conversations and more_tools changed (guest: only more_tools description). Prompt hashes are unchanged.
-    "owner": ("822f69de659d32b6e8df13a7437e438ba790ca7c3426b120bc4f8c37267272c9",
-               "36e271618aa96e4dd3b49ccf19d465608fd54f0855e4c899f23ffb3feb4aed11"),
+    # Owner hashes updated after adding open_page.display and web-owner guidance (verified with helper OFF); guest is unchanged.
+    "owner": ("ae497098cbbda40cdd912085d056747937b8a16146ac88b99c784027b98c1ed5",
+               "50baa1d716c3283fad330f7173a23929ebd79393a903209c9e6d09682ace11eb"),
     # 11-29 活人感 gaps: follow_up takes a price (price_below / price_above) and until; the system text and the wake say a price can be waited on.
     # 11-28 活人感 after the shadow: the identity says his holdings and queue can be looked up.
     # 11-28 活人感 step 3: act gains follow_up and cancel_follow_up; the system text says when to keep a promise.

@@ -1,0 +1,32 @@
+export type DeskKind = "routines" | "portfolio" | "memory";
+export type DeskSurface = "inline" | "panel";
+export type DeskHint = { kind: DeskKind; surface: DeskSurface; ids: string[]; selected?: string; as_of: string };
+export type DeskModelRow = { id: string; title: string; detail: string; meta: string; badge?: string; tone?: "positive" | "negative" | "neutral" };
+export type DeskPage<T> = { items: T[]; page: number; pages: number; total: number; first: number; last: number };
+
+export const DESK_KINDS: readonly DeskKind[];
+export const DESK_REGISTRY: Record<DeskKind, { title: string; noun: string; search: string; empty: string; idKind: "uuid" | "symbol"; href: () => string }>;
+export const PAGE_SIZE: { inline: 4; panel: 8 };
+export const HINT_MAX_IDS: 10;
+export const HINT_TTL_MS: number;
+
+export function isDeskKind(value: unknown): value is DeskKind;
+export function pageSizeFor(surface: DeskSurface): number;
+export function isValidId(kind: DeskKind, id: unknown): boolean;
+export function searchRows<T extends Partial<DeskModelRow>>(rows: T[], query: string): T[];
+export function pageCount(total: number, size: number): number;
+export function clampPage(page: number, total: number, size: number): number;
+export function paginate<T>(rows: T[], page: number, size: number): DeskPage<T>;
+export function rowNumber(indexInPage: number): number;
+export function toggleSelection(current: string | null, id: string): string | null;
+export function selectedRow<T extends { id: string }>(rows: T[], selection: string | null): T | undefined;
+export function pageOfRow<T extends { id: string }>(rows: T[], id: string | null, size: number): number;
+export function badgeToneClass(tone: "positive" | "negative" | "neutral" | undefined): string;
+export function normalizeAsOf(value: unknown): string | null;
+export function isExpired(asOf: string, now: number): boolean;
+export function msUntilExpiry(asOf: string, now: number): number;
+export function buildHint(input: { kind: DeskKind; surface: DeskSurface; rows: { id: string }[]; selection: string | null; asOf: string; loading: boolean; error: boolean; now?: number }): DeskHint | null;
+export function hintKey(hint: DeskHint | null): string;
+export function draftTitle(title: string, max?: number): string;
+export function mergeDraft(draft: string, reference: string): string | null;
+export function toneClass(tone: "positive" | "negative" | "neutral" | undefined): string;
