@@ -1,7 +1,7 @@
-import type { Bot, BotFocus, BotTemplate, BotTool, CatalogModel, ModelCatalog } from "./api";
+import type { Bot, BotFocus, BotTemplate, CatalogModel, ModelCatalog } from "./api";
 export const MAX_FOCUS_COMPANIES: number;
-export function botDraft(template: BotTemplate | null | undefined, tools: BotTool[]): { name: string; title: string; description: string; tool_scope: string[] | null; template: string; focus: BotFocus; model: string | null };
-export function newBotFields(name: string, template: BotTemplate | null | undefined, tools: BotTool[]): { name: string; template: string; title?: string; description?: string; tool_scope?: string[] };
+export function botDraft(template: BotTemplate | null | undefined): { name: string; title: string; description: string; tool_scope: null; template: string; focus: BotFocus; model: string | null };
+export function newBotFields(name: string, template: BotTemplate | null | undefined): { name: string; template: string; title?: string; description?: string };
 export function toggleTool(scope: string[] | null | undefined, name: string, allNames: string[]): string[] | null;
 export function toolEnabled(scope: string[] | null | undefined, name: string): boolean;
 export function parseFocusSymbols(text: string): { companies: Array<{ symbol: string }>; invalid: string[]; truncated: boolean };

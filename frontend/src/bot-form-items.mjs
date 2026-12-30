@@ -4,26 +4,22 @@
 const SYMBOL = /^[A-Z]{1,5}(?:[.-][A-Z]{1,2})?$/;
 export const MAX_FOCUS_COMPANIES = 20;
 
-/** The new-bot form a template fills; every field stays editable.  A template's tools are kept only when the
- * server still offers them, so a renamed tool never makes the form unsavable. */
-export function botDraft(template, tools) {
-  const known = new Set((Array.isArray(tools) ? tools : []).map(t => t.name));
-  const scope = template?.tool_scope;
+/** A template describes the role only, even with an older server's restricted template. */
+export function botDraft(template) {
   return { name: template?.name ?? "", title: template?.title ?? "", description: template?.description ?? "",
-    tool_scope: Array.isArray(scope) ? scope.filter(n => known.has(n)) : null, template: template?.id ?? "blank",
+    tool_scope: null, template: template?.id ?? "blank",
     focus: { companies: [], theme: null }, model: null };
 }
 
 /** What a new bot is created with: the name, and nothing else unless a template was picked.  A template only
- * pre-fills what the owner left blank (its name when the name is empty, its title, description and tool scope);
+ * pre-fills what the owner left blank (its name when the name is empty, its title and description);
  * focus, model, skills and the daily cap stay at the server's defaults until the 档案 tab changes them. */
-export function newBotFields(name, template, tools) {
+export function newBotFields(name, template) {
   const typed = String(name ?? "").trim();
   if (!template || template.id === "blank") return { name: typed, template: "blank" };
-  const draft = botDraft(template, tools);
+  const draft = botDraft(template);
   return { name: typed || draft.name.trim(), template: draft.template,
-    ...(draft.title ? { title: draft.title } : {}), ...(draft.description ? { description: draft.description } : {}),
-    ...(draft.tool_scope !== null ? { tool_scope: draft.tool_scope } : {}) };
+    ...(draft.title ? { title: draft.title } : {}), ...(draft.description ? { description: draft.description } : {}) };
 }
 
 /** Turn one tool on or off.  null means every tool; turning all of them on again gives null back, so the bot keeps

@@ -8,6 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { TagInput } from "@/components/TagInput";
 import { Skeleton } from "@/components/state/Skeleton";
 import type { Bot, BotTool, ModelCatalog } from "../../api/bots";
+import { useLoad } from "../use-load";
+import { getPermissionMode } from "../../api/permission-mode";
 import { useLocale } from "../../i18n";
 import { botModelLabel, keyStatusLabel, MAX_FOCUS_COMPANIES, parseFocusSymbols, toggleTool, toolEnabled } from "../../bot-form-items.mjs";
 
@@ -103,29 +105,45 @@ export function ModelFields({ draft, update, disabled, bot, catalog }: FormProps
 /** 工具: the scope as switches by group.  null is every tool (the server's meaning); 全部打开 goes back to null and never sends a full list. */
 export function ToolFields({ draft, update, disabled, tools, loaded }: FormProps & { tools: BotTool[]; loaded: boolean }) {
   const { t } = useLocale();
+  const permission = useLoad(getPermissionMode);
   const names = tools.map((tool) => tool.name);
   const summary = scopeSummary(draft.tool_scope, names.length);
   if (!loaded) return <div className="grid gap-2" aria-busy="true"><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-8" /></div>;
   return <>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <p data-testid="tool-summary" className="text-small text-ink">{t("工具范围")} · {summary.all ? t("全部工具") : `${summary.count} / ${summary.total}`}</p>
-      <Button type="button" variant="outline" size="sm" disabled={disabled || summary.all} onClick={() => update({ ...draft, tool_scope: null })}>{t("全部打开")}</Button>
+    <div className="grid gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p data-testid="tool-summary" className="text-small font-medium text-ink">
+          {summary.all ? t("全部工具") : t("自定义工具") + " · " + summary.count + " / " + summary.total}
+        </p>
+        {!summary.all && <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => update({ ...draft, tool_scope: null })}>{t("全部打开")}</Button>}
+      </div>
+      <p className="text-small text-muted-foreground">{summary.all ? t("新工具上线后自动可用。") : t("只限制这个 Bot。恢复全部工具后，新增工具也会自动启用。")}</p>
     </div>
-    {groupTools(tools).map((group) => <fieldset key={group.id} data-tool-group={group.id} className="m-0 grid min-w-0 gap-1 border-0 p-0" disabled={disabled}>
-      <legend className="mb-1 p-0 text-small font-medium text-ink">{t(group.label)}</legend>
-      <ul className="m-0 grid list-none gap-0.5 p-0">
-        {group.tools.map((tool) => {
-          const id = `tool-${tool.name}`;
-          return <li key={tool.name} className="flex min-h-9 items-center gap-3 rounded-sm px-1 max-md:min-h-11">
-            <Switch id={id} data-tool={tool.name} size="sm" checked={toolEnabled(draft.tool_scope, tool.name)} onCheckedChange={() => update({ ...draft, tool_scope: toggleTool(draft.tool_scope, tool.name, names) })} />
-            <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer text-small text-ink">{t(toolLabel(tool.name))}</label>
-            {group.id === "write" && <span className="shrink-0 text-caption text-muted-foreground">{t("需确认")}</span>}
-          </li>;
-        })}
-      </ul>
-    </fieldset>)}
-    <p className="text-small text-muted-foreground">{t("提问、引用、计算等基础工具总是开着。范围外的工具这个 bot 调不到。")}</p>
-    <p className="text-small text-muted-foreground">{t("写入类工具只是提醒：它们要不要你确认，由系统的确认流程决定，这里的开关不改变它。")}</p>
+    <div className="grid gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-small">
+        <span data-testid="bot-permission" className="text-ink">{t("账户授权")} · {permission.data?.label ? t(permission.data.label) : permission.loading ? t("加载中…") : t("权限设置暂时无法读取。")}</span>
+        <Link to={paths.settings("account")} className="font-medium text-brand underline underline-offset-4">{t("前往账户设置")}</Link>
+      </div>
+      <p className="text-small text-muted-foreground">{t("所有 Bot 共用这项操作授权。群聊只开放只读研究工具。")}</p>
+    </div>
+    <details className="border-t border-line pt-2">
+      <summary data-testid="tool-advanced" className="cursor-pointer py-2 text-small font-medium text-ink">{t("高级设置 · 限制可用工具")}</summary>
+      <div className="grid gap-4 pt-2">
+        <p className="text-small text-muted-foreground">{t("提问、引用、计算等基础工具总是开着。范围外的工具这个 bot 调不到。")}</p>
+        {groupTools(tools).map((group) => <fieldset key={group.id} data-tool-group={group.id} className="m-0 grid min-w-0 gap-1 border-0 p-0" disabled={disabled}>
+          <legend className="mb-1 p-0 text-small font-medium text-ink">{t(group.label)}</legend>
+          <ul className="m-0 grid list-none gap-0.5 p-0">
+            {group.tools.map((tool) => {
+              const id = `tool-${tool.name}`;
+              return <li key={tool.name} className="flex min-h-9 items-center gap-3 rounded-sm px-1 max-md:min-h-11">
+                <Switch id={id} data-tool={tool.name} size="sm" checked={toolEnabled(draft.tool_scope, tool.name)} onCheckedChange={() => update({ ...draft, tool_scope: toggleTool(draft.tool_scope, tool.name, names) })} />
+                <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer text-small text-ink">{t(toolLabel(tool.name))}</label>
+              </li>;
+            })}
+          </ul>
+        </fieldset>)}
+      </div>
+    </details>
   </>;
 }
 

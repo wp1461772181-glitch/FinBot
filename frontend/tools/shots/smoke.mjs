@@ -5373,7 +5373,7 @@ const OLD_FORM_FIELDS = [
   // 推理强度 was taken off the page 11-28 (depth is the model's call); in its place a line that says so.
   { old: "（新）思考深度不用设置", find: (p) => p.locator("[data-testid=effort-note]"), section: "model", edit: null },
   { old: "工具范围（每个工具一个开关）", find: (p) => p.locator("[data-tool]"), count: 6, section: "tools", edit: (p) => p.locator("[data-tool=create_forecast]").click() },
-  { old: "全部打开", find: (p) => p.getByRole("button", { name: "全部打开" }), section: "tools", edit: null },
+  { old: "高级设置", find: (p) => p.locator("[data-testid=tool-advanced]"), section: "tools", edit: null },
   { old: "每日通知上限", find: (p) => p.getByLabel("每日通知上限", { exact: true }), section: "notify", edit: (p) => p.getByLabel("每日通知上限", { exact: true }).fill("9") },
 ];
 
@@ -5382,6 +5382,8 @@ async function botSettingsFields(ctx) {
   try {
     const { page } = view;
     const rows = [];
+    assert(!(await page.locator("[data-tool]").first().isVisible()), "tool switches should be collapsed by default");
+    await page.locator("[data-testid=tool-advanced]").click();
     for (const field of OLD_FORM_FIELDS) {
       const found = field.find(page), n = await found.count();
       assert(n === (field.count ?? 1), `${field.old}: found ${n} on the new page, wanted ${field.count ?? 1}`);
@@ -5443,6 +5445,7 @@ async function botSettingsSaveBody(ctx) {
   for (const c of SAVE_CASES) {
     const view = await settingsView(ctx, `bot-settings-save-body: ${c.name}`, c.bot);
     try {
+      if (c.name.startsWith("tools-") || c.name === "combined") await view.page.locator("[data-testid=tool-advanced]").click();
       await c.edit(view.page);
       await saveBar(view.page).waitFor({ timeout: 5000 }).catch(() => { throw new Error(`${c.name}: the edit did not bring up the save bar`); });
       const body = await pressSave(view);
@@ -5455,6 +5458,7 @@ async function botSettingsSaveBody(ctx) {
   for (const c of NO_CHANGE_CASES) {
     const view = await settingsView(ctx, `bot-settings-save-body: ${c.name}`, BOT.applebot);
     try {
+      if (c.name.startsWith("tools-") || c.name === "combined") await view.page.locator("[data-testid=tool-advanced]").click();
       await c.edit(view.page);
       await view.page.waitForTimeout(300);
       assert((await saveBar(view.page).count()) === 0, `${c.name}: an edit that ends where it began left the save bar up`);
@@ -5480,6 +5484,7 @@ async function botSettingsDiscard(ctx) {
     const { page } = view;
     const before = { name: await page.locator("#bot-name").inputValue(), tags: await page.locator("[data-testid=focus-tags] [data-tag]").count(), summary: await page.locator("[data-testid=tool-summary]").innerText() };
     await page.locator("#bot-name").fill("改名了");
+    await page.locator("[data-testid=tool-advanced]").click();
     await page.locator("[data-tool=create_forecast]").click();
     await chooseOption(page, "model-select", /Muse Ember/);
     await page.locator("#bot-companies").fill("msft"); await page.keyboard.press("Enter");
@@ -5904,7 +5909,7 @@ async function runNewBotCase(view, c, width = 1440) {
 }
 /** The body must equal what the old dialog sent for the same input (the baseline), field by field; the look is what the pickers showed. */
 function assertSameBody(c, { sent, shown }) {
-  const old = NEW_BOT_BASELINE[c.key].bodies[0];
+  const { tool_scope: _legacyScope, ...old } = NEW_BOT_BASELINE[c.key].bodies[0];
   assert(canon(withoutLook(sent)) === canon(withoutLook(old)), `${c.key}: the request body differs from the old dialog's\n  old: ${canon(old)}\n  new: ${canon(sent)}`);
   assert(canon(sent.look) === canon(shown), `${c.key}: the look sent ${canon(sent.look)} is not the one the pickers showed ${canon(shown)}`);
   if (c.shape) assert(canon(sent.look) === canon(old.look), `${c.key}: the look picked is ${canon(sent.look)}, the old dialog sent ${canon(old.look)}`);
@@ -6065,7 +6070,8 @@ async function newBotEntries(ctx) {
     await page.keyboard.press("Escape"); await nbDialog(page).waitFor({ state: "detached", timeout: 5000 });
     await until(() => page.evaluate(() => /新建 bot/.test(document.activeElement?.textContent ?? "") && !!document.activeElement.closest('[data-slot="sidebar"]')), "after Esc the focus is not back on the sidebar's button");
     // 2. the command palette: 「新建 bot」 in its own group, found by its words, no address; the palette is gone and the dialog is up
-    await page.keyboard.press("Control+k");
+    // Chat reserves Ctrl+K for history search. Open the command palette from the sidebar.
+    await page.getByRole("button", { name: /^命令面板/ }).click();
     const palette = page.locator('[data-slot="command-menu"]');
     await palette.waitFor({ timeout: 10000 });
     await palette.locator("input").fill("新建");
@@ -6198,7 +6204,9 @@ async function newBotReroll(ctx) {
     await openNewBotDialog(page, 1440);
     const first = await pickedLook(page);
     assert(first.shape && first.color, "no look is picked when the dialog opens");
-    assert(canon(first) === canon(NEW_BOT_BASELINE["name-only"].bodies[0].look), `(note) the seeded start look is ${canon(first)}, the old dialog's was ${canon(NEW_BOT_BASELINE["name-only"].bodies[0].look)}`);
+    // Other components also consume the seeded random stream. Check the preview against the actual choice.
+    const avatar = page.locator("[data-testid=new-bot-preview] [data-slot=bot-avatar]");
+    assert(await avatar.getAttribute("data-bot-color") === first.color && await avatar.locator("[data-slot=bot-body]").getAttribute("data-shape") === first.shape, "starting look and preview differ");
     const seen = new Set([canon(first)]);
     for (let i = 0; i < 6; i++) { await page.locator("[data-testid=new-bot-reroll]").click(); seen.add(canon(await pickedLook(page))); }
     assert(seen.size >= 4, `six presses of 换一个 gave only ${seen.size - 1} new looks`);
@@ -10342,7 +10350,7 @@ async function permissionModes(ctx) {
     await choice("full").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=permission-choice] input:checked")?.getAttribute("value") === "full", null, { timeout: 8000 });
     assert(writes().length === 1 && JSON.stringify(writes()[0].body) === '{"mode":"full"}', `the write is not the contract's: ${JSON.stringify(writes())}`);
-    assert((await page.locator("[data-testid=permission-what]").innerText()).includes("不弹确认卡"), "the full-access line did not replace the default one");
+    assert((await page.locator("[data-testid=permission-what]").innerText()).includes("通常直接执行"), "the full-access line did not replace the default one");
     await choice("full").click();
     assert(writes().length === 1, "choosing the mode already chosen sent another write");
   } finally { await view.close(); }
@@ -12314,7 +12322,7 @@ const CHECKS = [
   ["bot-settings-mobile: at 390 the first section is open and the rest folded, a dot marks a folded change, the save bar's bottom edge is not below the tab bar's top edge, no sideways scroll", botSettingsMobile],
   ["bot-settings-handoff: a bot's settings page is a page, not a switch: the line after it is writable at once and plays no entrance", botSettingsHandoff],
   ["new-bot-name-only: only a name creates the bot, with the old dialog's request body field by field; the new line opens; no name: 创建 waits; no template list: a name still creates", newBotNameOnly],
-  ["new-bot-with-template: a template's id and pre-fills go in the body (the old dialog's, field by field); the chips are the server's list; the big preview takes the template's personality", newBotWithTemplate],
+  ["new-bot-with-template: a template fills the role without restricting the tools; the chips are the server's list; the big preview takes the template's personality", newBotWithTemplate],
   ["new-bot-duplicate-name: a taken name is said under the name field and the dialog stays; any other failure is an ErrorBar in the dialog with 重试", newBotDuplicateName],
   ["new-bot-entries: the sidebar, the command palette, the 全部 bot page and the phone's 更多 drawer open the same dialog; Esc gives the focus back", newBotEntries],
   ["new-bot-layout: two columns on one screen at 1440 and 768; at 390 the whole screen with the preview on top and phone-sized controls", newBotLayout],

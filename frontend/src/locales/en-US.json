@@ -3767,5 +3767,18 @@
   "停止全部": "Stop all",
   "判断、发言和查资料都会消耗额度。连续调用过多或反复说相同的话时会暂停，可手动继续。": "Decisions, replies and research use credits. You can resume if the group pauses after high usage or repeated replies.",
   "近期研究结果": "Recent findings",
-  "群里有研究正在进行": "Research in progress"
+  "群里有研究正在进行": "Research in progress",
+  "默认使用全部工具，操作遵循账户授权。模板只设置角色。": "All tools are available by default. Account permissions govern actions. Templates only set the role.",
+  "写入类": "Write tools",
+  "所有 Bot 共用这项操作授权。群聊只开放只读研究工具。": "All bots share this setting. Group chats only have read-only research tools.",
+  "通常直接执行，完成后告诉你做了什么、怎么撤销。以下保护仍然有效。": "Actions usually run immediately. You’ll see what changed and how to undo it. The safeguards below still apply.",
+  "自定义工具": "Custom tools",
+  "新工具上线后自动可用。": "New tools become available automatically.",
+  "只限制这个 Bot。恢复全部工具后，新增工具也会自动启用。": "This selection applies only to this bot. Restore all tools to include future additions automatically.",
+  "账户授权": "Account permissions",
+  "权限设置暂时无法读取。": "Permission settings are temporarily unavailable.",
+  "前往账户设置": "Go to account settings",
+  "高级设置 · 限制可用工具": "Advanced · Limit available tools",
+  "加载中…": "Loading…",
+  "没有指明给谁的消息都交给我。我可以查所有公司的数据，回答研究问题；执行操作时遵循你的账户授权。": "I handle messages that aren’t addressed to a specific bot. I can look up company data and answer research questions. Actions follow your account permissions."
 }

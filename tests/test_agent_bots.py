@@ -123,8 +123,9 @@ def test_two_bots_with_different_descriptions_and_scopes_and_deleting_one_leaves
         "name": "抓新闻", "description": "只抓新闻，重要的才告诉我。", "template": "news_monitor",
         "tool_scope": ["web_research", "search_knowledge"]}).json()["bot"]
     assert reader["name"] == "读财报" and news["name"] == "抓新闻"
-    assert reader["description"] != news["description"] and set(reader["tool_scope"]) != set(news["tool_scope"])
-    assert "query_financials" in reader["tool_scope"] and news["tool_scope"] == ["web_research", "search_knowledge"]
+    assert all(t["tool_scope"] is None for t in templates.values())
+    assert reader["description"] != news["description"] and reader["tool_scope"] is None
+    assert news["tool_scope"] == ["web_research", "search_knowledge"]
     assert len({reader["conversation_id"], news["conversation_id"]}) == 2
     # Unknown tools and duplicate names are refused; the scope can only name catalog tools.
     assert client.post("/agent-chat/bots", headers=H, json={"name": "x", "tool_scope": ["rm_rf"]}).status_code == 422

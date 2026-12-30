@@ -18,7 +18,7 @@ import { ARCHETYPE_HINTS, ARCHETYPE_NAMES } from "@/components/bot/PersonaPicker
 import { usePersona } from "@/components/bot/use-persona";
 import { createBot, getBotTemplates } from "../../api/bots-admin";
 import { BOT_NAME_ERRORS } from "../../api/bot-errors";
-import type { Bot, BotTemplate, BotTool } from "../../api/bots";
+import type { Bot, BotTemplate } from "../../api/bots";
 import { randomLook, type BloubLook } from "../../bloub-look.mjs";
 import { BOT_AVATAR_SIZE } from "../../bot-sizes.mjs";
 import { useLocale } from "../../i18n";
@@ -71,7 +71,7 @@ const stepNo = "mr-1.5 inline-grid size-5 place-items-center rounded-full bg-sun
  * was typed, the template, the shape and colour (random to begin with) and the error must not live in it.
  */
 function useNewBotDraft() {
-  const [templates, setTemplates] = useState<BotTemplate[] | null>(null), [tools, setTools] = useState<BotTool[]>([]);
+  const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [name, setName] = useState(""), [picked, setPicked] = useState<BotTemplate | null>(null);
   // A new bot starts from a random shape and colour of the catalog (shown, and stored on create); 换一个 draws another pair.
   const [look, setLook] = useState<BloubLook>(() => randomLook());
@@ -79,10 +79,10 @@ function useNewBotDraft() {
   useEffect(() => {
     const controller = new AbortController();
     // Templates are only a shortcut: when they cannot be read, a name still creates the bot.
-    getBotTemplates(controller.signal).then(v => { setTemplates(v.templates.filter(x => x.id !== "blank")); setTools(v.tools); }).catch(() => { if (!controller.signal.aborted) setTemplates([]); });
+    getBotTemplates(controller.signal).then(v => setTemplates(v.templates.filter(x => x.id !== "blank"))).catch(() => { if (!controller.signal.aborted) setTemplates([]); });
     return () => controller.abort();
   }, []);
-  return { templates, tools, name, setName, picked, setPicked, look, setLook, nameError, setNameError, failure, setFailure };
+  return { templates, name, setName, picked, setPicked, look, setLook, nameError, setNameError, failure, setFailure };
 }
 type Draft = ReturnType<typeof useNewBotDraft>;
 
@@ -90,12 +90,12 @@ function NewBotBody({ wide, busy, setBusy, onClose, onCreated, title, descriptio
   wide: boolean; busy: boolean; setBusy: (busy: boolean) => void; onClose: () => void; onCreated: (bot: Bot) => void; title: ReactNode; description: ReactNode; draft: Draft;
 }) {
   const { t } = useLocale();
-  const { templates, tools, name, setName, picked, setPicked, look, setLook, nameError, setNameError, failure, setFailure } = draft;
-  const finalName = createName(name, picked, tools);
+  const { templates, name, setName, picked, setPicked, look, setLook, nameError, setNameError, failure, setFailure } = draft;
+  const finalName = createName(name, picked);
   async function submit() {
     if (!finalName || busy) return;
     setBusy(true); setNameError(""); setFailure(null);
-    try { onCreated(await createBot(createFields(name, picked, tools, look))); }
+    try { onCreated(await createBot(createFields(name, picked, look))); }
     catch (error) {
       // A name the server refuses (taken, or not 1–40 characters) belongs under the name; anything else is the dialog's own error.
       if (error instanceof Error && BOT_NAME_ERRORS.includes(error.message)) setNameError(error.message); else setFailure(error);
@@ -128,7 +128,7 @@ function NewBotBody({ wide, busy, setBusy, onClose, onCreated, title, descriptio
       </div>
       <div className="flex flex-col gap-3 border-t border-line px-4 py-3 sm:px-6">
         {failure !== null && <ErrorBar error={failure} onRetry={() => void submit()} retrying={busy} />}
-        <p className="text-caption text-muted-foreground">{picked ? t("模板只预填空着的头衔、说明和工具范围。") : ""}{t("关注公司、模型、工具、技能和通知上限，创建后都在 bot 设置里改。")}</p>
+        <p className="text-caption text-muted-foreground">{t("默认使用全部工具，操作遵循账户授权。模板只设置角色。")}</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" className="max-sm:h-11" disabled={busy} onClick={onClose}>{t("取消")}</Button>
           <StatefulButton type="submit" phase={busy ? "loading" : "idle"} disabled={!finalName && !busy} className="max-sm:h-11" data-testid="new-bot-create">{t("创建")}</StatefulButton>

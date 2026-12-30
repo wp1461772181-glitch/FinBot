@@ -447,6 +447,8 @@ function assistantRoutes(route, reply, own) {
   // --- 权限 (11-28): 每步都问 / 默认 / 完全放行; every write is kept in `state.permission.writes` as the page sent it.
   const LABELS = { ask: "每步都问", default: "默认", full: "完全放行" };
   const permissionView = (mode) => ({ mode, label: LABELS[mode], modes: Object.entries(LABELS).map(([m, label]) => ({ mode: m, label })) });
+  route.get(`${A}/system-health`, own(() => ({ checked_at: new Date().toISOString(), overall: "ok", areas: [] })));
+  route.get(`${A}/bookmarks`, own(() => ({ items: [], has_more: false })));
   route.get(`${A}/permission-mode`, own(({ state }) => permissionView(state.permission.mode)));
   route.put(`${A}/permission-mode`, own(({ body, state }) => {
     state.permission.writes.push({ method: "PUT", path: "/permission-mode", body: structuredClone(body ?? null) });
