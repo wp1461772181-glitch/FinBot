@@ -714,3 +714,23 @@ def test_patch_without_host_id_keeps_the_current_host_while_it_is_a_member(api, 
     del body["host_id"]
     moved = _put(api, owner, kept, body).json()
     assert moved["host_id"] == ids[2]
+
+
+def test_learned_context_round_trips_in_owner_detail_only_and_respects_manual_edits(api, owner, other):
+    from app import team_memory
+    room = _make(api, owner)
+    def add(live):
+        live["messages"].append(store.blank_message("user", "以后关注能源，简明一些"))
+        team_memory.record(live, team_memory.pending(live), {"memory": {"topic": "以后关注能源", "style": "简明一些"}})
+    stored = store.edit(owner["hash"], room["id"], add)
+    path = f"{BASE}/{room['id']}"
+    detail = api.get(path, headers=owner["headers"]).json()
+    assert detail["group_memory"] == team_memory.view(stored)
+    assert all(m["message_id"] == detail["messages"][0]["id"] for m in detail["group_memory"])
+    assert "_agreements" not in detail and "_memory_cursor" not in detail
+    assert "group_memory" not in api.get(BASE, headers=owner["headers"]).json()["teams"][0]
+    assert api.get(path, headers=other["headers"]).status_code == 404
+    body = {**_config(owner["bots"], topic="生物科技"), "version": detail["version"]}
+    assert api.patch(path, json={**body, "group_memory": []}, headers=owner["headers"]).status_code == 422
+    changed = api.patch(path, json=body, headers=owner["headers"]).json()
+    assert changed["group_memory"] == [detail["group_memory"][1]]

@@ -473,7 +473,10 @@ def _fill(item, defaults):
 
 def public(room: dict, summary: bool = False) -> dict:
     """The room as the API sends it: a deep copy with every required field, no ``_`` key at any depth and no owner."""
+    from . import team_memory
     out = _fill(_strip_private(room), _ROOM_DEFAULTS)
+    if not summary and (memory := team_memory.view(room)):
+        out["group_memory"] = memory
     out["schedule"] = _fill(out["schedule"], default_schedule_defaults())
     out["members"] = [_fill(m, {"bot_id": lambda: "", "role": lambda: ""}) for m in out["members"]]
     for member in out["members"]:                            # the memo is the owner's note: whole room only, never in a list, never empty

@@ -579,3 +579,31 @@ def test_revised_research_draft_keeps_own_citations_without_repeating_lookup(wir
     out = dialogue.respond("o", make_room(), make_run(), job(draft=prior, can_research=False), make_bots())
     assert "原结论" in prompt(script.calls[0]) and "当期回款" in prompt(script.calls[0])
     assert len(script.calls) == 1 and out["sources"] == [proof] and out["text"].endswith("[1]")
+
+
+def test_specialty_is_a_lens_on_both_passes_and_legacy_default_has_no_priority(wired):
+    room = make_room([user("m1", "这轮你从技术面看，别查财报")])
+    room["group_memory"] = [{"kind": "topic", "text": "本群讨论加密市场", "message_id": "earlier"}]
+    bots = make_bots(**{B: {"description": "没有指明给谁的消息都交给我。擅长解读报表", "title": "默认助理"}})
+    script = wired(verdict("speak", "m1"), reply("先看成交量。"))
+    dialogue.consider("o", room, make_run(), cjob(initial=True), bots)
+    dialogue.respond("o", room, make_run(), job(direct=True), bots)
+    for call in script.calls:
+        system = call["messages"][0]["content"]
+        assert "先弄清用户实际要解决的问题" in system and "擅长解读报表" in system
+        assert "没有指明给谁的消息都交给我" not in system and "默认助理" not in system
+        assert "临时委托只在相关话题中有效" in system and "没有默认答题人" in system
+        assert "本群讨论加密市场" in prompt(call) and "这轮你从技术面看" in prompt(call)
+    assert bots[B]["title"] == "默认助理"
+
+
+def test_only_the_existing_first_read_collects_optional_group_agreements(wired):
+    room = make_room([user("m1", "说说看")])
+    room["memory_review"] = ["以后都聊航运"]
+    output = json.dumps({"action": "pass", "memory": {"topic": "以后都聊航运"}})
+    script = wired(output, output)
+    decision = dialogue.consider("o", room, make_run(), cjob(initial=True), make_bots())
+    assert decision["memory"] == {"topic": "以后都聊航运"}
+    assert "memory" not in dialogue.consider("o", room, make_run(), cjob(initial=False), make_bots())
+    assert "以后都聊航运" in prompt(script.calls[0]) and "以后都聊航运" not in prompt(script.calls[1])
+    assert len(script.calls) == 2
