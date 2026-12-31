@@ -248,6 +248,8 @@ def _patch(owner: str, team_id: str, body: TeamPatch) -> dict:
             raise store.TeamError("stale_version", 409)
         if _is_active(room):
             raise store.TeamError("team_busy", 409)
+        if room.get("topic") != config["topic"]:
+            room.get("_agreements", {}).pop("topic", None)
         schedule_changed = room.get("schedule") != config["schedule"]
         members = store.carry_memos(room.get("members"), config)["members"]     # a member sent without memo keeps its own, by bot_id
         ids = [member["bot_id"] for member in members]

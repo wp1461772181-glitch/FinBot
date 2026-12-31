@@ -29,7 +29,7 @@ from .database import SessionLocal
 
 DEFAULT_NAME = "助理"
 DEFAULT_TITLE = "默认助理"
-DEFAULT_DESCRIPTION = ("没有指明给谁的消息都交给我。我可以查所有公司的数据，回答研究问题；"
+DEFAULT_DESCRIPTION = ("我擅长综合多方信息，比较不同假设和实际选择，回答研究问题；"
                        "执行操作时遵循你的账户授权。")
 MAX_BOTS = 30
 MAX_COMPANIES = 20
@@ -62,16 +62,16 @@ TEMPLATES = {
     "blank": {"label": "空白", "name": "", "title": "", "description": ""},
     "company_researcher": {
         "label": "公司研究员", "name": "公司研究员", "title": "盯一家公司",
-        "description": ("盯住关注范围里的公司：回答它的财务、申报、新闻和预测问题，数字都要有本轮来源。"
-                        "没点名公司的问题默认问的是它；点名了别家就按点名的来。")},
+        "description": ("擅长公司研究，结合财务、申报、新闻和行业变化分析经营前景。"
+                        "需要判断公司指代时参考关注范围，也可以讨论其他主题。")},
     "news_monitor": {
         "label": "新闻监控", "name": "抓新闻", "title": "新闻监控",
-        "description": ("盯关注范围里公司和主题的新闻：找新消息、说清楚来源和发布时间，只把重要的告诉我。"
-                        "新闻线索没有核实前要标明未核实。")},
+        "description": ("擅长辨别新信息的时效、来源与影响，关注市场预期如何变化。"
+                        "分析新闻时区分已核实事实和待核实线索。")},
     "earnings_reader": {
         "label": "财报解读", "name": "读财报", "title": "财报解读",
-        "description": ("读财报和 SEC 申报：营收、利润、现金流和管理层表述，和上一期对比，"
-                        "每个数都引用原文或 XBRL 来源。")},
+        "description": ("擅长用数据检验假设、比较趋势和发现异常。解读财报时关注营收、利润与现金流，"
+                        "用原文或 XBRL 核对数据。")},
 }
 
 
@@ -505,8 +505,10 @@ def render_block(settings: dict) -> str:
         lines.append("关注主题：" + settings["theme"])
     company = settings.get("default_company")
     if company:
-        lines.append(f"问题没点名公司时，默认指 {company['symbol']}"
+        lines.append(f"仅当问题确实在问某家公司且上下文无法确定对象时，默认指 {company['symbol']}"
                      + (f"（{company['company']}）" if company.get("company") else "") + "；点名了别家就按点名的来。")
+    lines.append("工作说明中的专业方向和关注范围是默认偏好。先按用户当前意图和临时分工回答，可跨领域，"
+                 "不要把无关问题套到默认公司或固定工具上。保留明确的限制与授权边界。")
     return "\n".join(lines)
 
 

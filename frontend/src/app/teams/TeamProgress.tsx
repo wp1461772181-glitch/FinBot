@@ -15,6 +15,7 @@ import {
 } from "./team-progress.mjs";
 
 const SECTION = "flex min-w-0 flex-col gap-3 rounded-md border border-line bg-surface p-3";
+const MEMORY_LABELS = { topic: "长期主题", style: "交流偏好", watch: "持续关注", terms: "称呼与约定" };
 const HEADING = "m-0 text-title-s text-ink";
 const SELECT = "h-8 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 text-small text-ink outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50";
 const FLASH = ["ring-2", "ring-brand", "ring-offset-2"];
@@ -168,6 +169,22 @@ export function TeamProgress({ room, bots, busy, onControl, onNote, onRemoveNote
       </div>
       <Button type="button" size="sm" variant="outline" data-testid="team-settings-open" onClick={onSettings}><Settings aria-hidden="true" />{t("群设置")}</Button>
     </header>
+
+    {!!room.group_memory?.length && <section className={SECTION} data-testid="team-memory">
+      <h3 className={HEADING}>{t("群记忆")}</h3>
+      <ul className="m-0 grid list-none gap-2 p-0">
+        {room.group_memory.map(item => <li key={item.kind} className="min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-caption text-muted-foreground">{t(MEMORY_LABELS[item.kind])}</span>
+            <Button type="button" size="xs" variant="link" className="px-0" data-testid={`team-memory-jump-${item.kind}`}
+              onClick={() => setMissing(goTo(item.message_id) ? null : `memory-${item.kind}`)}>{t("查看原文")}</Button>
+          </div>
+          <p className="m-0 text-small text-ink [overflow-wrap:anywhere]">{item.text}</p>
+          {missing === `memory-${item.kind}` && <p role="status" className="m-0 text-caption text-muted-foreground">{t("原文不在当前页面，请回到聊天查看。")}</p>}
+        </li>)}
+      </ul>
+      <p className="m-0 text-caption text-muted-foreground">{t("仅在本群生效。直接在群里说要修改或忘记哪条约定。")}</p>
+    </section>}
 
     {run && (research.length > 0 || previous.length > 0) && <section className={SECTION} data-testid="team-research">
       <h3 className={HEADING}>{t("后台研究")}</h3>

@@ -30,7 +30,7 @@ from typing import Any
 from . import team_brain as brain
 from . import team_dialogue as dialogue
 from . import team_flow as flow
-from . import team_recall as recall
+from . import team_recall as recall, team_memory
 from . import team_store as store
 
 log = logging.getLogger(__name__)
@@ -153,7 +153,7 @@ def _touch(run: dict) -> None:
 # ───────────────────────── 入口：enqueue ─────────────────────────
 
 def enqueue(room: dict, text: str, mentions: list[str], quote_ids: list[str], mode: str, rounds: int,
-            request_id: str) -> None:
+            request_id: str, *, automatic: bool = False) -> None:
     """记录用户消息；没有进行中的研讨就开一个新的，有就作为插话在下一阶段处理。同一 request_id 只生效一次。"""
     rid = _canonical_uuid(request_id, "team_request_invalid")
     seen: list[str] = room.setdefault("_requests", [])
@@ -197,6 +197,8 @@ def enqueue(room: dict, text: str, mentions: list[str], quote_ids: list[str], mo
     live = run if active else new_run
     msg = store.blank_message("user", text, run_id=live["id"], author="我", mentions=targets, quote_ids=quotes)
     msg["_request_id"] = rid
+    if automatic:
+        msg["_automatic"] = True
     msg["_stage"] = max(live.get("_stage", 0), 0)
     room["messages"].append(msg)
     if chat_live:
@@ -527,6 +529,12 @@ def _view(room: dict, run: dict, job: dict) -> tuple[dict, dict, dict]:
         snap["host_id"] = run["coordinator_id"]
     if chat:
         view_run["tasks"] = []
+        # Background work keeps the agreements that applied when it was claimed.
+        snap["group_memory"] = copy.deepcopy(job["_group_memory"]) if "_group_memory" in job else team_memory.view(room)
+        if job["_kind"] == "consider" and job.get("initial"):
+            ids = _chat(run).get("memory_ids", [])
+            if ids:
+                snap["memory_review"] = [m["text"][:240] for m in team_memory.inputs(room, ids[:-1])]
         if job.get("background"):
             view_run["question"] = job.get("_question", job["assignment"])
             view_run["targets"] = [job["bot_id"]]
@@ -1037,6 +1045,8 @@ def _job(run: dict, bot: str, target: str, *, direct=False, decide=False) -> dic
 def _chat_begin(room: dict, run: dict, msg: dict, quotes: list[str]) -> None:
     state = _chat(run)
     state["root"] = msg["id"]
+    if not msg.get("_automatic"):
+        state["memory_ids"] = team_memory.pending(room)
     run["window_calls"] = 0
     targets = flow.direct_targets(_members(room), msg["mentions"], quotes, room["messages"])
     for bot in targets:
@@ -1091,7 +1101,7 @@ def _claim_research(room: dict, run: dict, sender: dict, decision: dict) -> None
             retry["reconsider"] = True
         return
     task = _job(run, bot, root)
-    task.update(background=True, slot=slot, assignment=assignment, activity="researching",
+    task.update(background=True, slot=slot, assignment=assignment, activity="researching", _group_memory=team_memory.view(room),
                 _research=True, _question=run["question"], _context_end=sender.get("_basis", root))
     _chat(run)["seen"][bot] = sender["_basis"]
 
@@ -1199,6 +1209,8 @@ def _record_chat(room: dict, run: dict, job: dict, out: Any) -> None:
     _complete(job)
     _touch(run)
     if job["_kind"] == "consider":
+        if job.get("initial") and job.get("origin_id") == state["root"]:
+            team_memory.record(room, state.get("memory_ids", []), raw)
         if job["_basis"] == latest or job.get("initial"):
             _offer(room, run, job, flow.normalize(raw, room["messages"]))
         return

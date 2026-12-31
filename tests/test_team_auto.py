@@ -47,7 +47,8 @@ class FakeEngine:
     def __init__(self, store):
         self.store, self.enqueued, self.kicked = store, [], []
 
-    def enqueue(self, room, text, mentions, quote_ids, mode, rounds, request_id):
+    def enqueue(self, room, text, mentions, quote_ids, mode, rounds, request_id, *, automatic=False):
+        assert automatic
         self.enqueued.append({"text": text, "mentions": mentions, "quote_ids": quote_ids, "mode": mode, "rounds": rounds, "request_id": request_id})
         room["run"] = {"id": request_id, "status": "queued"}
 

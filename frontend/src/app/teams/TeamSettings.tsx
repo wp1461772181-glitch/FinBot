@@ -125,7 +125,7 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
         <Field id={nameId} label={t("小组名称")} problems={on("name")} count={{ used: size(draft.name.trim()), limit: LIMITS.name }}>
           <Input id={nameId} data-testid="team-name" value={draft.name} disabled={locked} aria-invalid={on("name").length > 0} autoComplete="off" className="max-md:h-11" onChange={event => update({ ...draft, name: event.target.value })} />
         </Field>
-        <Field id={topicId} label={t("研究话题")} hint={t("可选。成员会围绕它聊，也可以以后在群里再补充。")} problems={on("topic")} count={{ used: size(draft.topic.trim()), limit: LIMITS.topic }}>
+        <Field id={topicId} label={t("研究话题")} hint={t("可选。成员可以跨领域回答，也可以在群里临时换个视角。")} problems={on("topic")} count={{ used: size(draft.topic.trim()), limit: LIMITS.topic }}>
           <Textarea id={topicId} data-testid="team-topic" rows={3} value={draft.topic} disabled={locked} aria-invalid={on("topic").length > 0} onChange={event => update({ ...draft, topic: event.target.value })} />
         </Field>
 
@@ -161,7 +161,7 @@ export function TeamSettings({ room, seed, bots, busy, onSave, onClose }: {
                   </label>
                 </div>
                 {member && <div className="flex min-w-0 flex-col gap-1">
-                  <Input aria-label={`${label(bot.id)} · ${t("角色")}`} data-testid={`team-role-${bot.id}`} value={member.role} disabled={locked} placeholder={t("角色，例如：风险官，专门找反例")} autoComplete="off"
+                  <Input aria-label={`${label(bot.id)} · ${t("角色")}`} data-testid={`team-role-${bot.id}`} value={member.role} disabled={locked} placeholder={t("擅长的视角，例如：关注风险和反例")} autoComplete="off"
                     aria-invalid={roleProblems(bot.id).length > 0} className="max-md:h-11" onChange={event => update(setRole(draft, bot.id, event.target.value))} />
                   {roleProblems(bot.id).map(problem => <p key={problem.message} className="m-0 text-caption text-danger">{t(problem.message)}</p>)}
                   <Collapsible open={memoOpen.has(bot.id)} onOpenChange={open => toggleMemo(bot.id, open)} data-testid={`team-memo-fold-${bot.id}`} className="flex min-w-0 flex-col gap-1.5">

@@ -119,7 +119,11 @@ export function normalizeRoom(payload) {
   const raw = stripPrivate(payload);
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id || !Number.isInteger(raw.version)) return null;
   const temporary = raw.temporary === true;
+  const memory = temporary ? [] : rows(raw.group_memory, m =>
+    isObject(m) && ["topic", "style", "watch", "terms"].includes(m.kind) && isUuid(m.message_id) && text(m.text).trim()
+      ? { kind: m.kind, message_id: m.message_id, text: m.text } : null);
   return {
+    ...(memory.length ? { group_memory: memory } : {}),
     ..."model" in raw ? {model: text(raw.model).trim()||null} : {},
     name: text(raw.name), topic: text(raw.topic), host_id: text(raw.host_id), members: rows(raw.members, readMember), mode: pick(MODES, raw.mode, "host"),
     rounds: within(raw.rounds, ROUNDS_MIN, ROUNDS_MAX) ? raw.rounds : ROUNDS_DEFAULT, temporary, schedule: readSchedule(raw.schedule, temporary),

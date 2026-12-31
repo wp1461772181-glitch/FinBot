@@ -482,3 +482,11 @@ def test_the_reasoning_effort_column_is_added_to_an_old_table(owner):
     bots.ensure_columns()
     with engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM information_schema.columns WHERE table_name='agent_bots' AND column_name='reasoning_effort'")).scalar() == 1
+
+
+def test_focus_is_a_reference_hint_not_a_subject_requirement():
+    block = bots.render_block({"bot_name": "财报研究", "description": "研究财报",
+                               "default_company": {"symbol": "AAPL"}})
+    assert "仅当问题确实在问某家公司" in block and "默认指 AAPL" in block
+    assert "可跨领域" in block and "授权边界" in block
+    assert "没有指明给谁" not in bots.DEFAULT_DESCRIPTION

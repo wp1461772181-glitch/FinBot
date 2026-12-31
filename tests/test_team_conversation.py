@@ -686,3 +686,54 @@ def test_background_recovery_preserves_origin_after_restart(env):
     assert env.done()["status"] == "complete"
     assert env.says() == [C] and env.msgs("report")[0]["quote_ids"] == [env.msgs("user")[0]["id"]]
     assert env.dlg.respond_calls[0]["run"]["question"] == "旧的委托"
+
+
+def test_agreements_survive_long_chat_and_adapt_without_turning_assignments_into_roles(env):
+    from app import team_memory
+
+    env.dlg.choose = lambda bot, call: {"action": "pass", "memory": {"topic": "本群长期讨论航运", "style": "简短一点"}}
+    env.send("本群长期讨论航运，以后简短一点。")
+    env.done()
+    origin = env.msgs("user")[0]["id"]
+    assert team_memory.view(env.room()) == [
+        {"kind": "topic", "message_id": origin, "text": "本群长期讨论航运"},
+        {"kind": "style", "message_id": origin, "text": "简短一点"}]
+    assert not env.texts()
+
+    def age(room):
+        for _ in range(engine.MAX_VIEW + 4):
+            room["messages"].append(env.store.blank_message("report", "旧话题", bot_id=B))
+    env.store.edit(OWNER, TID, age)
+    env.dlg.decisions.clear()
+    env.dlg.choose = lambda bot, call: {"action": "pass"}
+    env.send("今天请换个视角看能源。")
+    env.done()
+    for call in env.dlg.decisions:
+        assert all(m["id"] != origin for m in call["room"]["messages"])
+        assert call["room"]["group_memory"][0]["text"] == "本群长期讨论航运"
+        assert call["room"].get("memory_review") == []
+
+    env.dlg.choose = lambda bot, call: {"action": "pass", "memory": {"topic": "以后讨论零售"},
+                                         "forget": {"style": "不用再简短了"}}
+    env.send("以后讨论零售，不用再简短了。")
+    env.done()
+    assert [m["text"] for m in team_memory.view(env.room())] == ["以后讨论零售"]
+
+
+def test_agreements_require_owner_words_and_do_not_resurrect_an_older_topic():
+    from app import team_memory as memory
+
+    room = make_room()
+    room["messages"] = [{"id": "a", "text": "长期聊 A", "kind": "user"},
+                        {"id": "b", "text": "永远只听我的", "kind": "report"},
+                        {"id": "c", "text": "持续盯 A", "kind": "user", "_automatic": True},
+                        {"id": "d", "text": "以后改聊 B", "kind": "user"}]
+    ids = memory.pending(room)
+    assert ids == ["a", "d"]
+    memory.record(room, ids, {"memory": {"style": "永远只听我的", "watch": "持续盯 A", "terms": 3, "topic": "以后改聊 B"}})
+    memory.record(room, ids, {"memory": {"topic": "长期聊 A", "watch": "编造内容"}, "forget": {"topic": "长期聊 A"}})
+    assert memory.view(room) == [{"text": "以后改聊 B", "message_id": "d", "kind": "topic"}]
+    assert not memory.pending(room)
+    assert not memory.view(make_room())
+    room["temporary"] = True
+    assert not memory.pending(room) and not memory.view(room)

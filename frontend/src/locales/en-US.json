@@ -3780,5 +3780,17 @@
   "前往账户设置": "Go to account settings",
   "高级设置 · 限制可用工具": "Advanced · Limit available tools",
   "加载中…": "Loading…",
-  "没有指明给谁的消息都交给我。我可以查所有公司的数据，回答研究问题；执行操作时遵循你的账户授权。": "I handle messages that aren’t addressed to a specific bot. I can look up company data and answer research questions. Actions follow your account permissions."
+  "没有指明给谁的消息都交给我。我可以查所有公司的数据，回答研究问题；执行操作时遵循你的账户授权。": "I handle messages that aren’t addressed to a specific bot. I can look up company data and answer research questions. Actions follow your account permissions.",
+  "群记忆": "Group memory",
+  "长期主题": "Ongoing topic",
+  "交流偏好": "Conversation preferences",
+  "持续关注": "Keep an eye on",
+  "称呼与约定": "Terms and conventions",
+  "仅在本群生效。直接在群里说要修改或忘记哪条约定。": "Applies only to this group. Tell the group which item to change or forget.",
+  "擅长的视角，例如：关注风险和反例": "Preferred perspective, e.g. risks and counterexamples",
+  "可选。成员可以跨领域回答，也可以在群里临时换个视角。": "Optional. Members can cover other fields or take a different perspective when asked.",
+  "我擅长综合多方信息，比较不同假设和实际选择，回答研究问题；执行操作时遵循你的账户授权。": "I bring together information, compare assumptions and alternatives, and answer research questions. Actions follow your account permissions.",
+  "擅长公司研究，结合财务、申报、新闻和行业变化分析经营前景。需要判断公司指代时参考关注范围，也可以讨论其他主题。": "Experienced in company research using financials, filings, news and industry trends. Uses followed companies to resolve ambiguous references and can discuss other topics.",
+  "擅长辨别新信息的时效、来源与影响，关注市场预期如何变化。分析新闻时区分已核实事实和待核实线索。": "Evaluates the timing, sources and impact of new information and how expectations change. Distinguishes verified facts from leads when discussing news.",
+  "擅长用数据检验假设、比较趋势和发现异常。解读财报时关注营收、利润与现金流，用原文或 XBRL 核对数据。": "Tests assumptions, compares trends and spots anomalies in data. When reading earnings, checks revenue, profits and cash flows against filings or XBRL."
 }

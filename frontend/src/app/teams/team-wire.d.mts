@@ -23,6 +23,7 @@ export type Run = { pause_reason?: string; window_calls?: number;
   created_at: string; updated_at: string; error: string; calls: number;
 };
 export type Room = Config & {
+  group_memory?: { kind: "topic" | "style" | "watch" | "terms"; message_id: string; text: string }[];
   id: string; version: number; created_at: string; updated_at: string; messages: Msg[]; notes: Note[]; run: Run | null; last_trigger_at: string | null;
 };
 export type Send = { text: string; mentions: string[]; quote_ids: string[]; mode: Mode; rounds: number; request_id: string };

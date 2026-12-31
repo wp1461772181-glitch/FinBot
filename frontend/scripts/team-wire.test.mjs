@@ -233,3 +233,11 @@ test("background work stays attached to its question and result across a room re
   assert.equal(controlProblem({action:"cancel_task",run_id:id(7),task_id:id(2)}), null);
   assert.ok(controlProblem({action:"cancel_task",run_id:id(7)}));
 });
+
+test("room agreements retain provenance, stay out of configuration and never appear in scratch rooms", () => {
+  const source = { kind: "topic", text: "以后本群讨论能源", message_id: id(55) };
+  const raw = room({ group_memory: [{ ...source, extra: true }, { ...source, kind: "tool" }, null, { ...source, message_id: "" }] });
+  assert.deepEqual(normalizeRoom(raw).group_memory, [source]);
+  assert.ok(!("group_memory" in cleanConfig(normalizeRoom(raw))));
+  assert.equal(normalizeRoom({ ...raw, temporary: true }).group_memory, undefined);
+});
